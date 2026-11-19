@@ -1,0 +1,439 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1740" height="1928" viewBox="0 0 1740 1928"><title>TOKEN-UP NCF29AG memory layout</title><defs><pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#F4F4F4"/><line x1="0" y1="0" x2="0" y2="8" stroke="#C8C8C8" stroke-width="3"/></pattern><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#3E7D3E"/></marker></defs><rect x="0" y="0" width="1740" height="1928" fill="#FFFFFF"/><text x="20" y="34" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="24" font-weight="700" fill="#1F1F1F" text-anchor="start">TOKEN-UP NCF29AG key: memory layout</text>
+<text x="20" y="58" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" font-weight="normal" fill="#5A5A5A" text-anchor="start">NXP demo key, IDE 05 0A 11 EE, DemoApp (Debug), life cycle INIT. Not to scale.</text>
+<text x="20" y="76" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" font-weight="normal" fill="#5A5A5A" text-anchor="start">EEPROM values: OM6718 backup of 2026-11-19 22:15 (IMMO test T2 state: 008h = T1 pattern, IDS 07Fh = 00h).</text>
+<text x="20" y="96" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#A33" text-anchor="start" font-style="italic">Internal: based on UM_NCF29AG_NCF29AH (NXP COMPANY RESTRICTED). Only demo key values are shown.</text>
+<text x="20" y="124" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="16" font-weight="700" fill="#1F1F1F" text-anchor="start">1  EROM: program memory, 64 KB</text>
+<text x="20" y="142" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">PM word address (1 word = 16 bit; byte = 2 × word). Code runs in USER mode.</text>
+<rect x="50" y="150" width="400" height="154.0" rx="3" fill="#E2F2E2" stroke="#4F8F4F" stroke-width="1.2" />
+<text x="58" y="167" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0000h-000Fh</text>
+<text x="154.0" y="167" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Vector table, 8 × 2 words</text>
+<text x="60" y="184" font-family="Consolas, 'Courier New', monospace" font-size="11" font-weight="normal" fill="#1F1F1F" text-anchor="start">0000h  battery warm boot → _pre_main → main</text>
+<text x="60" y="198.5" font-family="Consolas, 'Courier New', monospace" font-size="11" font-weight="normal" fill="#1F1F1F" text-anchor="start">0002h  LF field warm boot (IMMO from EROM)</text>
+<text x="60" y="213.0" font-family="Consolas, 'Courier New', monospace" font-size="11" font-weight="normal" fill="#1F1F1F" text-anchor="start">0004h  reserved</text>
+<text x="60" y="227.5" font-family="Consolas, 'Courier New', monospace" font-size="11" font-weight="normal" fill="#1F1F1F" text-anchor="start">0006h  LF field interrupt (user NMI)</text>
+<text x="60" y="242.0" font-family="Consolas, 'Courier New', monospace" font-size="11" font-weight="normal" fill="#1F1F1F" text-anchor="start">0008h  transponder emulation, broadcast call</text>
+<text x="60" y="256.5" font-family="Consolas, 'Courier New', monospace" font-size="11" font-weight="normal" fill="#1F1F1F" text-anchor="start">000Ah  transponder emulation, user call</text>
+<text x="60" y="271.0" font-family="Consolas, 'Courier New', monospace" font-size="11" font-weight="normal" fill="#1F1F1F" text-anchor="start">000Ch  reserved</text>
+<text x="60" y="285.5" font-family="Consolas, 'Courier New', monospace" font-size="11" font-weight="normal" fill="#1F1F1F" text-anchor="start">000Eh  CPU / MMU exception (user NMI)</text>
+<rect x="50" y="304.0" width="400" height="46" rx="3" fill="#E2F2E2" stroke="#4F8F4F" stroke-width="1.2" />
+<text x="58" y="321.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0010h-08FFh</text>
+<text x="154.0" y="321.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Code</text>
+<text x="60" y="338.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#5A5A5A" text-anchor="start">not readable as data: SFR / RAM use DM 0000h-11FFh</text>
+<rect x="50" y="350.0" width="400" height="46" rx="3" fill="#C9E7C9" stroke="#3E7D3E" stroke-width="1.2" />
+<text x="58" y="367.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0900h-18FFh</text>
+<text x="154.0" y="367.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Constants (.rodata)</text>
+<text x="60" y="384.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#5A5A5A" text-anchor="start">8 KB in Debug (4 KB in Release: 0900h-10FFh)</text>
+<rect x="50" y="396.0" width="400" height="46" rx="3" fill="#E2F2E2" stroke="#4F8F4F" stroke-width="1.2" />
+<text x="58" y="413.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">1900h-3FFFh</text>
+<text x="154.0" y="413.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Code</text>
+<text x="60" y="430.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#5A5A5A" text-anchor="start">module 1 = byte 0000h-7FFFh, always powered</text>
+<rect x="20" y="150" width="22" height="292.0" rx="2" fill="#4F8F4F" stroke="#4F8F4F" stroke-width="1.2" />
+<text x="35" y="296.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF" text-anchor="middle" transform="rotate(-90 35 296.0)">Module 1 · 32 KB · always on</text>
+<rect x="50" y="442.0" width="400" height="76" rx="3" fill="#E2F2E2" stroke="#4F8F4F" stroke-width="1.2" />
+<text x="58" y="459.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">4000h-7FFFh</text>
+<text x="154.0" y="459.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Code, module 2 (byte 8000h-FFFFh)</text>
+<text x="60" y="476.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#5A5A5A" text-anchor="start">powered by DCFG D (PF2) or a system call; access while off</text>
+<text x="60" y="490.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#5A5A5A" text-anchor="start">→ CPU / MMU exception. IMMO code must stay in module 1</text>
+<text x="60" y="505.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#5A5A5A" text-anchor="start">(linker note). Our DCFG D: module 2 on also at LF boot.</text>
+<rect x="20" y="442.0" width="22" height="76.0" rx="2" fill="#6FA86F" stroke="#6FA86F" stroke-width="1.2" />
+<text x="35" y="480.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF" text-anchor="middle" transform="rotate(-90 35 480.0)">Module 2</text>
+<rect x="50" y="518.0" width="400" height="30" rx="3" fill="url(#hatch)" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="4 3" />
+<rect x="100.0" y="524.0" width="300" height="18" fill="#FFFFFF" opacity="0.9"/>
+<text x="250.0" y="537.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#5A5A5A" text-anchor="middle">8000h-FFFFh: not present</text>
+<text x="530" y="124" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="16" font-weight="700" fill="#1F1F1F" text-anchor="start">2  Data memory (DM), 64 KB</text>
+<text x="530" y="142" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">byte address: what the CPU reads and writes as data</text>
+<rect x="560" y="150" width="360" height="34" rx="3" fill="#E4E4E4" stroke="#7F7F7F" stroke-width="1.2" />
+<text x="568" y="167" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0000h-017Fh</text>
+<text x="664.0" y="167" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">SFR (peripheral registers)</text>
+<rect x="560" y="184" width="360" height="62" rx="3" fill="#DDF1F4" stroke="#2E8B9A" stroke-width="1.2" />
+<text x="568" y="201" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0180h-0E3Fh</text>
+<text x="664.0" y="201" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">User RAM: .data / .bss</text>
+<text x="570" y="218" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#5A5A5A" text-anchor="start">3264 bytes for variables</text>
+<rect x="560" y="246" width="360" height="62" rx="3" fill="#BFE4EA" stroke="#2E8B9A" stroke-width="1.2" />
+<text x="568" y="263" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0E40h-103Fh</text>
+<text x="664.0" y="263" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Stack, 512 bytes</text>
+<text x="570" y="280" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#5A5A5A" text-anchor="start">grows downward ↓; initial SP = 1040h</text>
+<text x="570" y="294.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#5A5A5A" text-anchor="start">(_pre_main resets the chip if R7 ≠ 1040h)</text>
+<rect x="530" y="184" width="22" height="124" rx="2" fill="#2E8B9A" stroke="#2E8B9A" stroke-width="1.2" />
+<text x="545" y="246.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF" text-anchor="middle" transform="rotate(-90 545 246.0)">User RAM 3776 B</text>
+<rect x="560" y="308" width="360" height="30" rx="3" fill="#FFFFFF" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="5 3" />
+<text x="568" y="325" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">1040h-117Fh</text>
+<text x="664.0" y="325" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">reserved, empty</text>
+<rect x="560" y="338" width="360" height="30" rx="3" fill="#E4E4E4" stroke="#7F7F7F" stroke-width="1.2" />
+<text x="568" y="355" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">1180h-11FFh</text>
+<text x="664.0" y="355" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">upper SFR range</text>
+<rect x="560" y="368" width="360" height="50" rx="3" fill="#C9E7C9" stroke="#3E7D3E" stroke-width="1.2" />
+<text x="568" y="385" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">1200h-31FFh</text>
+<text x="664.0" y="385" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Constants = PM 0900h-18FFh</text>
+<text x="570" y="402" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#5A5A5A" text-anchor="start">read-only; plain C pointers reach them</text>
+<rect x="560" y="418" width="360" height="50" rx="3" fill="#E2F2E2" stroke="#4F8F4F" stroke-width="1.2" />
+<text x="568" y="435" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">3200h-FFFFh</text>
+<text x="664.0" y="435" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Rest of EROM = PM 1900h-7FFFh</text>
+<text x="570" y="452" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="normal" fill="#5A5A5A" text-anchor="start">read-only view of the code</text>
+<rect x="530" y="368" width="22" height="100" rx="2" fill="#4F8F4F" stroke="#4F8F4F" stroke-width="1.2" />
+<text x="545" y="418.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF" text-anchor="middle" transform="rotate(-90 545 418.0)">EROM, read-only</text>
+<path d="M450 373.0 C480 373.0 498 393.0 528 393.0" fill="none" stroke="#3E7D3E" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#arr)"/>
+<text x="489.0" y="339.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="600" fill="#3E7D3E" text-anchor="middle">same</text>
+<text x="489.0" y="352.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="600" fill="#3E7D3E" text-anchor="middle">cells</text>
+<text x="489.0" y="415.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="600" fill="#3E7D3E" text-anchor="middle">DM =</text>
+<text x="489.0" y="428.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="600" fill="#3E7D3E" text-anchor="middle">2 × PM</text>
+<text x="20" y="578.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#1F1F1F" text-anchor="start">EEPROM colours (column 3)</text>
+<rect x="20.0" y="588.0" width="28" height="16" rx="3" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<text x="56.0" y="601.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">OEM configuration: written by MDI (2-Link) in INIT</text>
+<rect x="470.0" y="588.0" width="28" height="16" rx="3" fill="#FADBD8" stroke="#C0392B" stroke-width="1.2" />
+<text x="506.0" y="601.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">Secret key: OEM, MDI in INIT (demo values in this key)</text>
+<rect x="20.0" y="612.0" width="28" height="16" rx="3" fill="#FDE8CC" stroke="#D9822B" stroke-width="1.2" />
+<text x="56.0" y="625.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">Written at run time (key firmware / vehicle over LF)</text>
+<rect x="470.0" y="612.0" width="28" height="16" rx="3" fill="#E9E1F6" stroke="#7E57C2" stroke-width="1.2" />
+<text x="506.0" y="625.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">Used by the ROM transponder emulation (NXP code)</text>
+<rect x="20.0" y="636.0" width="28" height="16" rx="3" fill="#FFF3BF" stroke="#B8860B" stroke-width="1.2" />
+<text x="56.0" y="649.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">Module 15, OEM-writable in INIT only: never write by hand</text>
+<rect x="470.0" y="636.0" width="28" height="16" rx="3" fill="#E4E4E4" stroke="#7F7F7F" stroke-width="1.2" />
+<text x="506.0" y="649.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">NXP factory data, cannot be changed</text>
+<rect x="20.0" y="660.0" width="28" height="16" rx="3" fill="#FFFFFF" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="4 2" />
+<text x="56.0" y="673.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">Free / reserved (not used by DemoApp)</text>
+<rect x="470.0" y="660.0" width="28" height="16" rx="3" fill="url(#hatch)" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="4 2" />
+<text x="506.0" y="673.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">Not present (no cells)</text>
+<text x="20" y="700.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1E8E3E" font-weight="700">★ </tspan><tspan fill="#1F1F1F" font-weight="normal">page changed by us with the OM6718 (EEPROM patch, no rebuild), 2026-11-18 / 19</tspan></text>
+<rect x="20" y="724.0" width="900" height="90" rx="5" fill="#F6F6F6" stroke="#9A9A9A" stroke-width="1.2" />
+<text x="32" y="744.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#1F1F1F" text-anchor="start">SYSTEM mode (NXP firmware, invisible to the application)</text>
+<text x="32" y="764.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">System ROM: boot routine, transponder (IMMO) emulation, MDI monitor / download. System RAM: 320 bytes.</text>
+<text x="32" y="781.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">The MMU separates SYSTEM and USER. Our code only calls the ROM (system calls); the IMMO / HT-AES code is</text>
+<text x="32" y="798.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">not in our source package. The 2-Link (MDI) runs in SYSTEM mode, so debugging uses no User RAM.</text>
+<rect x="20" y="828.0" width="900" height="107" rx="5" fill="#F6F6F6" stroke="#9A9A9A" stroke-width="1.2" />
+<text x="32" y="848.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#1F1F1F" text-anchor="start">3  ULP EEPROM: in neither address space</text>
+<text x="32" y="868.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">No pointer reaches it. Access only through the ULPEE interface: ROM system calls (CS_ULPEE_ReadPage,</text>
+<text x="32" y="885.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">CS_ULPEE_WriteAndProgramPage, about 4.3 ms per page) or the MDI (2-Link) in INIT. Each module has its own</text>
+<text x="32" y="902.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">power bit (ULPSEL); DemoApp powers all modules at every battery wake-up.</text>
+<text x="32" y="919.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">In the source: chess_storage(ULP:page) initialisers → default values in _ULPEE_APPL.hex, not in the code.</text>
+<rect x="20" y="949.0" width="900" height="175" rx="5" fill="#F6F6F6" stroke="#9A9A9A" stroke-width="1.2" />
+<text x="32" y="969.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#1F1F1F" text-anchor="start">Which pages each function uses (DemoApp)</text>
+<text x="32" y="989.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="700">Button press (RKE): </tspan><tspan fill="#1F1F1F" font-weight="normal">IDE 3FFh, RKE config 0D0h-0D7h (UDF, RSK, RCB, preamble), Tx config 0D8h-0DFh;</tspan></text>
+<text x="32" y="1006.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="normal"></tspan><tspan fill="#1F1F1F" font-weight="normal">RSI counter 0E0h-0E7h +1 at every press.</tspan></text>
+<text x="32" y="1023.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="700">PKE answer (LF command): </tspan><tspan fill="#1F1F1F" font-weight="normal">options 050h-052h, RSSI options 058h-05Fh + compensation 090h-0ADh,</tspan></text>
+<text x="32" y="1040.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="normal"></tspan><tspan fill="#1F1F1F" font-weight="normal">UHF Tx config 060h-067h.</tspan></text>
+<text x="32" y="1057.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="700">IMMO (LF field, ROM transponder): </tspan><tspan fill="#1F1F1F" font-weight="normal">ISK 001h-004h, IDE = chip IDE 3FFh (IDS 07Fh = 00h) or page 008h (08h),</tspan></text>
+<text x="32" y="1074.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="normal"></tspan><tspan fill="#1F1F1F" font-weight="normal">memory config 078h-07Eh; DCFG B 3D1h enables the transponder, DCFG E 3D4h = LF tuning.</tspan></text>
+<text x="32" y="1091.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="700">Wake-up: </tspan><tspan fill="#1F1F1F" font-weight="normal">DCFG A 3D0h (LF field detection, CX), DCFG D 3D3h (EROM module 2) → vector 0000h</tspan></text>
+<text x="32" y="1108.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="normal"></tspan><tspan fill="#1F1F1F" font-weight="normal">(battery / button) or 0002h (LF field, only when the IMMO runs from EROM).</tspan></text>
+<rect x="20" y="1138.0" width="900" height="124" rx="5" fill="#F6F6F6" stroke="#9A9A9A" stroke-width="1.2" />
+<text x="32" y="1158.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#1F1F1F" text-anchor="start">OM6718 backup files ↔ memory [meas]</text>
+<text x="32" y="1178.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="700">&lt;prefix&gt;_EROM.hex</tspan><tspan fill="#1F1F1F" font-weight="normal">: EROM, program memory (column 1).</tspan></text>
+<text x="32" y="1195.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="700">&lt;prefix&gt;_ULPEE_APPL.hex</tspan><tspan fill="#1F1F1F" font-weight="normal">: pages 000h-1FFh, 2048 bytes; file byte = page × 4 (page 0D1h → byte 344h).</tspan></text>
+<text x="32" y="1212.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="700">&lt;prefix&gt;_ULPEE_DCFG.hex</tspan><tspan fill="#1F1F1F" font-weight="normal">: pages 3D0h-3DFh = file bytes F40h-F7Fh.</tspan></text>
+<text x="32" y="1229.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">Not in the backup: trim, IDE, EIDE, hash (module 15, cannot be written anyway).</text>
+<text x="32" y="1246.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">A restore writes the RSI pages back too: the rolling counter goes back (no button presses in between).</text>
+<rect x="20" y="1276.0" width="900" height="107" rx="5" fill="#FDF4F2" stroke="#D9A39B" stroke-width="1.2" />
+<text x="32" y="1296.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#1F1F1F" text-anchor="start">Life cycle (who may write)</text>
+<text x="32" y="1316.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#1F1F1F" font-weight="700">VIRGIN</tspan><tspan fill="#5A5A5A" font-weight="normal"> (NXP factory) → </tspan><tspan fill="#1E8E3E" font-weight="700">INIT</tspan><tspan fill="#5A5A5A" font-weight="normal"> (our key: MDI reads / writes EROM, pages 000h-1FFh, DCFG, hash) → </tspan><tspan fill="#C0392B" font-weight="700">PROTECTED</tspan></text>
+<text x="32" y="1333.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">PROTECTED: the MDI can no longer read or write; the key firmware still writes at run time (RSI counter).</text>
+<text x="32" y="1350.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">Back to INIT erases EROM + application EEPROM and needs the customer hash (NXP cannot do it either).</text>
+<text x="32" y="1367.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12"><tspan fill="#C0392B" font-weight="700">Project rules: </tspan><tspan fill="#1F1F1F" font-weight="normal">never run tokenup_protect_custhash.py, never write DCFG / module 15 by hand, back up before any EEPROM write.</tspan></text>
+<text x="950" y="124" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="16" font-weight="700" fill="#1F1F1F" text-anchor="start">3  ULP EEPROM: 1024 pages × 4 bytes (application 2 KB + module 15)</text>
+<text x="950" y="142" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">page address; 64 pages per module; values = raw bytes, byte 0 first (as in the backup .hex)</text>
+<rect x="950" y="154" width="770" height="22" rx="2" fill="#3B4A5A" stroke="#3B4A5A" stroke-width="1.2" />
+<text x="958" y="170" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF" text-anchor="start">Module 0 · 000h-03Fh · transponder data</text>
+<rect x="950" y="178" width="770" height="42.0" rx="2" fill="#E9E1F6" stroke="#7E57C2" stroke-width="1.2" />
+<line x1="1042" y1="178" x2="1042" y2="220.0" stroke="#7E57C2" stroke-width="0.8"/>
+<line x1="1412" y1="178" x2="1412" y2="220.0" stroke="#7E57C2" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="198" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">000h</text>
+<text x="1048" y="198.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Physical page 0. Page 3FFh (IDE) is mapped here</text>
+<text x="1048" y="212.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">during transponder emulation</text>
+<text x="1420" y="198.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">FF FF FF FF</text>
+<rect x="950" y="220.0" width="770" height="27.5" rx="2" fill="#FADBD8" stroke="#C0392B" stroke-width="1.2" />
+<line x1="1042" y1="220.0" x2="1042" y2="247.5" stroke="#C0392B" stroke-width="0.8"/>
+<line x1="1412" y1="220.0" x2="1412" y2="247.5" stroke="#C0392B" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="240.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">001h-004h</text>
+<text x="1048" y="240.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">ISK: immobilizer secret key (004h: AES only)</text>
+<text x="1420" y="240.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">all 00 (demo: no security)</text>
+<rect x="950" y="247.5" width="770" height="27.5" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="247.5" x2="1042" y2="275.0" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="247.5" x2="1412" y2="275.0" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="267.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">005h-007h</text>
+<text x="1048" y="267.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Transponder data</text>
+<text x="1420" y="267.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">005h: FF FF FF 00</text>
+<rect x="950" y="275.0" width="770" height="42.0" rx="2" fill="#E9E1F6" stroke="#7E57C2" stroke-width="1.2" />
+<line x1="1042" y1="275.0" x2="1042" y2="317.0" stroke="#7E57C2" stroke-width="0.8"/>
+<line x1="1412" y1="275.0" x2="1412" y2="317.0" stroke="#7E57C2" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="295.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">008h-00Fh</text>
+<text x="1048" y="295.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">TSI0-7 (HT-PRO counter, kept on download)</text>
+<text x="1048" y="309.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">008h = HT-AES IDE only when IDS = 08h [meas]</text>
+<text x="1420" y="295.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1E8E3E" text-anchor="start">008h: A1 B2 C3 D4  (test T1, unused now)</text>
+<text x="1420" y="309.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1E8E3E" text-anchor="start">→ IDE D4 C3 B2 A1 with IDS 08h</text>
+<text x="1710" y="295.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="15" font-weight="700" fill="#1E8E3E" text-anchor="end">★</text>
+<rect x="950" y="317.0" width="770" height="27.5" rx="2" fill="#E9E1F6" stroke="#7E57C2" stroke-width="1.2" />
+<line x1="1042" y1="317.0" x2="1042" y2="344.5" stroke="#7E57C2" stroke-width="0.8"/>
+<line x1="1412" y1="317.0" x2="1412" y2="344.5" stroke="#7E57C2" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="337.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">010h</text>
+<text x="1048" y="337.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">IMMO reserved (WFS6 only)</text>
+<rect x="950" y="344.5" width="770" height="27.5" rx="2" fill="#FFFFFF" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="5 3" />
+<line x1="1042" y1="344.5" x2="1042" y2="372.0" stroke="#A0A0A0" stroke-width="0.8"/>
+<line x1="1412" y1="344.5" x2="1412" y2="372.0" stroke="#A0A0A0" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="364.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">011h-02Fh</text>
+<text x="1048" y="364.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">free</text>
+<rect x="950" y="372.0" width="770" height="27.5" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="372.0" x2="1042" y2="399.5" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="372.0" x2="1412" y2="399.5" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="392.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">030h-03Fh</text>
+<text x="1048" y="392.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">VBATREG register settings (from 030h)</text>
+<text x="1420" y="392.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">030h: 80 02 00 00</text>
+<rect x="950" y="403.5" width="770" height="22" rx="2" fill="#3B4A5A" stroke="#3B4A5A" stroke-width="1.2" />
+<text x="958" y="419.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF" text-anchor="start">Module 1 · 040h-07Fh · PKE</text>
+<rect x="950" y="427.5" width="770" height="27.5" rx="2" fill="#FFFFFF" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="5 3" />
+<line x1="1042" y1="427.5" x2="1042" y2="455.0" stroke="#A0A0A0" stroke-width="0.8"/>
+<line x1="1412" y1="427.5" x2="1412" y2="455.0" stroke="#A0A0A0" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="447.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">040h-04Fh</text>
+<text x="1048" y="447.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">free</text>
+<rect x="950" y="455.0" width="770" height="42.0" rx="2" fill="#FDE8CC" stroke="#D9822B" stroke-width="1.2" />
+<line x1="1042" y1="455.0" x2="1042" y2="497.0" stroke="#D9822B" stroke-width="0.8"/>
+<line x1="1412" y1="455.0" x2="1412" y2="497.0" stroke="#D9822B" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="475.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">050h-052h</text>
+<text x="1048" y="475.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">PKE SW options</text>
+<text x="1420" y="475.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">050h: 08 03 00 00</text>
+<text x="1420" y="489.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">vehicle may write over LF (PKE cmd 25h)</text>
+<rect x="950" y="497.0" width="770" height="27.5" rx="2" fill="#FFFFFF" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="5 3" />
+<line x1="1042" y1="497.0" x2="1042" y2="524.5" stroke="#A0A0A0" stroke-width="0.8"/>
+<line x1="1412" y1="497.0" x2="1412" y2="524.5" stroke="#A0A0A0" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="517.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">053h-057h</text>
+<text x="1048" y="517.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">reserved</text>
+<rect x="950" y="524.5" width="770" height="27.5" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="524.5" x2="1042" y2="552.0" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="524.5" x2="1412" y2="552.0" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="544.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">058h-05Fh</text>
+<text x="1048" y="544.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">RSSI SW options</text>
+<rect x="950" y="552.0" width="770" height="42.0" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="552.0" x2="1042" y2="594.0" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="552.0" x2="1412" y2="594.0" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="572.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">060h-067h</text>
+<text x="1048" y="572.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">PKE UHF Tx config: 433.92 MHz, ASK,</text>
+<text x="1048" y="586.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">15.625 kchip/s = 7.8 kbit/s</text>
+<text x="1420" y="572.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">061h: 11 7E 9F 00</text>
+<text x="1420" y="586.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">062h: 46 11 06 0A</text>
+<rect x="950" y="594.0" width="770" height="27.5" rx="2" fill="#FDE8CC" stroke="#D9822B" stroke-width="1.2" />
+<line x1="1042" y1="594.0" x2="1042" y2="621.5" stroke="#D9822B" stroke-width="0.8"/>
+<line x1="1412" y1="594.0" x2="1412" y2="621.5" stroke="#D9822B" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="614.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">068h</text>
+<text x="1048" y="614.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">CX_DETECT: count + PC of the last CPU exception</text>
+<text x="1420" y="614.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">written by the key firmware (nmi.c)</text>
+<rect x="950" y="621.5" width="770" height="27.5" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="621.5" x2="1042" y2="649.0" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="621.5" x2="1412" y2="649.0" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="641.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">069h</text>
+<text x="1048" y="641.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Button test data</text>
+<text x="1420" y="641.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">03 28 00 00</text>
+<rect x="950" y="649.0" width="770" height="27.5" rx="2" fill="#FFFFFF" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="5 3" />
+<line x1="1042" y1="649.0" x2="1042" y2="676.5" stroke="#A0A0A0" stroke-width="0.8"/>
+<line x1="1412" y1="649.0" x2="1412" y2="676.5" stroke="#A0A0A0" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="669.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">06Ah-077h</text>
+<text x="1048" y="669.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">reserved / free</text>
+<rect x="950" y="676.5" width="770" height="42.0" rx="2" fill="#E9E1F6" stroke="#7E57C2" stroke-width="1.2" />
+<line x1="1042" y1="676.5" x2="1042" y2="718.5" stroke="#7E57C2" stroke-width="0.8"/>
+<line x1="1412" y1="676.5" x2="1412" y2="718.5" stroke="#7E57C2" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="696.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">078h-07Eh</text>
+<text x="1048" y="696.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Transponder memory configuration</text>
+<text x="1048" y="711.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">(HT-2E / -3 / -AES segments)</text>
+<text x="1420" y="696.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">078h: 00 00 08 03</text>
+<text x="1420" y="711.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">079h: 00 00 00 00</text>
+<rect x="950" y="718.5" width="770" height="42.0" rx="2" fill="#E9E1F6" stroke="#7E57C2" stroke-width="1.2" />
+<line x1="1042" y1="718.5" x2="1042" y2="760.5" stroke="#7E57C2" stroke-width="0.8"/>
+<line x1="1412" y1="718.5" x2="1412" y2="760.5" stroke="#7E57C2" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="738.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">07Fh</text>
+<text x="1048" y="738.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">IDS: transponder IDE source [meas]</text>
+<text x="1048" y="753.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">00h = chip IDE 3FFh, 08h = page 008h</text>
+<text x="1420" y="738.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1E8E3E" text-anchor="start">00 00 00 00  (T2; was 08 00 00 00)</text>
+<text x="1420" y="753.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1E8E3E" text-anchor="start">→ IMMO answers IDE 05 0A 11 EE</text>
+<text x="1710" y="738.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="15" font-weight="700" fill="#1E8E3E" text-anchor="end">★</text>
+<rect x="950" y="764.5" width="770" height="22" rx="2" fill="#3B4A5A" stroke="#3B4A5A" stroke-width="1.2" />
+<text x="958" y="780.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF" text-anchor="start">Module 2 · 080h-0BFh · PKE keys, calibration</text>
+<rect x="950" y="788.5" width="770" height="27.5" rx="2" fill="#FADBD8" stroke="#C0392B" stroke-width="1.2" />
+<line x1="1042" y1="788.5" x2="1042" y2="816.0" stroke="#C0392B" stroke-width="0.8"/>
+<line x1="1412" y1="788.5" x2="1412" y2="816.0" stroke="#C0392B" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="808.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">080h-082h</text>
+<text x="1048" y="808.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">HT-3 secret key for PKE</text>
+<text x="1420" y="808.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">22 22 11 11 … (demo)</text>
+<rect x="950" y="816.0" width="770" height="27.5" rx="2" fill="#FADBD8" stroke="#C0392B" stroke-width="1.2" />
+<line x1="1042" y1="816.0" x2="1042" y2="843.5" stroke="#C0392B" stroke-width="0.8"/>
+<line x1="1412" y1="816.0" x2="1412" y2="843.5" stroke="#C0392B" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="836.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">083h-086h</text>
+<text x="1048" y="836.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">AES-128 secret key for PKE</text>
+<text x="1420" y="836.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">00 01 02 03 … 0E 0F (demo)</text>
+<rect x="950" y="843.5" width="770" height="27.5" rx="2" fill="#FFFFFF" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="5 3" />
+<line x1="1042" y1="843.5" x2="1042" y2="871.0" stroke="#A0A0A0" stroke-width="0.8"/>
+<line x1="1412" y1="843.5" x2="1412" y2="871.0" stroke="#A0A0A0" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="863.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">087h-08Dh</text>
+<text x="1048" y="863.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">free</text>
+<rect x="950" y="871.0" width="770" height="27.5" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="871.0" x2="1042" y2="898.5" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="871.0" x2="1412" y2="898.5" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="891.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">08Eh-08Fh</text>
+<text x="1048" y="891.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Temperature sensor calibration</text>
+<text x="1420" y="891.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">08 07 90 0E / 4B 9E 00 00</text>
+<rect x="950" y="898.5" width="770" height="42.0" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="898.5" x2="1042" y2="940.5" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="898.5" x2="1412" y2="940.5" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="918.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">090h-0ADh</text>
+<text x="1048" y="918.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">RSSI compensation per channel</text>
+<text x="1048" y="933.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">(090h calibration, 0A8h 1-point, 0ABh URE)</text>
+<text x="1420" y="918.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">demo default factors</text>
+<rect x="950" y="940.5" width="770" height="27.5" rx="2" fill="#FFFFFF" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="5 3" />
+<line x1="1042" y1="940.5" x2="1042" y2="968.0" stroke="#A0A0A0" stroke-width="0.8"/>
+<line x1="1412" y1="940.5" x2="1412" y2="968.0" stroke="#A0A0A0" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="960.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0AEh-0AFh</text>
+<text x="1048" y="960.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">free</text>
+<rect x="950" y="968.0" width="770" height="42.0" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="968.0" x2="1042" y2="1010.0" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="968.0" x2="1412" y2="1010.0" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="988.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0B0h-0BFh</text>
+<text x="1048" y="988.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">MEMS sensor: motion detection (0B0h),</text>
+<text x="1048" y="1002.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">data logger (0BCh)</text>
+<text x="1420" y="988.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">MEMS app only</text>
+<rect x="950" y="1014.0" width="770" height="22" rx="2" fill="#3B4A5A" stroke="#3B4A5A" stroke-width="1.2" />
+<text x="958" y="1030.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF" text-anchor="start">Module 3 · 0C0h-0FFh · RKE</text>
+<rect x="950" y="1038.0" width="770" height="42.0" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="1038.0" x2="1042" y2="1080.0" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="1038.0" x2="1412" y2="1080.0" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1058.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0C0h-0CCh</text>
+<text x="1048" y="1058.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">MEMS data logger (to 0C4h),</text>
+<text x="1048" y="1072.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">logger Tx config (0C8h-0CCh)</text>
+<text x="1420" y="1058.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">MEMS app only</text>
+<rect x="950" y="1080.0" width="770" height="27.5" rx="2" fill="#FFFFFF" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="5 3" />
+<line x1="1042" y1="1080.0" x2="1042" y2="1107.5" stroke="#A0A0A0" stroke-width="0.8"/>
+<line x1="1412" y1="1080.0" x2="1412" y2="1107.5" stroke="#A0A0A0" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1100.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0CDh-0CFh</text>
+<text x="1048" y="1100.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">free</text>
+<rect x="950" y="1107.5" width="770" height="27.5" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="1107.5" x2="1042" y2="1135.0" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="1107.5" x2="1412" y2="1135.0" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1127.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0D0h</text>
+<text x="1048" y="1127.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">UDF: vehicle / key ID, 16 bit, sent in clear</text>
+<text x="1420" y="1127.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">00 00 EF 0A  → UDF 0AEFh</text>
+<rect x="950" y="1135.0" width="770" height="42.0" rx="2" fill="#FADBD8" stroke="#C0392B" stroke-width="1.2" />
+<line x1="1042" y1="1135.0" x2="1042" y2="1177.0" stroke="#C0392B" stroke-width="0.8"/>
+<line x1="1412" y1="1135.0" x2="1412" y2="1177.0" stroke="#C0392B" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1155.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0D1h-0D4h</text>
+<text x="1048" y="1155.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">RSK: RKE AES-128 key (rolling-code signature)</text>
+<text x="1420" y="1155.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">78 56 34 12 …  = 12345678 9ABCDEF1</text>
+<text x="1420" y="1169.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">23456789 ABCDEF01 (demo)</text>
+<rect x="950" y="1177.0" width="770" height="27.5" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="1177.0" x2="1042" y2="1204.5" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="1177.0" x2="1412" y2="1204.5" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1197.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0D5h</text>
+<text x="1048" y="1197.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">RCB config: RFU, RCB_CFG, RCB_CNT, WUP_CNT</text>
+<text x="1420" y="1197.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1E8E3E" text-anchor="start">00 08 02 06  (wake-up 6 × 16 bit = 40 ms)</text>
+<text x="1710" y="1197.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="15" font-weight="700" fill="#1E8E3E" text-anchor="end">★</text>
+<rect x="950" y="1204.5" width="770" height="27.5" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="1204.5" x2="1042" y2="1232.0" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="1204.5" x2="1412" y2="1232.0" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1224.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0D6h-0D7h</text>
+<text x="1048" y="1224.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Preamble (on air 2A 1D) + rest of RKE config</text>
+<text x="1420" y="1224.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">0D6h: 58 1D 2A 00</text>
+<rect x="950" y="1232.0" width="770" height="42.0" rx="2" fill="#DCEBFA" stroke="#4A7FB5" stroke-width="1.2" />
+<line x1="1042" y1="1232.0" x2="1042" y2="1274.0" stroke="#4A7FB5" stroke-width="0.8"/>
+<line x1="1412" y1="1232.0" x2="1412" y2="1274.0" stroke="#4A7FB5" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1252.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0D8h-0DFh</text>
+<text x="1048" y="1252.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">RKE UHF Tx config: 433.92 MHz (0D8h),</text>
+<text x="1048" y="1266.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">FSK ±19.4 kHz, 4.8 kchip/s = 2.4 kbit/s</text>
+<text x="1420" y="1252.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1E8E3E" text-anchor="start">0D9h: 11 57 1F 00  (was 11 7E 9F 00)</text>
+<text x="1420" y="1266.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1E8E3E" text-anchor="start">0DAh: 66 23 06 0A  (was 66 1B 06 0A)</text>
+<text x="1710" y="1252.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="15" font-weight="700" fill="#1E8E3E" text-anchor="end">★</text>
+<rect x="950" y="1274.0" width="770" height="42.0" rx="2" fill="#FDE8CC" stroke="#D9822B" stroke-width="1.2" />
+<line x1="1042" y1="1274.0" x2="1042" y2="1316.0" stroke="#D9822B" stroke-width="0.8"/>
+<line x1="1412" y1="1274.0" x2="1412" y2="1316.0" stroke="#D9822B" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1294.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0E0h-0E7h</text>
+<text x="1048" y="1294.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">RSI rolling counter: 8 pages, value = sum,</text>
+<text x="1048" y="1308.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">kept on download</text>
+<text x="1420" y="1294.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">+1 at every button press (key firmware)</text>
+<text x="1420" y="1308.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">0E0h: AD 00 00 00 at backup time</text>
+<rect x="950" y="1316.0" width="770" height="27.5" rx="2" fill="#FFFFFF" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="5 3" />
+<line x1="1042" y1="1316.0" x2="1042" y2="1343.5" stroke="#A0A0A0" stroke-width="0.8"/>
+<line x1="1412" y1="1316.0" x2="1412" y2="1343.5" stroke="#A0A0A0" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1336.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">0E8h-0FFh</text>
+<text x="1048" y="1336.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">free</text>
+<text x="1420" y="1336.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">FF FF FF FF</text>
+<rect x="950" y="1347.5" width="770" height="22" rx="2" fill="#3B4A5A" stroke="#3B4A5A" stroke-width="1.2" />
+<text x="958" y="1363.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF" text-anchor="start">Modules 4-7 · 100h-1FFh</text>
+<rect x="950" y="1371.5" width="770" height="27.5" rx="2" fill="#FFFFFF" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="5 3" />
+<line x1="1042" y1="1371.5" x2="1042" y2="1399.0" stroke="#A0A0A0" stroke-width="0.8"/>
+<line x1="1412" y1="1371.5" x2="1412" y2="1399.0" stroke="#A0A0A0" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1391.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">100h-1E7h</text>
+<text x="1048" y="1391.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#5A5A5A" text-anchor="start">free: 0E8h-1E7h = 256 pages = 1 KB for OEM data</text>
+<text x="1420" y="1391.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">FF FF FF FF</text>
+<rect x="950" y="1399.0" width="770" height="42.0" rx="2" fill="#E9E1F6" stroke="#7E57C2" stroke-width="1.2" />
+<line x1="1042" y1="1399.0" x2="1042" y2="1441.0" stroke="#7E57C2" stroke-width="0.8"/>
+<line x1="1412" y1="1399.0" x2="1412" y2="1441.0" stroke="#7E57C2" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1419.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">1E8h-1FFh</text>
+<text x="1048" y="1419.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">HT-PRO distance memory (1E8h) + configuration (1F8h);</text>
+<text x="1048" y="1433.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">unused with HT-AES</text>
+<text x="1420" y="1419.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">1F6h: 00 F5 FF FF</text>
+<rect x="950" y="1441.0" width="770" height="34" rx="3" fill="url(#hatch)" stroke="#A0A0A0" stroke-width="1.2" stroke-dasharray="4 3" />
+<rect x="1185.0" y="1449.0" width="300" height="18" fill="#FFFFFF" opacity="0.9"/>
+<text x="1335.0" y="1462.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#5A5A5A" text-anchor="middle">200h-3BFh: not present (modules 8-14 do not exist)</text>
+<rect x="950" y="1479.0" width="770" height="22" rx="2" fill="#3B4A5A" stroke="#3B4A5A" stroke-width="1.2" />
+<text x="958" y="1495.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#FFFFFF" text-anchor="start">Module 15 · 3C0h-3FFh · NXP configuration, read-only for the application</text>
+<rect x="950" y="1503.0" width="770" height="27.5" rx="2" fill="#E4E4E4" stroke="#7F7F7F" stroke-width="1.2" />
+<line x1="1042" y1="1503.0" x2="1042" y2="1530.5" stroke="#7F7F7F" stroke-width="0.8"/>
+<line x1="1412" y1="1503.0" x2="1412" y2="1530.5" stroke="#7F7F7F" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1523.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">3C0h-3CEh</text>
+<text x="1048" y="1523.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Factory trim</text>
+<text x="1420" y="1523.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">device specific</text>
+<rect x="950" y="1530.5" width="770" height="27.5" rx="2" fill="#E4E4E4" stroke="#7F7F7F" stroke-width="1.2" />
+<line x1="1042" y1="1530.5" x2="1042" y2="1558.0" stroke="#7F7F7F" stroke-width="0.8"/>
+<line x1="1412" y1="1530.5" x2="1412" y2="1558.0" stroke="#7F7F7F" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1550.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">3CFh</text>
+<text x="1048" y="1550.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">UHF PA trim: PA_POWER_MAX, PA_CAL_ILSTEP</text>
+<text x="1420" y="1550.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">device specific</text>
+<rect x="950" y="1558.0" width="770" height="42.0" rx="2" fill="#FFF3BF" stroke="#B8860B" stroke-width="1.2" />
+<line x1="1042" y1="1558.0" x2="1042" y2="1600.0" stroke="#B8860B" stroke-width="0.8"/>
+<line x1="1412" y1="1558.0" x2="1412" y2="1600.0" stroke="#B8860B" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1578.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">3D0h-3D4h</text>
+<text x="1048" y="1578.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">DCFG A-E: LF field / CX detection, transponder</text>
+<text x="1048" y="1592.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">enable, EROM module 2 (PF2), LF tuning at IMMO boot</text>
+<text x="1420" y="1578.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">3D3h DCFG D: C6 56 6B 2B (= 2B6B56C6h,</text>
+<text x="1420" y="1592.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">delivery 2B6B5686h: PF2_B = 1)</text>
+<rect x="950" y="1600.0" width="770" height="27.5" rx="2" fill="#FFF3BF" stroke="#B8860B" stroke-width="1.2" />
+<line x1="1042" y1="1600.0" x2="1042" y2="1627.5" stroke="#B8860B" stroke-width="0.8"/>
+<line x1="1412" y1="1600.0" x2="1412" y2="1627.5" stroke="#B8860B" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1620.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">3D5h-3DFh</text>
+<text x="1048" y="1620.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">DCFG RFU (NXP: store nothing else here)</text>
+<text x="1420" y="1620.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">00 00 00 00</text>
+<rect x="950" y="1627.5" width="770" height="42.0" rx="2" fill="#FFF3BF" stroke="#B8860B" stroke-width="1.2" />
+<line x1="1042" y1="1627.5" x2="1042" y2="1669.5" stroke="#B8860B" stroke-width="0.8"/>
+<line x1="1412" y1="1627.5" x2="1412" y2="1669.5" stroke="#B8860B" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1647.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">3E0h-3E3h</text>
+<text x="1048" y="1647.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">Customer reference hash: password for</text>
+<text x="1048" y="1662.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">INIT ↔ PROTECTED, set once</text>
+<text x="1420" y="1647.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">NXP default, not read here</text>
+<rect x="950" y="1669.5" width="770" height="27.5" rx="2" fill="#E4E4E4" stroke="#7F7F7F" stroke-width="1.2" />
+<line x1="1042" y1="1669.5" x2="1042" y2="1697.0" stroke="#7F7F7F" stroke-width="0.8"/>
+<line x1="1412" y1="1669.5" x2="1412" y2="1697.0" stroke="#7F7F7F" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1689.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">3E4h-3E7h</text>
+<text x="1048" y="1689.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">reserved</text>
+<rect x="950" y="1697.0" width="770" height="27.5" rx="2" fill="#E4E4E4" stroke="#7F7F7F" stroke-width="1.2" />
+<line x1="1042" y1="1697.0" x2="1042" y2="1724.5" stroke="#7F7F7F" stroke-width="0.8"/>
+<line x1="1412" y1="1697.0" x2="1412" y2="1724.5" stroke="#7F7F7F" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1717.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">3E8h-3EBh</text>
+<text x="1048" y="1717.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">RSSI_CALIB (RSSI library)</text>
+<text x="1420" y="1717.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">device specific</text>
+<rect x="950" y="1724.5" width="770" height="42.0" rx="2" fill="#E4E4E4" stroke="#7F7F7F" stroke-width="1.2" />
+<line x1="1042" y1="1724.5" x2="1042" y2="1766.5" stroke="#7F7F7F" stroke-width="0.8"/>
+<line x1="1412" y1="1724.5" x2="1412" y2="1766.5" stroke="#7F7F7F" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1744.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">3ECh-3FDh</text>
+<text x="1048" y="1744.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">reserved; DemoApp reads 3F0h and 3F5h</text>
+<text x="1048" y="1759.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">(immobilizer type, 3D information)</text>
+<rect x="950" y="1766.5" width="770" height="27.5" rx="2" fill="#E4E4E4" stroke="#7F7F7F" stroke-width="1.2" />
+<line x1="1042" y1="1766.5" x2="1042" y2="1794.0" stroke="#7F7F7F" stroke-width="0.8"/>
+<line x1="1412" y1="1766.5" x2="1412" y2="1794.0" stroke="#7F7F7F" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1786.5" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">3FEh</text>
+<text x="1048" y="1786.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">EIDE: IDE4 (serial bits 39-32), EPI = 20h, CIDE</text>
+<text x="1420" y="1786.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">00 00 20 00  = 0x00200000 [meas]</text>
+<rect x="950" y="1794.0" width="770" height="42.0" rx="2" fill="#E4E4E4" stroke="#7F7F7F" stroke-width="1.2" />
+<line x1="1042" y1="1794.0" x2="1042" y2="1836.0" stroke="#7F7F7F" stroke-width="0.8"/>
+<line x1="1412" y1="1794.0" x2="1412" y2="1836.0" stroke="#7F7F7F" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="958" y="1814.0" font-family="Consolas, 'Courier New', monospace" font-size="12" font-weight="700" fill="#1F1F1F" text-anchor="start">3FFh</text>
+<text x="1048" y="1814.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="600" fill="#1F1F1F" text-anchor="start">IDE: device serial number + PI = Eh</text>
+<text x="1048" y="1828.5" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="normal" fill="#1F1F1F" text-anchor="start">(RKE / PKE identifier of the key)</text>
+<text x="1420" y="1814.0" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">EE 11 0A 05  = 0x050A11EE [meas]</text>
+<text x="1420" y="1828.5" font-family="Consolas, 'Courier New', monospace" font-size="11.5" font-weight="normal" fill="#1F1F1F" text-anchor="start">read directly 2026-11-19 (ulpee_read_full.py)</text>
+<text x="20" y="1862.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" fill="#5A5A5A" text-anchor="start">Sources: UM_NCF29AG_NCF29AH Rev. 1.1 §2.8.3, §2.9, Table 141 [doc]; ncf29AG_default.bcf, vector_table.s, ulpeemap.h, trpee.c, rke.c [code];</text>
+<text x="20" y="1878.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" fill="#5A5A5A" text-anchor="start">key values: tools/backup_050A11EE_20261119_221544_ULPEE_*.hex [meas]; page 008h = IMMO IDE: immo_htaes_auth_flow.md §10.1 [meas].</text>
+<text x="20" y="1894.0" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="normal" fill="#5A5A5A" text-anchor="start">Details: docs/ncf29ag_memory_organization.md, ncf29ag_eeprom_ownership.md, ncf29ag_ulpee.md, tokenup_rf_config.md. Generated by tools/draw_tokenup_memory_layout.py.</text></svg>
