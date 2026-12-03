@@ -1,0 +1,300 @@
+"""ETH database generator (gateway/ethdb): DBC messages of merged nodes as Com PDUs on Ethernet.
+
+The converter output of the two fixture DBC files is stored (fixtures/ethdb_vlc.arxml), so these tests run without
+the Vector DBC converter; the last test runs the converter when it is installed.
+"""
+import copy
+import csv
+import os
+import shutil
+import tempfile
+import unittest
+
+from lxml import etree
+
+from ecucstudio.gateway.base import Base
+from ecucstudio.gateway.ethdb import EthDbConfig, EthDbNode, generate, make_plan
+from ecucstudio.gateway.ethdb import vlc
+from ecucstudio.gateway.ethdb.planner import RX, TX, Source, nodes_from_dbc, suggest_members
+
+try:
+    import cantools  # noqa: F401
+    HAVE_CANTOOLS = True
+except ImportError:
+    HAVE_CANTOOLS = False
+
+NS = "{http://autosar.org/schema/r4.0}"
+HERE = os.path.dirname(os.path.abspath(__file__))
+FX = os.path.join(HERE, "fixtures")
+NETWORK = os.path.join(FX, "ethdb_network.json")
+VLC_OUT = os.path.join(FX, "ethdb_vlc.arxml")
+ECUS = ("BodyCtrl", "ChassisCtrl", "SeatCtrl")
+
+
+def _cfg() -> EthDbConfig:
+    return EthDbConfig.load(NETWORK)
+
+
+def _canon(el) -> bytes:
+    e = copy.deepcopy(el)
+    for x in e.iter():
+        x.attrib.pop("UUID", None)
+        if x.text is not None and not x.text.strip():
+            x.text = None
+        x.tail = None
+    return etree.tostring(e)
+
+
+class ConfigTest(unittest.TestCase):
+    def test_roundtrip(self):
+        cfg = _cfg()
+        cfg.header_ids["SteerAngle"] = 0x1190
+        cfg.set_enabled("DoorEvent", False)
+        cfg.set_enabled("BrakeAux@BodyCtrl", False)
+        tmp = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmp, "sub", "net.json")
+            os.makedirs(os.path.dirname(p))
+            cfg.path = p
+            cfg.dbcs = _cfg().dbc_paths()
+            cfg.save()
+            again = EthDbConfig.load(p)
+            self.assertEqual(again.header_ids, {"SteerAngle": 0x1190})
+            self.assertEqual(sorted(again.disabled), ["BrakeAux@BodyCtrl", "DoorEvent"])
+            self.assertEqual([os.path.normcase(x) for x in again.dbc_paths()],
+                             [os.path.normcase(x) for x in _cfg().dbc_paths()])
+            self.assertEqual([n.name for n in again.nodes], [n.name for n in cfg.nodes])
+            self.assertEqual(again.members, cfg.members)
+            self.assertEqual(again.vlan, 10)
+            self.assertEqual(again.channel_name(), "VLAN10")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_disabled_keys(self):
+        cfg = _cfg()
+        cfg.set_enabled("DoorEvent", False)
+        cfg.set_enabled("BrakeAux@BodyCtrl", False)
+        self.assertTrue(cfg.is_disabled("DoorEvent"))
+        self.assertTrue(cfg.is_disabled("DoorEvent", "SeatCtrl"))      # off for every receiver
+        self.assertFalse(cfg.is_disabled("BrakeAux"))
+        self.assertTrue(cfg.is_disabled("BrakeAux", "BodyCtrl"))
+        self.assertFalse(cfg.is_disabled("BrakeAux", "SeatCtrl"))
+        cfg.set_enabled("DoorEvent", True)
+        self.assertFalse(cfg.is_disabled("DoorEvent"))
+
+    def test_vlc_messages(self):
+        text = ("Converting ...\n[warning] DBC attribute X not defined\n  ==> Use X='1'\n"
+                "[error] cannot read Y.dbc\nDone\n")
+        self.assertEqual(vlc._messages(text), ["[warning] DBC attribute X not defined ==> Use X='1'",
+                                               "[error] cannot read Y.dbc"])
+
+
+@unittest.skipUnless(HAVE_CANTOOLS, "cantools is not installed")
+class PlanTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.src = Source(_cfg(), VLC_OUT)
+
+    def rows(self, cfg, target="BodyCtrl"):
+        plan = make_plan(cfg, self.src, target)
+        return plan, {r.name: r for r in plan.rows}
+
+    def test_classification(self):
+        plan, rows = self.rows(_cfg())
+        tx = {n for n, r in rows.items() if r.direction == TX}
+        rx = {n for n, r in rows.items() if r.direction == RX}
+        self.assertEqual(tx, {"DoorStatus", "DoorEvent", "DoorExt", "DoorMixed", "LampStatus", "LightFd",
+                              "DoorDebug", "NmDoor"})
+        self.assertEqual(rx, {"BrakeAux", "BrakeInfo", "SteerAngle", "VehicleSpeed", "DiagReqDoor", "SeatMux"})
+        blocked = {n for n, r in rows.items() if r.blocked}
+        self.assertEqual(blocked, {"DoorDebug", "NmDoor", "DiagReqDoor", "SeatMux"})
+        self.assertIn("NM", rows["NmDoor"].reason)
+        self.assertIn("multiplexed", rows["SeatMux"].reason)
+        self.assertIn("no receiver", rows["DoorDebug"].reason)
+        # BrakeInfo is on both buses (gateway copy): received once, from the bus of its sender
+        self.assertEqual(rows["BrakeInfo"].bus, "Chassis")
+        self.assertEqual(rows["BrakeInfo"].peers, ["ChassisCtrl"])
+        self.assertEqual(rows["DoorStatus"].peers, ["SeatCtrl"])
+        # sender and receiver in the merged ECU: listed, not on Ethernet
+        internal = {i.name: i for i in plan.internal}
+        self.assertEqual(set(internal), {"DoorStatus", "LightCmd"})
+        self.assertTrue(internal["DoorStatus"].on_ethernet)
+        self.assertFalse(internal["LightCmd"].on_ethernet)
+        self.assertNotIn("LightCmd", rows)
+
+    def test_header_clash(self):
+        plan, rows = self.rows(_cfg())
+        self.assertFalse(plan.ok)
+        self.assertTrue(rows["BrakeAux"].clash and rows["SteerAngle"].clash)
+        self.assertTrue(any("0x00000190" in e for e in plan.errors))
+        cfg = _cfg()
+        cfg.header_ids["SteerAngle"] = 0x1190
+        plan, rows = self.rows(cfg)
+        self.assertTrue(plan.ok, plan.errors)
+        self.assertEqual(rows["SteerAngle"].header_id, 0x1190)
+        cfg = _cfg()
+        cfg.set_enabled("SteerAngle@BodyCtrl", False)        # only BodyCtrl does not receive it
+        plan, rows = self.rows(cfg)
+        self.assertTrue(plan.ok, plan.errors)
+        self.assertFalse(rows["SteerAngle"].enabled)
+        _plan, crows = self.rows(cfg, "ChassisCtrl")
+        self.assertEqual(crows["SteerAngle"].peers, ["SeatCtrl"])
+
+    def test_switch_off_tx(self):
+        cfg = _cfg()
+        cfg.header_ids["SteerAngle"] = 0x1190
+        cfg.set_enabled("DoorEvent", False)
+        _plan, rows = self.rows(cfg)
+        self.assertFalse(rows["DoorEvent"].enabled)
+        _plan, srows = self.rows(cfg, "SeatCtrl")
+        self.assertFalse(srows["DoorEvent"].enabled)          # the receiver does not expect it either
+
+    def test_missing_address(self):
+        cfg = _cfg()
+        cfg.header_ids["SteerAngle"] = 0x1190
+        cfg.node("SeatCtrl").ip = ""
+        plan, _rows = self.rows(cfg)
+        self.assertFalse(plan.ok)
+        self.assertTrue(any("SeatCtrl" in e for e in plan.errors))
+
+    def test_converter_ecu_names(self):
+        conv = self.src.conv
+        self.assertIn("DoorUnit", conv.ecu_names)
+        self.assertEqual(conv.node_ecu("Door", self.src.dbs), "DoorUnit")     # attribute "Door_Unit"
+        self.assertEqual(conv.node_ecu("Lamp", self.src.dbs), "Lamp")
+
+    def test_suggestions(self):
+        cfg = _cfg()
+        cfg.members = {}
+        cfg.nodes = [EthDbNode("Door", "192.168.10.20", "", 50100)]
+        n = suggest_members(cfg, self.src)
+        self.assertEqual(n, 1)
+        self.assertEqual(cfg.members, {"Door": "Door"})
+        added = nodes_from_dbc(cfg, self.src, {"Gw"})
+        self.assertNotIn("Gw", added)
+        self.assertIn("Brake", added)
+        ips = [x.ip for x in cfg.nodes]
+        self.assertEqual(len(ips), len(set(ips)))
+        ports = [x.port for x in cfg.nodes]
+        self.assertEqual(len(ports), len(set(ports)))
+        self.assertTrue(all(x.mac.startswith("02:00:") for x in cfg.nodes[1:]))
+
+
+@unittest.skipUnless(HAVE_CANTOOLS, "cantools is not installed")
+class GenerateTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.cfg = _cfg()
+        cls.cfg.header_ids["SteerAngle"] = 0x1190
+        cls.src = Source(cls.cfg, VLC_OUT)
+        cls.conv = Base(VLC_OUT)
+        cls.out = {}
+        for ecu in ECUS:
+            plan = make_plan(cls.cfg, cls.src, ecu)
+            assert plan.ok, plan.errors
+            cls.out[ecu] = (plan, generate(plan, cls.src, os.path.join(cls.tmp, ecu + ".arxml")))
+        cls.base = {ecu: Base(res.output) for ecu, (_p, res) in cls.out.items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_pdus_have_converter_names_and_content(self):
+        b = self.base["BodyCtrl"]
+        self.assertEqual(sorted(p.rsplit("/", 1)[1] for p in b.of_type("I-SIGNAL-I-PDU")),
+                         ["BrakeAux_oBody", "BrakeInfo_oChassis", "DoorEvent_oBody", "DoorExt_oBody",
+                          "DoorMixed_oBody", "DoorStatus_oBody", "LampStatus_oChassis", "LightFd_oBody",
+                          "SteerAngle_oChassis", "VehicleSpeed_oChassis"])
+        # the elements the SWCs and Com see are copied unchanged from the DBC import
+        for ecu, b in self.base.items():
+            for tag in ("I-SIGNAL-I-PDU", "I-SIGNAL", "SYSTEM-SIGNAL", "COMPU-METHOD", "DATA-CONSTR"):
+                paths = b.of_type(tag)
+                self.assertTrue(paths, tag)
+                for p in paths:
+                    self.assertIn(p, self.conv.by_path, p)
+                    self.assertEqual(_canon(b.el(p)), _canon(self.conv.el(p)), f"{ecu}: {p}")
+
+    def test_signal_ports_of_the_ecus_nodes(self):
+        # SteerAngle: Angle is received by Lamp (BodyCtrl) and Susp (SeatCtrl), AngleSpeed only by Susp. The PDU is
+        # copied whole; only signals a node of the ECU receives get the ECU's port (DaVinci makes Com signals for
+        # those only, as in the DBC import)
+        def ported(b, msg):
+            out = {}
+            for st in b.of_type("I-SIGNAL-TRIGGERING"):
+                if st.endswith("_o" + msg):
+                    out[st.rsplit("/", 1)[1]] = b.el(st).find(f"{NS}I-SIGNAL-PORT-REFS") is not None
+            return out
+
+        body, seat = self.base["BodyCtrl"], self.base["SeatCtrl"]
+        self.assertEqual(ported(body, "SteerAngle"), {"ST_Angle_oSteerAngle": True, "ST_AngleSpeed_oSteerAngle": False})
+        self.assertEqual(ported(seat, "SteerAngle"), {"ST_Angle_oSteerAngle": True, "ST_AngleSpeed_oSteerAngle": True})
+        # BrakeInfo comes from Chassis, where only Lamp (BodyCtrl) receives BrakePressure; Door (BodyCtrl, ECU
+        # attribute "Door_Unit" -> converter ECU DoorUnit) receives the other signals on the Body copy: all ported
+        self.assertTrue(all(ported(body, "BrakeInfo").values()))
+        self.assertEqual(len(ported(body, "BrakeInfo")), 3)
+        # TX: the sender's ports for every signal
+        self.assertTrue(all(ported(self.base["ChassisCtrl"], "SteerAngle").values()))
+
+    def test_no_dangling_refs_no_uuid(self):
+        for ecu, b in self.base.items():
+            for e in b.root.iter():
+                if not isinstance(e.tag, str):
+                    continue
+                self.assertNotIn("UUID", e.attrib, ecu)
+                if e.get("DEST") and e.text and e.text.startswith("/"):
+                    self.assertIn(e.text.strip(), b.by_path, f"{ecu}: {e.tag} -> {e.text}")
+
+    def test_system_like_converter(self):
+        for ecu, b in self.base.items():
+            self.assertEqual(b.of_type("SYSTEM"), ["/VehicleProject/System"])
+            self.assertIsNone(b.el("/VehicleProject/System").find(f"{NS}CATEGORY"))
+            self.assertIn(f"/Topology/HardwareComponents/{ecu}", b.by_path)
+
+    def test_header_ids_match_between_ecus(self):
+        def ids(ecu):
+            b = self.base[ecu]
+            return {p.rsplit("/", 1)[1]: int(b.el(p).findtext(f"{NS}HEADER-ID"))
+                    for p in b.of_type("SO-CON-I-PDU-IDENTIFIER")}
+        body, chassis, seat = ids("BodyCtrl"), ids("ChassisCtrl"), ids("SeatCtrl")
+        self.assertEqual(body["PT_DoorStatus_Tx"], seat["PT_DoorStatus_Rx"])
+        self.assertEqual(body["PT_DoorExt_Tx"], 0x19000010)
+        self.assertEqual(chassis["PT_SteerAngle_Tx"], 0x1190)
+        self.assertEqual(body["PT_SteerAngle_Rx"], 0x1190)
+        self.assertEqual(seat["PT_SteerAngle_Rx"], 0x1190)
+        self.assertEqual(body["PT_LampStatus_Tx"], chassis["PT_LampStatus_Rx"])
+
+    def test_one_connection_per_peer(self):
+        b = self.base["BodyCtrl"]
+        self.assertEqual(sorted(p.rsplit("/", 1)[1] for p in b.of_type("STATIC-SOCKET-CONNECTION")),
+                         ["SC_BodyCtrl_ChassisCtrl", "SC_BodyCtrl_SeatCtrl"])
+        self.assertEqual(sorted(p.rsplit("/", 1)[1] for p in b.of_type("I-SIGNAL-I-PDU-GROUP")),
+                         ["BodyCtrl_oBody_Rx", "BodyCtrl_oBody_Tx", "BodyCtrl_oChassis_Rx", "BodyCtrl_oChassis_Tx"])
+
+    def test_lists(self):
+        _plan, res = self.out["BodyCtrl"]
+        self.assertEqual(len(res.files), 2)
+        with open(res.files[1], encoding="utf-8-sig", newline="") as fh:
+            internal = list(csv.reader(fh, delimiter=";"))
+        self.assertEqual(sorted(r[0] for r in internal[1:]), ["DoorStatus", "LightCmd"])
+
+    def test_without_system(self):
+        cfg = _cfg()
+        cfg.header_ids["SteerAngle"] = 0x1190
+        cfg.system = False
+        res = generate(make_plan(cfg, self.src, "SeatCtrl"), self.src, os.path.join(self.tmp, "nosys.arxml"))
+        self.assertEqual(Base(res.output).of_type("SYSTEM"), [])
+
+
+@unittest.skipUnless(HAVE_CANTOOLS and vlc.find(), "the Vector DBC converter is not installed")
+class ConverterTest(unittest.TestCase):
+    def test_converter_output_matches_fixture(self):
+        cfg = _cfg()
+        src = Source(cfg)
+        b, ref = Base(src.conv.path), Base(VLC_OUT)
+        for tag in ("I-SIGNAL-I-PDU", "I-SIGNAL", "SYSTEM-SIGNAL", "PDU-TRIGGERING", "I-SIGNAL-PORT"):
+            self.assertEqual(sorted(b.of_type(tag)), sorted(ref.of_type(tag)), tag)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,357 @@
+"""Write the ETH database of one Ethernet ECU (a new system description for its DaVinci project).
+
+Copied unchanged from the Vector converter output (same paths and contents as the DBC import): the I-SIGNAL-I-PDU of
+every message, its I-SIGNALs / I-SIGNAL-GROUPs, SYSTEM-SIGNALs, COMPU-METHODs, DATA-CONSTRs, UNITs, SW-BASE-TYPEs and
+whatever else they reference (data transformations, constants, ...). The I-SIGNAL-PORTs of the ECU (Com signals,
+timeouts) are copied from the ports the converter gives the merged DBC nodes.
+
+New: Ethernet cluster / channel (VLAN), the ECU's controller, connector and network endpoint, one UDP socket of the
+ECU and a static socket connection to every peer ECU, PDU-TRIGGERINGs and I-SIGNAL-TRIGGERINGs on the channel,
+SO-CON-I-PDU-IDENTIFIERs (header id) and the I-SIGNAL-I-PDU-GROUPs of the ECU (one per bus and direction, named as
+the converter names them: <ECU>_o<bus>_Rx / _Tx).
+"""
+from __future__ import annotations
+
+import collections
+import copy
+import csv
+import os
+from dataclasses import dataclass, field
+
+from ...arxml import local, q, remove_child
+from ..base import Base, new_document
+from ..config import GatewayConfig
+from ..planner import Plan, SidePlan, sanitize
+from ..writer import Writer, _strip_ws
+from ..xmlorder import E, R, T
+from .planner import RX, TX, EthDbPlan, MessagePlan, Source
+
+# packageable elements that are copied from the converter output when the copied PDUs reference them
+COPY_TYPES = {
+    "I-SIGNAL-I-PDU", "I-SIGNAL", "I-SIGNAL-GROUP", "SYSTEM-SIGNAL", "SYSTEM-SIGNAL-GROUP", "COMPU-METHOD",
+    "DATA-CONSTR", "UNIT", "PHYSICAL-DIMENSION", "SW-BASE-TYPE", "CONSTANT-SPECIFICATION", "DATA-TRANSFORMATION-SET",
+    "IMPLEMENTATION-DATA-TYPE", "APPLICATION-PRIMITIVE-DATA-TYPE", "APPLICATION-RECORD-DATA-TYPE",
+    "APPLICATION-ARRAY-DATA-TYPE", "END-TO-END-PROTECTION-SET", "SW-RECORD-LAYOUT", "DATA-TYPE-MAPPING-SET",
+    "SW-ADDR-METHOD",
+}
+CLUSTER_PKG = "/Cluster"
+GROUP_PKG = "/IPDUGroup"
+
+
+@dataclass
+class EthDbResult:
+    output: str
+    rows: list[MessagePlan]
+    created: collections.Counter = field(default_factory=collections.Counter)
+    warnings: list[str] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)      # CSV files written next to the output
+
+
+class EthDbWriter(Writer):
+    def __init__(self, plan: EthDbPlan, src: Source, out: str):
+        cfg = plan.cfg
+        self.ep, self.src, self.conv = plan, src, src.conv
+        ecu = sanitize(plan.target)
+        base = new_document(out, ecu, cfg.schema)
+        # SYSTEM where the Vector converter puts it (/VehicleProject/System, no category): DaVinci merges it with the
+        # system of the project's other input files ("Duplicate shortname 'System'" with another path)
+        sys_el = base.el("/System/System")
+        sys_el.getparent().getparent().find(q("SHORT-NAME")).text = "VehicleProject"
+        cat = sys_el.find(q("CATEGORY"))
+        if cat is not None:
+            remove_child(cat)
+        base.reindex()
+        gcfg = GatewayConfig()
+        me = cfg.node(plan.target)
+        gcfg.ethernet.mac = me.mac if me else ""
+        gcfg.ethernet.protocol = "UDP"
+        ch_name = sanitize(cfg.channel_name())
+        cluster = f"{CLUSTER_PKG}/{sanitize(cfg.cluster)}"
+        channel = f"{cluster}/{ch_name}"
+        ecu_path = f"/Topology/HardwareComponents/{ecu}"
+        p = Plan(cfg=gcfg, ecu=ecu_path, ecu_name=ecu, system="/VehicleProject/System",
+                 eth_cluster=cluster, eth_cluster_new=True, eth_channel=channel, eth_channel_new=True,
+                 eth_vlan=cfg.vlan, eth_controller=f"{ecu_path}/CT_{ch_name}", eth_controller_new=True,
+                 eth_connector=f"{ecu_path}/CN_{ch_name}", eth_connector_new=True,
+                 local_endpoint=f"{channel}/NEP_{ecu}", local_endpoint_new=True, ecu_ip=me.ip if me else "",
+                 ecu_netmask=cfg.netmask, id_set=f"{CLUSTER_PKG}/{ch_name}_SoConIPduIds", id_set_new=True)
+        local_sock = f"{channel}/SA_{ecu}"
+        for peer in plan.peers:
+            pn = cfg.node(peer)
+            pname = sanitize(peer)
+            p.sides[("both", peer)] = SidePlan(
+                direction="both", local=local_sock, local_new=True, local_port=me.port, remote=f"{channel}/SA_{pname}",
+                remote_new=True, remote_port=pn.port, remote_endpoint=f"{channel}/NEP_{pname}",
+                remote_endpoint_new=True, remote_ip=pn.ip, remote_netmask=cfg.netmask,
+                connection=f"{local_sock}/SC_{ecu}_{pname}", connection_new=True, peer=peer)
+        super().__init__(p, base)
+        self.copied: dict[str, str] = {}        # converter path -> path in the output (same path)
+        self.unresolved: dict[str, set] = collections.defaultdict(set)
+        self.groups: dict[tuple[str, str], list[str]] = collections.defaultdict(list)   # (bus, Rx|Tx) -> PDUs
+
+    # ------------------------------------------------------------------ run
+    def apply(self) -> None:
+        rows = self.ep.enabled_rows
+        self.ethernet()
+        for sp in self.p.sides.values():
+            self.side(sp)
+        self.id_set()
+        for r in rows:
+            self.message(r)
+        self.pdu_groups()
+        self.system()
+        for path, owners in sorted(self.unresolved.items()):
+            self.warnings.append(f"Reference not copied (not in the converter output or not a data element): {path} "
+                                 f"(from {', '.join(sorted(owners)[:3])})")
+
+    # ------------------------------------------------------------------ copy from the converter output
+    def packageable(self, path: str):
+        """(element, package path) of the packageable element that contains converter path *path*."""
+        el = self.conv.b.el(path)
+        while el is not None and el.getparent() is not None and local(el.getparent()) != "ELEMENTS":
+            el = el.getparent()
+        if el is None or el.getparent() is None:
+            return None, ""
+        pkg = el.getparent().getparent()
+        return el, self.conv.b.path_of.get(pkg, "")
+
+    def copy_element(self, path: str) -> str | None:
+        """Copy the packageable element of converter *path* (and everything it references) into the output."""
+        el, pkg = self.packageable(path)
+        if el is None or local(el) not in COPY_TYPES:
+            return None
+        top = self.conv.b.path_of[el]
+        if top in self.copied or self.b.el(top) is not None:
+            self.copied.setdefault(top, top)
+            return top
+        self.copied[top] = top
+        dup = copy.deepcopy(el)
+        _strip_ws(dup)
+        for e in dup.iter():
+            if isinstance(e.tag, str):
+                e.attrib.pop("UUID", None)
+        self.element(pkg, dup)
+        self.created["copied " + local(el)] += 1
+        for ref in dup.iter():
+            if not isinstance(ref.tag, str) or ref.get("DEST") is None or not (ref.text or "").strip():
+                continue
+            target = ref.text.strip()
+            if self.b.el(target) is not None:
+                continue
+            if self.copy_element(target) is None:
+                self.unresolved[target].add(top.rsplit("/", 1)[-1])
+        return top
+
+    # ------------------------------------------------------------------ one message
+    def member_ports(self, r: MessagePlan, tag: str, signal: str | None = None) -> list:
+        """Converter ports (elements) of the ECU's DBC nodes for message *r*: the I-PDU-PORTs (signal None) or the
+        I-SIGNAL-PORTs of signal *signal*, over every copy of the message."""
+        ecus = {self.conv.node_ecu(n, self.src.dbs) for n in r.members}
+        want = "IN" if r.direction == RX else "OUT"
+        out = []
+        for _bus, pt in r.member_buses:
+            if tag == "I-PDU-PORT":
+                trigs = [pt]
+            else:
+                trigs = [st for st in self.conv.signal_triggerings(pt) if self.conv.signal_name(st) == signal]
+            for t in trigs:
+                for port in self.conv.ports(t, tag + "-REF"):
+                    el = self.conv.b.el(port)
+                    if el is None or self.conv.ecu_of_port(port) not in ecus:
+                        continue
+                    d = el.find(q("COMMUNICATION-DIRECTION"))
+                    if d is not None and (d.text or "").strip() != want:
+                        continue
+                    out.append(el)
+        return out
+
+    def port_copy(self, src_el, name: str, tag: str, direction: str) -> str:
+        """Port on the ECU's Ethernet connector, copied from a converter port (keeps TIMEOUT, DATA-FILTER ...)."""
+        connector = self.p.eth_connector
+        path = f"{connector}/{name}"
+        if self.b.el(path) is not None:
+            return path
+        if src_el is None:
+            return self.port(connector, tag, name, direction)
+        dup = copy.deepcopy(src_el)
+        _strip_ws(dup)
+        dup.attrib.pop("UUID", None)
+        dup.find(q("SHORT-NAME")).text = name
+        d = dup.find(q("COMMUNICATION-DIRECTION"))
+        if d is None:
+            dup.insert(1, T("COMMUNICATION-DIRECTION", direction))
+        else:
+            d.text = direction
+        self.attach(self.lst(connector, "ECU-COMM-PORT-INSTANCES"), dup, connector)
+        return path
+
+    def message(self, r: MessagePlan):
+        conv, ch = self.conv, self.p.eth_channel
+        direction = "IN" if r.direction == RX else "OUT"
+        suffix = "Rx" if r.direction == RX else "Tx"
+        pdu = self.copy_element(r.pdu)
+        if pdu is None:
+            raise ValueError(f"{r.name}: the converter PDU {r.pdu} cannot be copied.")
+        # signal triggerings of the origin copy, with the ports of the ECU's nodes (any copy, matched by name). A
+        # signal no node of the ECU receives keeps its triggering without port: DaVinci makes no Com signal for it,
+        # as in the DBC import
+        st_paths = []
+        for st in conv.signal_triggerings(r.pt):
+            st_el = conv.b.el(st)
+            sname = conv.signal_name(st)
+            ports = self.member_ports(r, "I-SIGNAL-PORT", sname)
+            port_el = _best_port(ports)
+            if len({_timeout(p) for p in ports}) > 1:
+                self.warnings.append(f"{r.name}.{sname}: the ECU's nodes have different timeouts "
+                                     f"({', '.join(sorted({_timeout(p) or '0' for p in ports}))}); "
+                                     f"the smallest is used.")
+            sig_ref = st_el.find(q("I-SIGNAL-REF"))
+            grp_ref = st_el.find(q("I-SIGNAL-GROUP-REF"))
+            for ref in (sig_ref, grp_ref):
+                if ref is not None and ref.text and self.b.el(ref.text.strip()) is None:
+                    self.copy_element(ref.text.strip())
+            port_path = None
+            if port_el is not None:
+                pname = port_el.find(q("SHORT-NAME")).text.strip()
+                port_path = self.port_copy(port_el, pname, "I-SIGNAL-PORT", direction)
+            name = st.rsplit("/", 1)[-1]
+            el = self.ident("I-SIGNAL-TRIGGERING", f"{ch}/{name}",
+                            R("I-SIGNAL-GROUP-REF", "I-SIGNAL-GROUP", grp_ref.text.strip())
+                            if grp_ref is not None and grp_ref.text else None,
+                            E("I-SIGNAL-PORT-REFS", R("I-SIGNAL-PORT-REF", "I-SIGNAL-PORT", port_path))
+                            if port_path else None,
+                            R("I-SIGNAL-REF", "I-SIGNAL", sig_ref.text.strip())
+                            if sig_ref is not None and sig_ref.text else None)
+            self.attach(self.lst(ch, "I-SIGNAL-TRIGGERINGS"), el, ch)
+            st_paths.append(f"{ch}/{name}")
+        # PDU triggering + I-PDU-PORT
+        pports = self.member_ports(r, "I-PDU-PORT")
+        pname = pports[0].find(q("SHORT-NAME")).text.strip() if pports else f"PP_{r.name}_{suffix}"
+        pport = self.port_copy(pports[0] if pports else None, pname, "I-PDU-PORT", direction)
+        pt_name = r.pt.rsplit("/", 1)[-1]
+        pt_path = f"{ch}/{pt_name}"
+        pt = self.ident("PDU-TRIGGERING", pt_path, E("I-PDU-PORT-REFS", R("I-PDU-PORT-REF", "I-PDU-PORT", pport)),
+                        R("I-PDU-REF", "I-SIGNAL-I-PDU", pdu),
+                        E("I-SIGNAL-TRIGGERINGS", *[E("I-SIGNAL-TRIGGERING-REF-CONDITIONAL",
+                                                      R("I-SIGNAL-TRIGGERING-REF", "I-SIGNAL-TRIGGERING", x))
+                                                    for x in st_paths]) if st_paths else None)
+        self.attach(self.lst(ch, "PDU-TRIGGERINGS"), pt, ch)
+        # header id, referenced by the socket connection of every peer
+        id_path = f"{self.p.id_set}/{pt_name}_{suffix}"
+        ident = self.ident("SO-CON-I-PDU-IDENTIFIER", id_path, T("HEADER-ID", r.header_id),
+                           R("PDU-TRIGGERING-REF", "PDU-TRIGGERING", pt_path))
+        self.attach(self.lst(self.p.id_set, "I-PDU-IDENTIFIERS"), ident, self.p.id_set)
+        for peer in r.peers:
+            sp = self.p.sides[("both", peer)]
+            self.attach_ref(self.lst(sp.connection, "I-PDU-IDENTIFIERS"), E(
+                "SO-CON-I-PDU-IDENTIFIER-REF-CONDITIONAL",
+                R("SO-CON-I-PDU-IDENTIFIER-REF", "SO-CON-I-PDU-IDENTIFIER", id_path)))
+        self.groups[(r.bus, suffix)].append(pdu)
+        self.add_fibex("I-SIGNAL-I-PDU", pdu)
+        for st in st_paths:
+            sref = self.b.ref(self.b.el(st), "I-SIGNAL-REF")
+            if sref:
+                self.add_fibex("I-SIGNAL", sref)
+
+    # ------------------------------------------------------------------ PDU groups, system
+    def pdu_groups(self):
+        ecu = self.p.ecu_name
+        refs = []
+        for (bus, suffix), pdus in sorted(self.groups.items()):
+            path = f"{GROUP_PKG}/{ecu}_o{bus}_{suffix}"
+            el = self.ident("I-SIGNAL-I-PDU-GROUP", path,
+                            T("COMMUNICATION-DIRECTION", "IN" if suffix == "Rx" else "OUT"),
+                            E("I-SIGNAL-I-PDUS", *[E("I-SIGNAL-I-PDU-REF-CONDITIONAL",
+                                                     R("I-SIGNAL-I-PDU-REF", "I-SIGNAL-I-PDU", x)) for x in pdus]))
+            self.element(GROUP_PKG, el)
+            refs.append(path)
+            self.add_fibex("I-SIGNAL-I-PDU-GROUP", path)
+        if refs:
+            lst = self.lst(self.p.ecu, "ASSOCIATED-COM-I-PDU-GROUP-REFS")
+            for path in refs:
+                self.attach_ref(lst, R("ASSOCIATED-COM-I-PDU-GROUP-REF", "I-SIGNAL-I-PDU-GROUP", path))
+
+    def system(self):
+        b = self.b
+        sys_el = b.el(self.p.system)
+        if not self.ep.cfg.system:
+            pkg = sys_el.getparent().getparent()
+            pkg.getparent().remove(pkg)
+            b.reindex()
+            return
+        lst = sys_el.find(q("FIBEX-ELEMENTS"))
+        have = set(b.refs(sys_el, "FIBEX-ELEMENT-REF"))
+        for dest, path in self.fibex:
+            if path not in have:
+                self.attach_ref(lst, E("FIBEX-ELEMENT-REF-CONDITIONAL", R("FIBEX-ELEMENT-REF", dest, path)))
+                have.add(path)
+
+
+def _timeout(port_el) -> str:
+    t = port_el.find(q("TIMEOUT"))
+    return (t.text or "").strip() if t is not None else ""
+
+
+def _best_port(ports: list):
+    """The port with the smallest timeout > 0 (else the first)."""
+    if not ports:
+        return None
+
+    def key(p):
+        try:
+            v = float(_timeout(p) or 0)
+        except ValueError:
+            v = 0.0
+        return (v <= 0, v)
+    return sorted(ports, key=key)[0]
+
+
+def generate(plan: EthDbPlan, src: Source, output: str | None = None) -> EthDbResult:
+    """Write the ETH database of plan.target (and its CSV lists next to it)."""
+    if not plan.ok:
+        raise ValueError("The plan has errors:\n" + "\n".join(plan.errors))
+    out = os.path.abspath(output or plan.cfg.output_for(plan.target))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    w = EthDbWriter(plan, src, out)
+    w.apply()
+    for e in w.b.root.iter():
+        if isinstance(e.tag, str):
+            e.attrib.pop("UUID", None)
+    w.b.xf.path = out
+    w.b.xf.save(backup=os.path.exists(out))
+    files = write_lists(plan, out)
+    return EthDbResult(out, plan.enabled_rows, w.created, plan.warnings + w.warnings, files)
+
+
+MESSAGE_COLUMNS = ["Direction", "Message", "Bus", "CAN id", "Length", "Cycle ms", "Signals", "Peers", "Header id",
+                   "Status", "Reason / note"]
+INTERNAL_COLUMNS = ["Message", "Bus", "Sender node", "Receiver nodes", "Signals", "Also on Ethernet"]
+
+
+def message_rows(plan: EthDbPlan) -> list[list]:
+    out = []
+    for r in plan.rows:
+        m = r.message
+        out.append([r.direction, r.name, r.bus, m.id_text, m.length, m.cycle_ms or "", len(m.signals),
+                    " ".join(r.peers), r.header_text if not r.blocked else "", r.status,
+                    "; ".join(x for x in [r.clash, r.reason if not r.enabled else ""] + r.notes if x)])
+    return out
+
+
+def internal_rows(plan: EthDbPlan) -> list[list]:
+    return [[i.name, i.bus, i.sender, " ".join(i.receivers), " ".join(i.signals), "yes" if i.on_ethernet else "no"]
+            for i in plan.internal]
+
+
+def write_lists(plan: EthDbPlan, out: str) -> list[str]:
+    stem = os.path.splitext(out)[0]
+    files = []
+    for suffix, cols, rows in (("_messages.csv", MESSAGE_COLUMNS, message_rows(plan)),
+                               ("_internal.csv", INTERNAL_COLUMNS, internal_rows(plan))):
+        path = stem + suffix
+        with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+            wr = csv.writer(fh, delimiter=";")
+            wr.writerow(cols)
+            wr.writerows(rows)
+        files.append(path)
+    return files

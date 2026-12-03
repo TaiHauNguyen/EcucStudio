@@ -1,0 +1,131 @@
+VERSION ""
+
+
+NS_ :
+	CM_
+	BA_DEF_
+	BA_DEF_DEF_
+	BA_
+	VAL_
+	SIG_VALTYPE_
+
+BS_:
+
+BU_: Door Light Seat Brake Gw
+
+BO_ 512 DoorStatus: 8 Door
+ SG_ DoorOpen : 0|1@1+ (1,0) [0|1] "" Light,Seat
+ SG_ DoorAngle : 8|8@1+ (0.5,0) [0|90] "deg" Seat
+ SG_ Counter : 16|4@1+ (1,0) [0|15] "" Seat
+
+BO_ 528 LightCmd: 4 Light
+ SG_ LightOn : 0|1@1+ (1,0) [0|1] "" Door
+
+BO_ 288 BrakeInfo: 8 Gw
+ SG_ BrakePressure : 7|16@0+ (0.1,0) [0|6000] "bar" Door,Light
+ SG_ BrakeTemp : 16|8@1- (1,-40) [-40|87] "degC" Door
+ SG_ Counter : 24|8@1+ (1,0) [0|255] "" Door
+
+BO_ 400 BrakeAux: 2 Brake
+ SG_ AuxLevel : 0|8@1+ (1,0) [0|100] "%" Door
+
+BO_ 768 SeatPos: 2 Seat
+ SG_ SeatX : 0|8@1+ (1,0) [0|255] "" Gw
+
+BO_ 784 SeatMux: 8 Seat
+ SG_ Page M : 0|8@1+ (1,0) [0|255] "" Door
+ SG_ Val0 m0 : 8|16@1+ (1,0) [0|65535] "" Door
+ SG_ Val1 m1 : 8|16@1+ (1,0) [0|65535] "" Door
+
+BO_ 1280 NmDoor: 8 Door
+ SG_ NmData : 0|8@1+ (1,0) [0|255] "" Gw
+
+BO_ 1952 DiagReqDoor: 8 Gw
+ SG_ DiagData : 0|64@1+ (1,0) [0|0] "" Door
+
+BO_ 2566914064 DoorExt: 8 Door
+ SG_ ExtVal : 0|16@1+ (1,0) [0|65535] "" Seat
+
+BO_ 544 LightFd: 16 Light
+ SG_ FdA : 0|32@1+ (1,0) [0|4294967295] "" Seat
+ SG_ FdB : 64|32@1+ (1,0) [0|4294967295] "" Seat
+
+BO_ 560 DoorEvent: 2 Door
+ SG_ DoorEvt : 0|8@1+ (1,0) [0|255] "" Seat
+
+BO_ 576 DoorMixed: 2 Door
+ SG_ Mx : 0|8@1+ (1,0) [0|255] "" Seat
+
+BO_ 592 DoorDebug: 2 Door
+ SG_ Dbg : 0|8@1+ (1,0) [0|255] "" Gw
+
+CM_ SG_ 512 DoorOpen "Door is open.";
+BA_DEF_ BO_ "GenMsgCycleTime" INT 0 65535;
+BA_DEF_ BO_ "GenMsgCycleTimeFast" INT 0 65535;
+BA_DEF_ BO_ "GenMsgNrOfRepetition" INT 0 999999;
+BA_DEF_ BO_ "GenMsgDelayTime" INT 0 65535;
+BA_DEF_ BO_ "GenMsgStartDelayTime" INT 0 65535;
+BA_DEF_ BO_ "GenMsgSendType" ENUM "Cyclic","Spontaneous","CyclicIfActive","SpontaneousWithDelay","CyclicAndSpontaneous","CyclicAndSpontaneousWithDelay","SpontaneousWithRepetition","CyclicIfActiveAndSpontaneousWD","CyclicIfActiveFast","CyclicWithRepeatOnDemand","none";
+BA_DEF_ BO_ "GenMsgILSupport" ENUM "No","Yes";
+BA_DEF_ BO_ "VFrameFormat" ENUM "StandardCAN","ExtendedCAN","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","StandardCAN_FD","ExtendedCAN_FD";
+BA_DEF_ BO_ "NmAsrMessage" ENUM "No","Yes";
+BA_DEF_ BO_ "DiagRequest" ENUM "No","Yes";
+BA_DEF_ SG_ "GenSigSendType" ENUM "Cyclic","OnWrite","OnWriteWithRepetition","OnChange","OnChangeWithRepetition","IfActive","IfActiveWithRepetition","NoSigSendType","OnChangeAndIfActive","OnChangeAndIfActiveWithRepetition","CA","CAWithRepetition";
+BA_DEF_ SG_ "GenSigStartValue" INT 0 2147483647;
+BA_DEF_ SG_ "GenSigTimeoutTime" INT 0 65535;
+BA_DEF_ "Baudrate" INT 0 1000000;
+BA_DEF_ "BaudrateCANFD" INT 0 8000000;
+BA_DEF_ "BusType" STRING ;
+BA_DEF_ "DBName" STRING ;
+BA_DEF_ BU_ "ECU" STRING ;
+BA_DEF_DEF_ "GenMsgCycleTime" 0;
+BA_DEF_DEF_ "GenMsgCycleTimeFast" 0;
+BA_DEF_DEF_ "GenMsgNrOfRepetition" 0;
+BA_DEF_DEF_ "GenMsgDelayTime" 0;
+BA_DEF_DEF_ "GenMsgStartDelayTime" 0;
+BA_DEF_DEF_ "GenMsgSendType" "Cyclic";
+BA_DEF_DEF_ "GenMsgILSupport" "Yes";
+BA_DEF_DEF_ "VFrameFormat" "StandardCAN";
+BA_DEF_DEF_ "NmAsrMessage" "No";
+BA_DEF_DEF_ "DiagRequest" "No";
+BA_DEF_DEF_ "ECU" "";
+BA_DEF_DEF_ "GenSigSendType" "Cyclic";
+BA_DEF_DEF_ "GenSigStartValue" 0;
+BA_DEF_DEF_ "GenSigTimeoutTime" 0;
+BA_DEF_DEF_ "Baudrate" 500000;
+BA_DEF_DEF_ "BaudrateCANFD" 2000000;
+BA_DEF_DEF_ "BusType" "CAN FD";
+BA_DEF_DEF_ "DBName" "";
+BA_ "ECU" BU_ Door "Door_Unit";
+BA_ "DBName" "Body";
+BA_ "BusType" "CAN FD";
+BA_ "GenMsgCycleTime" BO_ 512 100;
+BA_ "GenMsgCycleTime" BO_ 528 50;
+BA_ "GenMsgCycleTime" BO_ 288 20;
+BA_ "GenMsgCycleTime" BO_ 400 100;
+BA_ "GenMsgCycleTime" BO_ 768 100;
+BA_ "GenMsgCycleTime" BO_ 784 100;
+BA_ "GenMsgCycleTime" BO_ 2566914064 200;
+BA_ "GenMsgCycleTime" BO_ 544 50;
+BA_ "GenMsgSendType" BO_ 560 6;
+BA_ "GenMsgNrOfRepetition" BO_ 560 2;
+BA_ "GenMsgCycleTimeFast" BO_ 560 20;
+BA_ "GenMsgDelayTime" BO_ 560 10;
+BA_ "GenMsgSendType" BO_ 576 4;
+BA_ "GenMsgCycleTime" BO_ 576 200;
+BA_ "GenMsgCycleTimeFast" BO_ 576 20;
+BA_ "GenMsgNrOfRepetition" BO_ 576 3;
+BA_ "GenMsgStartDelayTime" BO_ 576 5;
+BA_ "GenMsgSendType" BO_ 592 1;
+BA_ "VFrameFormat" BO_ 2566914064 1;
+BA_ "VFrameFormat" BO_ 544 14;
+BA_ "NmAsrMessage" BO_ 1280 1;
+BA_ "DiagRequest" BO_ 1952 1;
+BA_ "GenSigSendType" SG_ 512 DoorOpen 3;
+BA_ "GenSigStartValue" SG_ 512 DoorAngle 10;
+BA_ "GenSigTimeoutTime" SG_ 288 BrakePressure 500;
+BA_ "GenSigStartValue" SG_ 288 BrakePressure 65535;
+BA_ "GenSigSendType" SG_ 560 DoorEvt 2;
+BA_ "GenSigSendType" SG_ 576 Mx 4;
+VAL_ 512 DoorOpen 1 "Open" 0 "Closed" ;
+VAL_ 288 BrakePressure 65535 "Invalid" ;
