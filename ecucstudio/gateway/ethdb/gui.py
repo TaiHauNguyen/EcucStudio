@@ -2,7 +2,8 @@
 
 1 DBC files.  2 Ethernet ECUs: made from the DBC files (one per DBC ECU); select several + Merge = one new ECU.
 3 Messages of the selected ECU: click the box to switch a message on / off; double-click From ECU / To ECU to choose
-the sending / receiving ECUs by hand.  Generate.
+the sending / receiving ECUs by hand.  Generate.  "Use project Ethernet…" after the DaVinci import: the sockets
+use the project's own Ethernet stack instead of the controller DaVinci makes from the file (adopt.py).
 ECU names: double-click (or F2, right-click Rename) to rename an ECU; "ECU instance" = its name in its DaVinci project.
 Ports and addresses follow the gateway generator: one socket per ECU on its port base, values of the user's Ethernet
 nodes table ("Save as my default nodes" in the gateway window) when the ECU has a name of that table.
@@ -317,6 +318,114 @@ class OptionsDialog(tk.Toplevel):
         self.destroy()
 
 
+class ProjectEthDialog(tk.Toplevel):
+    """After the DaVinci import: drop the derived Eth controller / EthIf / EthSM / ComM / TcpIp, the sockets of the
+    ETH database use the project's own Ethernet stack (adopt.py)."""
+    KEY = "ethdb_projects"          # settings: ECU -> .dpa
+
+    def __init__(self, master, cfg: EthDbConfig, ecu: str):
+        super().__init__(master)
+        self.title(f"Use the project's Ethernet - {ecu}")
+        self.transient(master)
+        self.cfg, self.ecu, self.model, self.p = cfg, ecu, None, None
+        f = ttk.Frame(self, padding=12)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text="When the DaVinci project already has its Ethernet controller: run this after the "
+                          "DaVinci update that imported the ETH database. It removes the Eth controller, EthIf "
+                          "controller, EthSM network, ComM channel / user and TcpIp controller / address that "
+                          "DaVinci made from the file (DaVinci remembers it: later updates do not make them again); "
+                          "the sockets of the file use the TcpIp address below. Close the project in DaVinci first.",
+                  wraplength=640, foreground=GRAY).grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(f, text="DaVinci project:").grid(row=1, column=0, sticky="w", pady=(10, 3))
+        s = _settings()
+        known = (s.get(self.KEY) or {}) if s is not None else {}
+        self.dpa = tk.StringVar(value=known.get(ecu, "") if isinstance(known, dict) else "")
+        ttk.Entry(f, textvariable=self.dpa, width=70).grid(row=1, column=1, sticky="we", pady=(10, 3))
+        ttk.Button(f, text="…", width=3, command=self.browse).grid(row=1, column=2, padx=4, pady=(10, 3))
+        ttk.Label(f, text="TcpIp address:").grid(row=2, column=0, sticky="w", pady=3)
+        self.addr = ttk.Combobox(f, state="readonly", width=50)
+        self.addr.grid(row=2, column=1, sticky="w", pady=3)
+        self.addr.bind("<<ComboboxSelected>>", lambda e: self.check(self._chosen()))
+        self.text = tk.Text(f, height=14, width=100, wrap="word", relief="flat", background="#f7f7f7")
+        self.text.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(8, 4))
+        self.text.tag_configure("warning", foreground="#b26a00")
+        self.text.tag_configure("error", foreground=RED)
+        f.rowconfigure(3, weight=1)
+        f.columnconfigure(1, weight=1)
+        bar = ttk.Frame(f)
+        bar.grid(row=4, column=0, columnspan=3, sticky="e")
+        self.apply_btn = ttk.Button(bar, text="Apply", command=self.apply, state="disabled")
+        self.apply_btn.pack(side="left", padx=4)
+        ttk.Button(bar, text="Close", command=self.destroy).pack(side="left")
+        if self.dpa.get():
+            self.after(50, self.check)
+
+    def _chosen(self) -> str:
+        i = self.addr.current()
+        return self.p.addrs[i].path if self.p and 0 <= i < len(self.p.addrs) else ""
+
+    def browse(self):
+        p = filedialog.askopenfilename(parent=self, title="DaVinci project", filetypes=[("DaVinci project", "*.dpa")])
+        if p:
+            self.dpa.set(p)
+            self.check()
+
+    def _show(self, lines):
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        for line, tag in lines:
+            self.text.insert("end", line + "\n", tag or ())
+        self.text.configure(state="disabled")
+
+    def check(self, local: str = ""):
+        from . import adopt
+        self.apply_btn.configure(state="disabled")
+        try:
+            self.model = adopt.load_model(self.dpa.get().strip())
+            self.p = p = adopt.plan(self.model, self.cfg, self.ecu, local)
+        except Exception as exc:            # shown in the dialog
+            self._show([(f"{_first_line(exc)}", "error")])
+            return
+        self.addr["values"] = [a.label for a in p.addrs]
+        if p.local in p.addrs:
+            self.addr.current(p.addrs.index(p.local))
+        lines = [(f"Remove (made by DaVinci from the ETH database): {len(p.remove)}", None)]
+        lines += [(f"    {self.model.path_of(el)}", None) for el in p.remove]
+        if p.done:
+            lines.append((f"Removed earlier: {', '.join(p.done)}", None))
+        lines += [(f"Socket group {self.model.path_of(g)}  ->  {p.local.path if p.local else '?'}", None)
+                  for g in p.groups]
+        lines += [(f"[WARNING] {w}", "warning") for w in p.warnings]
+        if not p.pending():
+            lines.append(("Nothing to change.", None))
+        self._show(lines)
+        if p.local is not None and p.pending():
+            self.apply_btn.configure(state="normal")
+
+    def apply(self):
+        from . import adopt
+        try:
+            saved = adopt.apply(self.model, self.p)
+        except Exception as exc:            # shown in the dialog
+            self._show([(f"{_first_line(exc)}", "error")])
+            return
+        s = _settings()
+        if s is not None:
+            known = s.get(self.KEY)
+            known = dict(known) if isinstance(known, dict) else {}
+            known[self.ecu] = self.dpa.get().strip()
+            s[self.KEY] = known
+            try:
+                s.save()
+            except OSError:
+                pass
+        self.apply_btn.configure(state="disabled")
+        lines = [(i, None) for i in self.p.infos]
+        lines += [(f"saved {f}  (old file: .bak)", None) for f in saved] or [("Nothing to change.", None)]
+        lines.append(("Open the project in DaVinci (or update it) and validate.", None))
+        self._show(lines)
+
+
 class EthDbWindow:
     def __init__(self, win, path: str | None = None):
         self.win = win
@@ -348,6 +457,7 @@ class EthDbWindow:
         self.file_label.pack(side="left", padx=12)
         self.gen_btn = ttk.Button(tb, text="Generate", command=self.generate)
         self.gen_btn.pack(side="right")
+        ttk.Button(tb, text="Use project Ethernet…", command=self.use_project_eth).pack(side="right", padx=4)
 
         outer = ttk.PanedWindow(w, orient="vertical")
         outer.pack(fill="both", expand=True, padx=8, pady=(0, 8))
@@ -1060,6 +1170,12 @@ class EthDbWindow:
             self.cfg.output_dir = d
         return d
 
+    def use_project_eth(self):
+        if not self.cfg.target:
+            messagebox.showinfo(TITLE, "Select the Ethernet ECU first.", parent=self.win)
+            return
+        ProjectEthDialog(self.win, self.cfg, self.cfg.target)
+
     def generate(self, every: bool = False):
         if self.src is None:
             messagebox.showinfo(TITLE, "Add the DBC files first.", parent=self.win)
@@ -1098,7 +1214,8 @@ class EthDbWindow:
                 for w in res.warnings:
                     self.log(f"  [WARNING] {w}", "warning")
             self.log("In DaVinci: Input Files - remove the DBC files, add the file of the ECU (communication "
-                     "system extract, ECU instance as written above), Update.")
+                     "system extract, ECU instance as written above), Update. The project has its own Ethernet "
+                     "controller: then 'Use project Ethernet…' (no second Eth controller).")
         self._run(f"Generating {', '.join(targets)}", work, done)
 
 
