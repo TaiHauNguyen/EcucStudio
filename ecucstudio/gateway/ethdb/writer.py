@@ -3,7 +3,9 @@
 Copied unchanged from the Vector converter output (same paths and contents as the DBC import): the I-SIGNAL-I-PDU of
 every message, its I-SIGNALs / I-SIGNAL-GROUPs, SYSTEM-SIGNALs, COMPU-METHODs, DATA-CONSTRs, UNITs, SW-BASE-TYPEs and
 whatever else they reference (data transformations, constants, ...). The I-SIGNAL-PORTs of the ECU (Com signals,
-timeouts) are copied from the ports the converter gives the merged DBC nodes.
+timeouts) are copied from the ports the converter gives the merged DBC nodes. An ECU that takes part in a message only
+because the user chose it (no DBC node of it sends / receives the message) gets a port for every signal, copied from
+the port of any other ECU (timeout ...) or new.
 
 New: Ethernet cluster / channel (VLAN), the ECU's controller, connector and network endpoint, one UDP socket of the
 ECU and a static socket connection to every peer ECU, PDU-TRIGGERINGs and I-SIGNAL-TRIGGERINGs on the channel,
@@ -145,8 +147,9 @@ class EthDbWriter(Writer):
     # ------------------------------------------------------------------ one message
     def member_ports(self, r: MessagePlan, tag: str, signal: str | None = None) -> list:
         """Converter ports (elements) of the ECU's DBC nodes for message *r*: the I-PDU-PORTs (signal None) or the
-        I-SIGNAL-PORTs of signal *signal*, over every copy of the message."""
-        ecus = {self.conv.node_ecu(n, self.src.dbs) for n in r.members}
+        I-SIGNAL-PORTs of signal *signal*, over every copy of the message. For a message the ECU takes part in only
+        by the user's choice (r.whole): the ports of any ECU."""
+        ecus = None if r.whole else {self.conv.node_ecu(n, self.src.dbs) for n in r.members}
         want = "IN" if r.direction == RX else "OUT"
         out = []
         for _bus, pt in r.member_buses:
@@ -157,7 +160,7 @@ class EthDbWriter(Writer):
             for t in trigs:
                 for port in self.conv.ports(t, tag + "-REF"):
                     el = self.conv.b.el(port)
-                    if el is None or self.conv.ecu_of_port(port) not in ecus:
+                    if el is None or (ecus is not None and self.conv.ecu_of_port(port) not in ecus):
                         continue
                     d = el.find(q("COMMUNICATION-DIRECTION"))
                     if d is not None and (d.text or "").strip() != want:
@@ -201,7 +204,7 @@ class EthDbWriter(Writer):
             sname = conv.signal_name(st)
             ports = self.member_ports(r, "I-SIGNAL-PORT", sname)
             port_el = _best_port(ports)
-            if len({_timeout(p) for p in ports}) > 1:
+            if len({_timeout(p) for p in ports}) > 1 and not r.whole:
                 self.warnings.append(f"{r.name}.{sname}: the ECU's nodes have different timeouts "
                                      f"({', '.join(sorted({_timeout(p) or '0' for p in ports}))}); "
                                      f"the smallest is used.")
@@ -214,6 +217,8 @@ class EthDbWriter(Writer):
             if port_el is not None:
                 pname = port_el.find(q("SHORT-NAME")).text.strip()
                 port_path = self.port_copy(port_el, pname, "I-SIGNAL-PORT", direction)
+            elif r.whole:       # the ECU sends / receives every signal (chosen by hand), as the converter names it
+                port_path = self.port_copy(None, f"SP_{sname}_o{r.name}_{suffix}", "I-SIGNAL-PORT", direction)
             name = st.rsplit("/", 1)[-1]
             el = self.ident("I-SIGNAL-TRIGGERING", f"{ch}/{name}",
                             R("I-SIGNAL-GROUP-REF", "I-SIGNAL-GROUP", grp_ref.text.strip())

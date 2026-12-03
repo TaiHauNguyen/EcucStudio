@@ -1,7 +1,8 @@
 """Window of the ETH database generator: one page.
 
 1 DBC files.  2 Ethernet ECUs: made from the DBC files (one per DBC ECU); select several + Merge = one new ECU.
-3 Messages of the selected ECU: click the box to switch a message on / off.  Generate.
+3 Messages of the selected ECU: click the box to switch a message on / off; double-click From / to ECU to choose
+the sending / receiving ECUs by hand.  Generate.
 The rarely changed values (cluster, VLAN, schema, output folder, converter) are behind Options.
 """
 from __future__ import annotations
@@ -129,6 +130,63 @@ class NodePicker(tk.Toplevel):
 
     def ok(self):
         self.result = self.chosen
+        self.destroy()
+
+
+class PeerPicker(tk.Toplevel):
+    """Choose the receiving ECUs (several: TX) or the sending ECU (one: RX) of a message.
+    rows: (ECU, IPv4, port, "DBC" when the DBC gives it)."""
+
+    def __init__(self, master, message: str, receivers: bool, rows: list[tuple[str, str, str, str]],
+                 chosen: set[str]):
+        super().__init__(master)
+        self.title(f"{'Receiving' if receivers else 'Sending'} ECU of {message}")
+        self.transient(master)
+        self.geometry("560x420")
+        self.receivers = receivers
+        self.result = None
+        self.chosen = set(chosen)
+        text = (f"Tick the Ethernet ECUs that receive {message}; the sender sends it to each of them (1:N). "
+                f"Nothing ticked = as in the DBC." if receivers else
+                f"Click the Ethernet ECU that sends {message}. It sends every signal of it to the receiving ECUs.")
+        ttk.Label(self, text=text, padding=(10, 8, 10, 4), wraplength=520).pack(fill="x")
+        f, self.tv = _tree(self, (("on", "", 32, False), ("ecu", "Ethernet ECU", 160, False),
+                                  ("ip", "IPv4", 120, False), ("port", "Port", 70, False),
+                                  ("dbc", "In the DBC", 90, True)), height=12)
+        f.pack(fill="both", expand=True, padx=10)
+        for ecu, ip, port, dbc in rows:
+            self.tv.insert("", "end", iid=ecu, values=(ON if ecu in self.chosen else OFF, ecu, ip, port, dbc))
+        self.tv.bind("<ButtonRelease-1>", self._click)
+        self.tv.bind("<space>", lambda e: [self._toggle(i) for i in self.tv.selection()])
+        self.tv.bind("<Double-1>", lambda e: self.ok() if not self.receivers else None)
+        bb = ttk.Frame(self, padding=10)
+        bb.pack(fill="x")
+        ttk.Button(bb, text="As in the DBC", command=self.reset).pack(side="left")
+        ttk.Button(bb, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(bb, text="OK", command=self.ok).pack(side="right", padx=6)
+        self.grab_set()
+
+    def _click(self, event):
+        item = self.tv.identify_row(event.y)
+        if item and self.tv.identify_region(event.x, event.y) == "cell":
+            self._toggle(item)
+
+    def _toggle(self, ecu):
+        if not self.receivers:
+            self.chosen = {ecu}
+        elif ecu in self.chosen:
+            self.chosen.discard(ecu)
+        else:
+            self.chosen.add(ecu)
+        for i in self.tv.get_children():
+            self.tv.set(i, "on", ON if i in self.chosen else OFF)
+
+    def ok(self):
+        self.result = self.chosen
+        self.destroy()
+
+    def reset(self):
+        self.result = set()
         self.destroy()
 
 
@@ -281,8 +339,9 @@ class EthDbWindow:
         self.filter.pack(side="left")
         self.summary = ttk.Label(bar, text="", foreground="#555555")
         self.summary.pack(side="left", padx=10)
-        self.hint = ttk.Label(mf, text="Click the box: on / off.  Double-click the header id: change it.  "
-                                       "Gray: not possible or internal (see Note).", foreground=GRAY)
+        self.hint = ttk.Label(mf, text="Click the box: on / off.  Double-click From / to ECU: choose the ECUs; "
+                                       "the header id: change it.  * = set by hand.  Gray: not possible or internal "
+                                       "(see Note).", foreground=GRAY)
         self.hint.pack(fill="x", pady=(4, 2))
         self.errors = ttk.Label(mf, text="", foreground=RED)        # shown only when the plan has errors
         self.errors.bind("<Configure>", lambda e: self.errors.configure(wraplength=max(200, e.width - 10)))
@@ -522,13 +581,7 @@ class EthDbWindow:
         self.refresh()
 
     def _rename(self, old: str, new: str):
-        c = self.cfg
-        for k, v in list(c.members.items()):
-            if v == old:
-                c.members[k] = new
-        c.disabled = sorted({(x[: -len(old)] + new) if x.endswith("@" + old) else x for x in c.disabled})
-        if c.target == old:
-            c.target = new
+        self.cfg.rename_ecu(old, new)
 
     def pick_nodes(self, ecu: str):
         if self.src is None:
@@ -586,10 +639,7 @@ class EthDbWindow:
                        f"not sent / received).", parent=self.win):
             return
         for name in sel:
-            self.cfg.nodes.remove(self.cfg.node(name))
-            self.cfg.members = {k: v for k, v in self.cfg.members.items() if v != name}
-            if self.cfg.target == name:
-                self.cfg.target = ""
+            self.cfg.forget_ecu(name)
         self.changed()
         self.refresh()
 
@@ -663,7 +713,12 @@ class EthDbWindow:
         item = self.msg_tv.identify_row(event.y)
         col = self.msg_tv.identify_column(event.x)
         r = self._row(item)
-        if r is None or r.blocked or col == "#1":
+        if r is None or col == "#1":
+            return
+        if col == "#8":
+            self.pick_peers(r)
+            return
+        if r.blocked:
             return
         if col == "#9":
             cur = self.cfg.header_ids.get(r.name)
@@ -671,6 +726,45 @@ class EthDbWindow:
                        lambda text: self.set_header(r, text))
         else:
             self.switch([r], not r.enabled)
+
+    def pick_peers(self, r):
+        """Choose the receiving ECUs (TX) or the sending ECU (RX, or a TX that several ECUs send) of message r."""
+        if r.fixed:
+            self.log(f"{r.name}: {r.fixed}; it cannot be sent as a signal PDU.", "warning")
+            return
+        c, target = self.cfg, self.cfg.target
+        receivers = r.direction == TX and len(r.senders) <= 1
+        r_from, r_to = c.route(r.name)
+        if receivers:
+            chosen = set(r_to or r.dbc_peers) - {target}
+            dbc = set(r.dbc_peers)
+            ecus = [n for n in c.nodes if n.name != target]
+        else:
+            chosen = {r_from or (r.dbc_peers[0] if r.dbc_peers else "")} - {""}
+            dbc = set(r.senders)
+            ecus = [n for n in c.nodes if n.name != target or r.direction == TX]
+        rows = [(n.name, n.ip, str(n.port or ""), "DBC" if n.name in dbc else "") for n in ecus]
+        if not rows:
+            self.log("There is no other Ethernet ECU: add one (right-click the ECU list).", "warning")
+            return
+        d = PeerPicker(self.win, r.name, receivers, rows, chosen)
+        self.win.wait_window(d)
+        if d.result is None:
+            return
+        if receivers:
+            to = sorted(d.result)
+            c.set_route(r.name, receivers=[] if set(to) == dbc else to)
+            for e in to:                        # a ticked ECU receives it
+                c.set_enabled(f"{r.name}@{e}", True)
+            text = ", ".join(c.route(r.name)[1]) or "as in the DBC"
+            self.log(f"{r.name} is received by: {text} (generate {target} and the receiving ECUs).")
+        else:
+            sender = next(iter(d.result), "")
+            dbc_sender = r.senders[0] if len(r.senders) == 1 else ""
+            c.set_route(r.name, sender="" if sender == dbc_sender else sender)
+            text = c.route(r.name)[0] or "as in the DBC"
+            self.log(f"{r.name} is sent by: {text} (generate the sending and the receiving ECUs).")
+        self.changed()
 
     def set_header(self, r, text: str):
         if not text:
@@ -697,6 +791,8 @@ class EthDbWindow:
         m = tk.Menu(self.win, tearoff=False)
         m.add_command(label="Switch on", command=lambda: self.switch(rows, True))
         m.add_command(label="Switch off", command=lambda: self.switch(rows, False))
+        if len(rows) == 1 and rows[0] is not None:
+            m.add_command(label="From / to ECU…", command=lambda: self.pick_peers(rows[0]))
         m.tk_popup(event.x_root, event.y_root)
 
     # ------------------------------------------------------------------ refresh
@@ -752,7 +848,8 @@ class EthDbWindow:
             tag = "na" if r.blocked else "error" if r.clash else "" if r.enabled else "off"
             hid = "" if r.blocked else r.header_text + (" *" if r.name in self.cfg.header_ids else "")
             tv.insert("", "end", iid=r.name, values=(on, r.direction, r.name, r.bus, m.id_text, m.cycle_ms or "",
-                                                     len(m.signals), ", ".join(r.peers), hid, note),
+                                                     len(m.signals), ", ".join(r.peers) + (" *" if r.routed
+                                                                                            else ""), hid, note),
                       tags=(tag,) if tag else ())
         for i in p.internal:
             if flt and flt not in f"{i.name} {i.bus}".lower():

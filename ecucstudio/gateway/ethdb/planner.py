@@ -13,6 +13,9 @@ Rules (agreed with the user, 2026-12-03):
 * Header id = CAN id (or the user's value); it must be unique per link (sending ECU -> receiving ECU).
 * Not put on Ethernet: NM and diagnostic messages, multiplexed messages, messages the converter does not make an
   I-SIGNAL-I-PDU of (GenMsgILSupport = No), messages whose sender or receivers have no Ethernet ECU.
+* The user may choose the sending ECU and / or the receiving ECUs of a message by hand (``routes``), e.g. a message
+  the DBC names no receiver of (Vector__XXX) or an ECU that has no DBC node (HPC). An ECU that takes part only by
+  such a choice (none of its DBC nodes sends / receives the message) sends / receives every signal of it.
 """
 from __future__ import annotations
 
@@ -197,6 +200,11 @@ class MessagePlan:
     pdu: str = ""                   # converter PDU path
     copies: list[str] = field(default_factory=list)     # buses the message is on
     member_buses: list[tuple[str, str]] = field(default_factory=list)  # (bus, converter PDU-TRIGGERING) per copy
+    dbc_peers: list[str] = field(default_factory=list)  # peers as the DBC gives them (TX: receivers, RX: sender)
+    senders: list[str] = field(default_factory=list)    # Ethernet ECUs whose nodes send it (DBC)
+    routed: bool = False            # sender / receivers chosen by hand (EthDbConfig.routes)
+    fixed: str = ""                 # blocked by the message itself (NM, diag, ...): choosing peers does not help
+    whole: bool = False             # no DBC node of the ECU sends / receives it: every signal is sent / received
 
     @property
     def id_text(self) -> str:
@@ -269,26 +277,35 @@ def make_plan(cfg: EthDbConfig, src: Source, target: str | None = None) -> EthDb
         plan.errors.append(f"{target} is not an Ethernet node of the network.")
         return plan
     members = set(cfg.members_of(target))
-    if not members:
-        plan.errors.append(f"No DBC node is in {target} yet: double-click its DBC nodes cell.")
     unknown = sorted({e for e in cfg.members.values() if e and cfg.node(e) is None})
     if unknown:
         plan.warnings.append("DBC nodes belong to unknown Ethernet ECU(s): " + ", ".join(unknown))
     ecu_of = cfg.ecu_of
+    bad_routes = set()
+    for msg, (r_from, r_to) in ((m, cfg.route(m)) for m in cfg.routes):
+        bad_routes.update(e for e in [r_from] + r_to if e and cfg.node(e) is None)
+    if bad_routes:
+        plan.warnings.append("Chosen sender / receiver ECU(s) not in the network (ignored): "
+                             + ", ".join(sorted(bad_routes)))
 
     for name, copies in src.messages.items():
         senders = [(s, db.name) for db, m in copies for s in m.senders]
-        sender_ecus = list(dict.fromkeys(ecu_of(s) for s, _ in senders if ecu_of(s)))
+        dbc_senders = list(dict.fromkeys(ecu_of(s) for s, _ in senders if ecu_of(s)))
         recv = _receivers(copies)
-        recv_ecus = list(dict.fromkeys(ecu_of(r) for r, _ in recv if ecu_of(r)))
+        dbc_receivers = list(dict.fromkeys(ecu_of(r) for r, _ in recv if ecu_of(r)))
+        r_from, r_to = cfg.route(name)
+        r_from = r_from if r_from and cfg.node(r_from) is not None else ""
+        r_to = [e for e in r_to if cfg.node(e) is not None]
+        sender_ecus = [r_from] if r_from else dbc_senders
+        recv_ecus = r_to or dbc_receivers
         mine_tx = [s for s, _ in senders if s in members]
         mine_rx = [r for r, _ in recv if r in members]
-        if not mine_tx and not mine_rx:
+        sending = sender_ecus[0] if sender_ecus else ""
+        if not mine_tx and not mine_rx and sending != target and target not in recv_ecus:
             continue
         # origin copy: sent by a node of an Ethernet ECU (the first one), else the first copy
         origin = next(((db, m) for db, m in copies if any(ecu_of(s) for s in m.senders)), copies[0])
         db, m = origin
-        sending = sender_ecus[0] if sender_ecus else ""
         if sending == target or (mine_tx and not sending):
             direction = TX
         elif target in recv_ecus:
@@ -298,20 +315,32 @@ def make_plan(cfg: EthDbConfig, src: Source, target: str | None = None) -> EthDb
         internal = sorted({r for r in mine_rx if r not in mine_tx}) if direction == TX else []
         if direction == TX:
             others = [e for e in recv_ecus if e != target]
-            if not others:
-                if internal:
-                    plan.internal.append(InternalRow(name, db.name, ", ".join(mine_tx), internal,
-                                                     [s.name for s in m.signals], False))
-                    continue
+            if not others and internal and not r_to:
+                plan.internal.append(InternalRow(name, db.name, ", ".join(mine_tx), internal,
+                                                 [s.name for s in m.signals], False))
+                continue
             peers = [e for e in others if not cfg.is_disabled(name, e)]
             key = name
+            dbc_peers = [e for e in dbc_receivers if e != target]
         else:
             others = [sending] if sending else []
             peers = others
             key = f"{name}@{target}"
+            dbc_peers = dbc_senders[:1]
+        hand = []           # what was chosen by hand, with what the DBC gives
+        if r_from and dbc_senders != [r_from]:
+            hand.append("sender chosen by hand (DBC: " + (", ".join(dbc_senders) or "none") + ")")
+        if r_to and (set(r_to) - {sending}) != (set(dbc_receivers) - {sending}) and                 (direction == TX or target not in dbc_receivers):
+            dbc_to = [e for e in dbc_receivers if e != sending]
+            hand.append("receivers chosen by hand (DBC: " + (", ".join(dbc_to) or "none") + ")")
+        routed = bool(hand)
+        mine = sorted(set(mine_tx if direction == TX else mine_rx))
+        if direction == TX and r_from == target and not mine_tx:
+            mine = []
         row = MessagePlan(name=name, direction=direction, bus=db.name, message=m, db=db,
-                          members=sorted(set(mine_tx if direction == TX else mine_rx)), peers=peers, key=key,
-                          internal=internal, copies=[d.name for d, _ in copies])
+                          members=mine, peers=peers, key=key, internal=internal, copies=[d.name for d, _ in copies],
+                          dbc_peers=dbc_peers, senders=dbc_senders, routed=routed, whole=not mine)
+        row.notes.extend(hand)
         if direction == TX and internal:
             plan.internal.append(InternalRow(name, db.name, ", ".join(mine_tx), internal,
                                              [s.name for s in m.signals], True))
@@ -323,7 +352,8 @@ def make_plan(cfg: EthDbConfig, src: Source, target: str | None = None) -> EthDb
                 row.member_buses.append((cdb.name, pt))
                 if cdb is db:
                     row.pt = pt
-        row.blocked = _blocked(row, m, senders, sender_ecus, sending, recv, others, ecu_of, direction)
+        row.fixed = _fixed_block(m)
+        row.blocked = row.fixed or _blocked(row, senders, sender_ecus, sending, recv, others, ecu_of, direction)
         if row.pt and not row.blocked:
             pdu, kind = src.conv.pdu_of(row.pt)
             row.pdu = pdu or ""
@@ -343,6 +373,9 @@ def make_plan(cfg: EthDbConfig, src: Source, target: str | None = None) -> EthDb
         row.header_note = "CAN id" if hid is None else "set by the user"
         plan.rows.append(row)
 
+    if not members and not plan.rows:
+        plan.errors.append(f"No DBC node is in {target} yet: double-click its DBC nodes cell (or choose {target} as "
+                           f"sender / receiver of a message: double-click its From / to ECU cell).")
     _check_headers(plan)
     _check_nodes(plan)
     plan.rows.sort(key=lambda r: (r.direction != RX, r.name.lower()))
@@ -350,7 +383,8 @@ def make_plan(cfg: EthDbConfig, src: Source, target: str | None = None) -> EthDb
     return plan
 
 
-def _blocked(row, m, senders, sender_ecus, sending, recv, others, ecu_of, direction) -> str:
+def _fixed_block(m) -> str:
+    """Why message *m* itself cannot be put on Ethernet as a signal PDU ('' = it can)."""
     if m.nm:
         return "NM message (on Ethernet: UdpNm)"
     if m.diag:
@@ -359,18 +393,25 @@ def _blocked(row, m, senders, sender_ecus, sending, recv, others, ecu_of, direct
         return "multiplexed message (needs IpduM)"
     if not m.il_support:
         return "GenMsgILSupport = No (no signal PDU)"
+    return ""
+
+
+CHOOSE = "double-click From / to ECU to choose"
+
+
+def _blocked(row, senders, sender_ecus, sending, recv, others, ecu_of, direction) -> str:
     if len(sender_ecus) > 1:
-        return "sent by several Ethernet ECUs: " + ", ".join(sender_ecus)
+        return f"sent by several Ethernet ECUs: {', '.join(sender_ecus)} ({CHOOSE} the sender)"
     if direction == RX and not sending:
         nodes = sorted({s for s, _bus in senders}) or ["(none)"]
         return (f"sender {', '.join(nodes)} " + ("is" if len(nodes) == 1 else "are") +
-                " in no Ethernet ECU (old gateway? add it to the ECU that replaces it)")
+                f" in no Ethernet ECU (old gateway? add it to the ECU that replaces it, or {CHOOSE} the sender)")
     if direction == TX and not others:
         nodes = sorted({r for r, _ in recv if not ecu_of(r)})
         if not nodes:
-            return "no receiver: the DBC names no node that receives it (Vector__XXX)"
+            return f"no receiver: the DBC names no node that receives it (Vector__XXX; {CHOOSE} receivers)"
         return (f"no receiver on Ethernet: {', '.join(nodes)} " + ("is" if len(nodes) == 1 else "are") +
-                " in no Ethernet ECU")
+                f" in no Ethernet ECU ({CHOOSE} receivers)")
     if not row.pt:
         return f"not found in the converter output (bus {row.bus})"
     return ""
