@@ -425,6 +425,114 @@ class RouteTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class FromToTest(unittest.TestCase):
+    """Sending / receiving ECU of every message, ECU instance name, port base and addresses as in the gateway
+    generator, PDU collection."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = Source(_cfg(), VLC_OUT)
+
+    def rows(self, cfg, target):
+        plan = make_plan(cfg, self.src, target)
+        return plan, {r.name: r for r in plan.rows}
+
+    def test_from_to(self):
+        cfg = _cfg()
+        cfg.header_ids["SteerAngle"] = 0x1190
+        _plan, rows = self.rows(cfg, "BodyCtrl")
+        self.assertEqual((rows["SteerAngle"].from_text, rows["SteerAngle"].to_text),
+                         ("ChassisCtrl", "BodyCtrl, SeatCtrl"))
+        self.assertEqual((rows["DoorStatus"].from_text, rows["DoorStatus"].to_text), ("BodyCtrl", "SeatCtrl"))
+        self.assertEqual(rows["DiagReqDoor"].from_text, "Gw (not on Ethernet)")
+        self.assertEqual(rows["DoorDebug"].to_text, "")
+        self.assertIn("To ECU", rows["DoorDebug"].reason)
+        cfg.set_enabled("SteerAngle@SeatCtrl", False)          # SeatCtrl does not receive it any more
+        _plan, rows = self.rows(cfg, "BodyCtrl")
+        self.assertEqual(rows["SteerAngle"].to_text, "BodyCtrl")
+
+    def test_node_table(self):
+        from ecucstudio.gateway.nodes import EthNode
+        from ecucstudio.gateway.ethdb.planner import from_table, next_address
+        table = [EthNode("Central", "02:00:00:00:00:01", "10.0.5.1", 41100),
+                 EthNode("ZoneA", "02:00:00:00:00:02", "10.0.5.2", 41200)]
+        node = EthDbNode("zonea", "192.168.10.50", "", 50010)
+        self.assertTrue(from_table(node, table))
+        self.assertEqual((node.ip, node.mac, node.port), ("10.0.5.2", "02:00:00:00:00:02", 41200))
+        self.assertFalse(from_table(EthDbNode("ZoneA_Body"), table))    # only the same name
+        cfg = EthDbConfig(nodes=[EthDbNode("A", "10.0.5.10", "", 41300)])
+        ip, mac, port = next_address(cfg, table)
+        self.assertEqual((ip, port), ("10.0.5.11", 41400))          # next port base: step 100
+        self.assertTrue(mac.startswith("02:00:"))
+        cfg = _cfg()
+        cfg.members, cfg.nodes = {}, []
+        added = nodes_from_dbc(cfg, self.src, {"Gw"}, table=[EthNode("Brake", "", "10.0.5.7", 41700)])
+        self.assertIn("Brake", added)
+        self.assertEqual((cfg.node("Brake").ip, cfg.node("Brake").port), ("10.0.5.7", 41700))
+        self.assertTrue(all(n.port % 100 == 0 for n in cfg.nodes))
+
+    def test_duplicate_ip(self):
+        cfg = _cfg()
+        cfg.header_ids["SteerAngle"] = 0x1190
+        cfg.node("SeatCtrl").ip = cfg.node("BodyCtrl").ip
+        plan, _rows = self.rows(cfg, "BodyCtrl")
+        self.assertTrue(any("is used by BodyCtrl, SeatCtrl" in e for e in plan.errors), plan.errors)
+
+    def test_collection_plan(self):
+        cfg = _cfg()
+        cfg.header_ids["SteerAngle"] = 0x1190
+        cfg.collection.enabled, cfg.collection.mode, cfg.collection.immediate_cycle_ms = True, "cycle", 50
+        cfg.eth_send["DoorEvent"] = "collect"
+        plan, rows = self.rows(cfg, "BodyCtrl")
+        self.assertTrue(plan.ok, plan.errors)
+        self.assertEqual(rows["DoorExt"].eth_send, "collect")                    # cycle 200 ms
+        self.assertEqual((rows["DoorEvent"].eth_send, rows["DoorEvent"].eth_send_why), ("collect", "chosen"))
+        self.assertEqual(rows["LightFd"].eth_send, "immediate")                  # cycle 50 ms <= 50 ms
+        self.assertEqual(rows["BrakeInfo"].eth_send, "")                         # RX: nothing to collect
+        self.assertTrue(any(i.startswith("PDU collection to SeatCtrl") for i in plan.infos), plan.infos)
+        cfg.collection.buffer = 10
+        plan, _rows = self.rows(cfg, "BodyCtrl")
+        self.assertTrue(any("smaller than the largest PDU" in e for e in plan.errors))
+
+    @unittest.skipUnless(HAVE_CANTOOLS, "cantools is not installed")
+    def test_generate_instance_and_collection(self):
+        cfg = _cfg()
+        cfg.header_ids["SteerAngle"] = 0x1190
+        cfg.node("BodyCtrl").instance = "BodyEcu"
+        cfg.collection.enabled, cfg.collection.timeout_ms, cfg.collection.buffer = True, 10, 1200
+        cfg.eth_send["LampStatus"] = "immediate"
+        tmp = tempfile.mkdtemp()
+        try:
+            res = generate(make_plan(cfg, self.src, "BodyCtrl"), self.src, os.path.join(tmp, "b.arxml"))
+            b = Base(res.output)
+            self.assertEqual(res.instance, "BodyEcu")
+            self.assertIn("/Topology/HardwareComponents/BodyEcu", b.by_path)
+            self.assertNotIn("/Topology/HardwareComponents/BodyCtrl", b.by_path)
+            groups = sorted(p.rsplit("/", 1)[1] for p in b.of_type("I-SIGNAL-I-PDU-GROUP"))
+            self.assertTrue(groups and all(g.startswith("BodyEcu_o") for g in groups), groups)
+            socks = sorted(p.rsplit("/", 1)[1] for p in b.of_type("SOCKET-ADDRESS"))
+            self.assertIn("SA_BodyCtrl", socks)                     # network name, as the peers' files have it
+            for e in b.root.iter():
+                if isinstance(e.tag, str) and e.get("DEST") and e.text and e.text.startswith("/"):
+                    self.assertIn(e.text.strip(), b.by_path, f"{e.tag} -> {e.text}")
+            sock = b.el(next(p for p in b.of_type("SOCKET-ADDRESS") if p.endswith("/SA_BodyCtrl")))
+            self.assertEqual(sock.findtext(f"{NS}PDU-COLLECTION-MAX-BUFFER-SIZE"), "1200")
+            self.assertEqual(float(sock.findtext(f"{NS}PDU-COLLECTION-TIMEOUT")), 0.01)
+            ids = {p.rsplit("/", 1)[1]: b.el(p) for p in b.of_type("SO-CON-I-PDU-IDENTIFIER")}
+            door = ids["PT_DoorExt_Tx"]
+            self.assertEqual((door.findtext(f"{NS}PDU-COLLECTION-TRIGGER"),
+                              door.findtext(f"{NS}PDU-COLLECTION-SEMANTICS")), ("NEVER", "QUEUED"))
+            self.assertEqual(float(door.findtext(f"{NS}PDU-COLLECTION-PDU-TIMEOUT")), 0.01)
+            self.assertEqual(ids["PT_LampStatus_Tx"].findtext(f"{NS}PDU-COLLECTION-TRIGGER"), "ALWAYS")
+            self.assertIsNone(ids["PT_BrakeInfo_Rx"].find(f"{NS}PDU-COLLECTION-TRIGGER"))    # RX: SoAd splits
+            with open(res.files[0], encoding="utf-8-sig", newline="") as fh:
+                head = next(csv.reader(fh, delimiter=";"))
+            self.assertIn("From ECU", head)
+            self.assertIn("ETH send", head)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 @unittest.skipUnless(HAVE_CANTOOLS and vlc.find(), "the Vector DBC converter is not installed")
 class ConverterTest(unittest.TestCase):
     def test_converter_output_matches_fixture(self):

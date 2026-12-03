@@ -1,8 +1,11 @@
 """Window of the ETH database generator: one page.
 
 1 DBC files.  2 Ethernet ECUs: made from the DBC files (one per DBC ECU); select several + Merge = one new ECU.
-3 Messages of the selected ECU: click the box to switch a message on / off; double-click From / to ECU to choose
+3 Messages of the selected ECU: click the box to switch a message on / off; double-click From ECU / To ECU to choose
 the sending / receiving ECUs by hand.  Generate.
+ECU names: double-click (or F2, right-click Rename) to rename an ECU; "ECU instance" = its name in its DaVinci project.
+Ports and addresses follow the gateway generator: one socket per ECU on its port base, values of the user's Ethernet
+nodes table ("Save as my default nodes" in the gateway window) when the ECU has a name of that table.
 The rarely changed values (cluster, VLAN, schema, output folder, converter) are behind Options.
 """
 from __future__ import annotations
@@ -17,9 +20,11 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from ...gui.theme import init_style
 from ...gui.widgets import FilterEntry
+from .. import nodes as eth_nodes
 from ..base import SCHEMAS
 from .config import EthDbConfig, EthDbNode
-from .planner import RX, TX, Source, dbc_ecu, make_plan, nodes_from_dbc, search, suggest_members
+from .planner import (RX, TX, Source, dbc_ecu, from_table, make_plan, next_address, nodes_from_dbc, search,
+                      suggest_members)
 from .writer import generate
 
 TITLE = "ETH Database"
@@ -42,6 +47,14 @@ def _first_line(exc) -> str:
     lines = [x for x in str(exc).splitlines() if x.strip()]
     more = f"  (+{len(lines) - 1} more lines)" if len(lines) > 1 else ""
     return (lines[0] if lines else type(exc).__name__) + more
+
+
+def _node_table() -> list:
+    """The user's Ethernet nodes table of the gateway generator (name, MAC, IPv4, port base)."""
+    try:
+        return eth_nodes.load(_settings())
+    except Exception:           # no settings: no table
+        return []
 
 
 def _signals_text(names: list[str]) -> str:
@@ -148,7 +161,7 @@ class PeerPicker(tk.Toplevel):
     rows: (ECU, IPv4, port, "DBC" when the DBC gives it)."""
 
     def __init__(self, master, message: str, receivers: bool, rows: list[tuple[str, str, str, str]],
-                 chosen: set[str]):
+                 chosen: set[str], sender: str = ""):
         super().__init__(master)
         self.title(f"{'Receiving' if receivers else 'Sending'} ECU of {message}")
         self.transient(master)
@@ -156,9 +169,10 @@ class PeerPicker(tk.Toplevel):
         self.receivers = receivers
         self.result = None
         self.chosen = set(chosen)
-        text = (f"Tick the Ethernet ECUs that receive {message}; the sender sends it to each of them (1:N). "
-                f"Nothing ticked = as in the DBC." if receivers else
-                f"Click the Ethernet ECU that sends {message}. It sends every signal of it to the receiving ECUs.")
+        text = (f"Tick the Ethernet ECUs that receive {message}; {sender or 'the sender'} sends it to each of them "
+                f"(1:N). Nothing ticked = as in the DBC." if receivers else
+                f"Click the Ethernet ECU that sends {message} (now: {sender or 'none'}). It sends it to the receiving "
+                f"ECUs.")
         ttk.Label(self, text=text, padding=(10, 8, 10, 4), wraplength=520).pack(fill="x")
         f, self.tv = _tree(self, (("on", "", 32, False), ("ecu", "Ethernet ECU", 160, False),
                                   ("ip", "IPv4", 120, False), ("port", "Port", 70, False),
@@ -238,6 +252,29 @@ class OptionsDialog(tk.Toplevel):
                   "LegacyDb2SystemDescrConverter.exe (in the SIP: Misc/LegacyDb2SystemDescrConverter/Application)",
                   foreground=GRAY if exe else RED, wraplength=560).grid(row=n + 3, column=0, columnspan=3,
                                                                        sticky="w", pady=(8, 0))
+        # PDU collection (SoAd nPdu), as in the gateway generator
+        col = cfg.collection
+        cf = ttk.LabelFrame(f, text="PDU collection (several PDUs in one UDP datagram, SoAd nPdu)", padding=8)
+        cf.grid(row=n + 4, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        self.c_on = tk.BooleanVar(value=col.enabled)
+        ttk.Checkbutton(cf, text="Collect the PDUs an ECU sends (per receiving ECU)", variable=self.c_on).grid(
+            row=0, column=0, columnspan=4, sticky="w")
+        self.c_timeout = tk.StringVar(value=f"{col.timeout_ms:g}")
+        self.c_buffer = tk.StringVar(value=str(col.buffer))
+        self.c_mode = tk.StringVar(value=col.mode)
+        self.c_cycle = tk.StringVar(value=str(col.immediate_cycle_ms))
+        ttk.Label(cf, text="timeout ms:").grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Entry(cf, textvariable=self.c_timeout, width=8).grid(row=1, column=1, sticky="w")
+        ttk.Label(cf, text="buffer bytes:").grid(row=1, column=2, sticky="w", padx=(16, 0))
+        ttk.Entry(cf, textvariable=self.c_buffer, width=8).grid(row=1, column=3, sticky="w")
+        ttk.Radiobutton(cf, text="collect every PDU", variable=self.c_mode, value="all").grid(
+            row=2, column=0, columnspan=2, sticky="w")
+        ttk.Radiobutton(cf, text="send at once: event messages and cycle <= ms:", variable=self.c_mode,
+                        value="cycle").grid(row=2, column=2, sticky="w", padx=(16, 0))
+        ttk.Entry(cf, textvariable=self.c_cycle, width=6).grid(row=2, column=3, sticky="w")
+        ttk.Label(cf, text="timeout = SoAd main function period or a multiple; buffer <= 1472 (8 header bytes per "
+                           "PDU). One message: right-click → ETH send.", foreground=GRAY, wraplength=540).grid(
+            row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
         bb = ttk.Frame(self, padding=(12, 0, 12, 12))
         bb.pack(fill="x")
         ttk.Button(bb, text="Cancel", command=self.destroy).pack(side="right")
@@ -267,6 +304,15 @@ class OptionsDialog(tk.Toplevel):
         c.netmask = self.v["netmask"].get().strip() or "255.255.255.0"
         c.schema = self.v["schema"].get() or c.schema
         c.system = bool(self.system.get())
+        try:
+            timeout, buffer, cycle = (float(self.c_timeout.get()), int(self.c_buffer.get()),
+                                      int(self.c_cycle.get() or 0))
+        except ValueError:
+            messagebox.showerror(TITLE, "PDU collection: timeout, buffer and cycle are numbers.", parent=self)
+            return
+        col = c.collection
+        col.enabled, col.timeout_ms, col.buffer = bool(self.c_on.get()), timeout, buffer
+        col.mode, col.immediate_cycle_ms = self.c_mode.get() or "all", cycle
         self.ok_pressed = True
         self.destroy()
 
@@ -327,15 +373,19 @@ class EthDbWindow:
         bar.pack(fill="x")
         ttk.Button(bar, text="Merge", command=self.merge).pack(side="left")
         ttk.Button(bar, text="Remove", command=self.remove_ecu).pack(side="left", padx=4)
-        ttk.Label(ef, text="Select several (Ctrl+click) + Merge = one new ECU.  Double-click a cell: change it.",
-                  foreground=GRAY).pack(fill="x", pady=(4, 2))
-        f, self.ecu_tv = _tree(ef, (("name", "ECU", 110, False), ("ip", "IPv4", 100, False),
-                                    ("port", "Port", 50, False), ("nodes", "DBC nodes", 180, True)), height=14)
+        ttk.Label(ef, text="Select several (Ctrl+click) + Merge = one new ECU.  Double-click a cell: change it "
+                           "(ECU = name in the network, ECU instance = name in its DaVinci project, empty = the same; "
+                           "Port = port base: the ECU sends and receives on it).",
+                  foreground=GRAY, wraplength=430).pack(fill="x", pady=(4, 2))
+        f, self.ecu_tv = _tree(ef, (("name", "ECU", 100, False), ("inst", "ECU instance", 95, False),
+                                    ("ip", "IPv4", 95, False), ("port", "Port", 50, False),
+                                    ("nodes", "DBC nodes", 160, True)), height=14)
         f.pack(fill="both", expand=True)
         self.ecu_tv.tag_configure("none", foreground=GRAY)
         self.ecu_tv.bind("<<TreeviewSelect>>", self._ecu_selected)
         self.ecu_tv.bind("<Double-1>", self._ecu_double)
         self.ecu_tv.bind("<Delete>", lambda e: self.remove_ecu())
+        self.ecu_tv.bind("<F2>", lambda e: self.rename_selected())
         self.ecu_tv.bind("<Button-3>", self._ecu_menu)
 
         right = ttk.Frame(pw)
@@ -350,19 +400,19 @@ class EthDbWindow:
         self.filter.pack(side="left")
         self.summary = ttk.Label(bar, text="", foreground="#555555")
         self.summary.pack(side="left", padx=10)
-        self.hint = ttk.Label(mf, text="Click the box: on / off.  Double-click From / to ECU: choose the ECUs; "
-                                       "the header id: change it.  * = set by hand.  Gray: not possible or internal "
-                                       "(see Note).", foreground=GRAY)
+        self.hint = ttk.Label(mf, text="Click the box: on / off.  Double-click From ECU / To ECU: choose the sending / "
+                                       "receiving ECUs; Header id: change it; ETH send: collect / at once.  * = set by "
+                                       "hand.  Gray: not possible or internal (see Note).", foreground=GRAY)
         self.hint.pack(fill="x", pady=(4, 2))
         self.errors = ttk.Label(mf, text="", foreground=RED)        # shown only when the plan has errors
         self.errors.bind("<Configure>", lambda e: self.errors.configure(wraplength=max(200, e.width - 10)))
         # search hits in the DBC files that are not messages of this ECU (shown only while searching)
         self.found = ttk.Label(mf, text="", foreground="#1f5fa8")
         self.found.bind("<Configure>", lambda e: self.found.configure(wraplength=max(200, e.width - 10)))
-        cols = (("on", "", 32, False), ("dir", "Dir", 40, False), ("msg", "Message", 200, False),
-                ("bus", "Bus", 80, False), ("id", "CAN id", 85, False), ("cycle", "Cycle", 50, False),
-                ("sigs", "Signals", 55, False), ("peers", "From / to ECU", 170, False),
-                ("hid", "Header id", 90, False), ("note", "Note", 380, True))
+        cols = (("on", "", 32, False), ("dir", "Dir", 40, False), ("msg", "Message", 175, False),
+                ("from", "From ECU", 110, False), ("to", "To ECU", 160, False), ("bus", "Bus", 70, False),
+                ("id", "CAN id", 80, False), ("cycle", "Cycle", 48, False), ("sigs", "Signals", 52, False),
+                ("hid", "Header id", 90, False), ("send", "ETH send", 75, False), ("note", "Note", 360, True))
         f, self.msg_tv = _tree(mf, cols, height=22)
         f.pack(fill="both", expand=True)
         self.msg_tv.tag_configure("off", foreground=GRAY)
@@ -536,7 +586,7 @@ class EthDbWindow:
             self.log(f"{len(src.dbs)} DBC file(s): {len(src.nodes)} nodes, {len(src.messages)} messages"
                      + (f" ({warn} converter warnings, as in a DaVinci DBC import)" if warn else "") + ".")
             if not self.cfg.nodes:
-                added = nodes_from_dbc(self.cfg, src)
+                added = nodes_from_dbc(self.cfg, src, table=_node_table())
                 suggest_members(self.cfg, src)
                 self.log(f"{len(added)} Ethernet ECUs made, one per ECU of the DBC files. Merge the ones that "
                          f"become one ECU, remove the ones that are gone (e.g. the old gateway).")
@@ -562,10 +612,10 @@ class EthDbWindow:
         node = self.cfg.node(item) if item else None
         if node is None:
             return
-        if col == "#4":
+        if col == "#5":
             self.pick_nodes(node.name)
             return
-        key = {"#1": "name", "#2": "ip", "#3": "port"}.get(col)
+        key = {"#1": "name", "#2": "instance", "#3": "ip", "#4": "port"}.get(col)
         if key:
             value = getattr(node, key)
             _edit_cell(self.ecu_tv, item, col, "" if value is None else str(value),
@@ -584,6 +634,13 @@ class EthDbWindow:
                 return
             self._rename(node.name, text)
             node.name = text
+            self._take_table_values(node)
+        elif key == "instance":
+            if text and not NAME_RE.fullmatch(text):
+                messagebox.showerror(TITLE, "A name starts with a letter and has letters, digits and _ only.",
+                                     parent=self.win)
+                return
+            node.instance = "" if text == node.name else text
         elif key == "port":
             if text and not text.isdigit():
                 messagebox.showerror(TITLE, "The port is a number.", parent=self.win)
@@ -596,6 +653,23 @@ class EthDbWindow:
 
     def _rename(self, old: str, new: str):
         self.cfg.rename_ecu(old, new)
+
+    def _take_table_values(self, node: EthDbNode):
+        """IPv4 / MAC / port base of a renamed ECU from the user's Ethernet nodes table, when it has that name."""
+        if from_table(node, _node_table()):
+            self.log(f"{node.name}: IPv4 {node.ip}, port {node.port}, MAC {node.mac or '-'} from your Ethernet nodes "
+                     f"table (gateway generator).")
+
+    def rename_selected(self):
+        sel = self._selected_ecus()
+        if len(sel) != 1:
+            return
+        node = self.cfg.node(sel[0])
+        name = simpledialog.askstring(TITLE, f"New name of {node.name} (the name in the network; the name in its "
+                                             f"DaVinci project is the ECU instance column):",
+                                      initialvalue=node.name, parent=self.win)
+        if name:
+            self._set_ecu(node, "name", name.strip())
 
     def pick_nodes(self, ecu: str):
         if self.src is None:
@@ -640,6 +714,7 @@ class EthDbWindow:
         if name != keep.name:
             self._rename(keep.name, name)
             keep.name = name
+            self._take_table_values(keep)
         self.cfg.target = name
         self.log(f"{', '.join(sel)} merged into {name} ({len(self.cfg.members_of(name))} DBC nodes).")
         self.changed()
@@ -661,12 +736,13 @@ class EthDbWindow:
         name = simpledialog.askstring(TITLE, "Name of the new Ethernet ECU:", parent=self.win)
         if not name or not NAME_RE.fullmatch(name.strip()) or self.cfg.node(name.strip()):
             return
-        ips = [n.ip for n in self.cfg.nodes if n.ip.count(".") == 3]
-        prefix = ips[0].rsplit(".", 1)[0] if ips else "192.168.1"
-        used = {ip.rsplit(".", 1)[1] for ip in ips}
-        host = next(h for h in range(10, 255) if str(h) not in used)
-        port = max([n.port for n in self.cfg.nodes if n.port] or [49990]) + 10
-        self.cfg.nodes.append(EthDbNode(name.strip(), f"{prefix}.{host}", "", port))
+        node = EthDbNode(name.strip())
+        table = _node_table()
+        if from_table(node, table):
+            self.log(f"{node.name}: IPv4 / port / MAC from your Ethernet nodes table (gateway generator).")
+        else:
+            node.ip, node.mac, node.port = next_address(self.cfg, table)
+        self.cfg.nodes.append(node)
         self.changed()
         self.refresh()
 
@@ -675,6 +751,7 @@ class EthDbWindow:
         if item and item not in self.ecu_tv.selection():
             self.ecu_tv.selection_set(item)
         m = tk.Menu(self.win, tearoff=False)
+        m.add_command(label="Rename…", command=self.rename_selected)
         m.add_command(label="Merge selected", command=self.merge)
         m.add_command(label="Remove selected", command=self.remove_ecu)
         m.add_command(label="Add an ECU…", command=self.add_ecu)
@@ -729,55 +806,84 @@ class EthDbWindow:
         r = self._row(item)
         if r is None or col == "#1":
             return
-        if col == "#8":
-            self.pick_peers(r)
+        if col == "#4":
+            self.pick_sender(r)
+            return
+        if col == "#5":
+            self.pick_receivers(r)
             return
         if r.blocked:
             return
-        if col == "#9":
+        if col == "#10":
             cur = self.cfg.header_ids.get(r.name)
             _edit_cell(self.msg_tv, item, col, "" if cur is None else f"0x{cur:X}",
                        lambda text: self.set_header(r, text))
+        elif col == "#11" and r.direction == TX and r.eth_send:
+            self.set_eth_send([r], "immediate" if r.eth_send == "collect" else "collect")
         else:
             self.switch([r], not r.enabled)
 
-    def pick_peers(self, r):
-        """Choose the receiving ECUs (TX) or the sending ECU (RX, or a TX that several ECUs send) of message r."""
+    def _peer_rows(self, ecus, dbc) -> list[tuple[str, str, str, str]]:
+        return [(n.name, n.ip, str(n.port or ""), "DBC" if n.name in dbc else "") for n in ecus]
+
+    def pick_receivers(self, r):
+        """Tick the ECUs that receive message r (the whole network: the sender sends it to each of them, 1:N)."""
         if r.fixed:
             self.log(f"{r.name}: {r.fixed}; it cannot be sent as a signal PDU.", "warning")
             return
-        c, target = self.cfg, self.cfg.target
-        receivers = r.direction == TX and len(r.senders) <= 1
-        r_from, r_to = c.route(r.name)
-        if receivers:
-            chosen = set(r_to or r.dbc_peers) - {target}
-            dbc = set(r.dbc_peers)
-            ecus = [n for n in c.nodes if n.name != target]
-        else:
-            chosen = {r_from or (r.dbc_peers[0] if r.dbc_peers else "")} - {""}
-            dbc = set(r.senders)
-            ecus = [n for n in c.nodes if n.name != target or r.direction == TX]
-        rows = [(n.name, n.ip, str(n.port or ""), "DBC" if n.name in dbc else "") for n in ecus]
+        c = self.cfg
+        _r_from, r_to = c.route(r.name)
+        dbc = set(r.dbc_receivers) - {r.sender}
+        chosen = set(r_to or dbc) - {r.sender}
+        rows = self._peer_rows([n for n in c.nodes if n.name != r.sender], dbc)
         if not rows:
             self.log("There is no other Ethernet ECU: add one (right-click the ECU list).", "warning")
             return
-        d = PeerPicker(self.win, r.name, receivers, rows, chosen)
+        d = PeerPicker(self.win, r.name, True, rows, chosen, r.sender)
         self.win.wait_window(d)
         if d.result is None:
             return
-        if receivers:
-            to = sorted(d.result)
-            c.set_route(r.name, receivers=[] if set(to) == dbc else to)
-            for e in to:                        # a ticked ECU receives it
-                c.set_enabled(f"{r.name}@{e}", True)
-            text = ", ".join(c.route(r.name)[1]) or "as in the DBC"
-            self.log(f"{r.name} is received by: {text} (generate {target} and the receiving ECUs).")
-        else:
-            sender = next(iter(d.result), "")
-            dbc_sender = r.senders[0] if len(r.senders) == 1 else ""
-            c.set_route(r.name, sender="" if sender == dbc_sender else sender)
-            text = c.route(r.name)[0] or "as in the DBC"
-            self.log(f"{r.name} is sent by: {text} (generate the sending and the receiving ECUs).")
+        to = sorted(d.result)
+        c.set_route(r.name, receivers=[] if set(to) == dbc else to)
+        for e in to:                            # a ticked ECU receives it
+            c.set_enabled(f"{r.name}@{e}", True)
+        text = ", ".join(c.route(r.name)[1]) or "as in the DBC"
+        self.log(f"{r.name} is received by: {text} (generate the sending and the receiving ECUs).")
+        self.changed()
+
+    def pick_sender(self, r):
+        """Click the ECU that sends message r."""
+        if r.fixed:
+            self.log(f"{r.name}: {r.fixed}; it cannot be sent as a signal PDU.", "warning")
+            return
+        c = self.cfg
+        r_from, _r_to = c.route(r.name)
+        chosen = {r_from or r.sender} - {""}
+        rows = self._peer_rows(list(c.nodes), set(r.senders))
+        d = PeerPicker(self.win, r.name, False, rows, chosen, r.sender)
+        self.win.wait_window(d)
+        if d.result is None:
+            return
+        sender = next(iter(d.result), "")
+        dbc_sender = r.senders[0] if len(r.senders) == 1 else ""
+        c.set_route(r.name, sender="" if sender == dbc_sender else sender)
+        text = c.route(r.name)[0] or "as in the DBC"
+        self.log(f"{r.name} is sent by: {text} (generate the sending and the receiving ECUs).")
+        self.changed()
+
+    def set_eth_send(self, rows, mode: str):
+        """PDU collection of messages the ECU sends: "collect", "immediate" or "" (automatic: by the mode)."""
+        rows = [r for r in rows if r is not None and r.direction == TX and not r.blocked]
+        if not rows:
+            return
+        if not self.cfg.collection.enabled:
+            self.log("PDU collection is off: Options… → PDU collection.", "warning")
+            return
+        for r in rows:
+            if mode:
+                self.cfg.eth_send[r.name] = mode
+            else:
+                self.cfg.eth_send.pop(r.name, None)
         self.changed()
 
     def set_header(self, r, text: str):
@@ -806,7 +912,13 @@ class EthDbWindow:
         m.add_command(label="Switch on", command=lambda: self.switch(rows, True))
         m.add_command(label="Switch off", command=lambda: self.switch(rows, False))
         if len(rows) == 1 and rows[0] is not None:
-            m.add_command(label="From / to ECU…", command=lambda: self.pick_peers(rows[0]))
+            m.add_command(label="From ECU (sender)…", command=lambda: self.pick_sender(rows[0]))
+            m.add_command(label="To ECU (receivers)…", command=lambda: self.pick_receivers(rows[0]))
+        if self.cfg.collection.enabled and any(r is not None and r.direction == TX for r in rows):
+            m.add_separator()
+            for label, mode in (("ETH send: collect", "collect"), ("ETH send: at once", "immediate"),
+                                ("ETH send: automatic", "")):
+                m.add_command(label=label, command=lambda x=mode: self.set_eth_send(rows, x))
         m.tk_popup(event.x_root, event.y_root)
 
     # ------------------------------------------------------------------ refresh
@@ -819,12 +931,12 @@ class EthDbWindow:
         sel = set(self.ecu_tv.selection())
         self.ecu_tv.delete(*self.ecu_tv.get_children())
         for n in c.nodes:
-            self.ecu_tv.insert("", "end", iid=n.name, values=(n.name, n.ip, n.port or "",
+            self.ecu_tv.insert("", "end", iid=n.name, values=(n.name, n.instance, n.ip, n.port or "",
                                                               ", ".join(c.members_of(n.name))))
         if self.src is not None:
             rest = [n for n in self.src.nodes if not c.members.get(n)]
             if rest:
-                self.ecu_tv.insert("", "end", iid="#none", values=("(not on Ethernet)", "", "", ", ".join(rest)),
+                self.ecu_tv.insert("", "end", iid="#none", values=("(not on Ethernet)", "", "", "", ", ".join(rest)),
                                    tags=("none",))
         if c.target not in {n.name for n in c.nodes}:
             c.target = next((n.name for n in c.nodes if c.members_of(n.name)), "")
@@ -862,19 +974,23 @@ class EthDbWindow:
         shown = set()
         for r in p.rows:
             m = r.message
-            if flt and flt not in f"{r.name} {r.bus} {m.id_text} {' '.join(r.peers)}".lower()                     and r.name not in by_signal:
+            if flt and flt not in f"{r.name} {r.bus} {m.id_text} {r.from_text} {r.to_text}".lower() \
+                    and r.name not in by_signal:
                 continue
             shown.add(r.name)
             note = "; ".join(x for x in [r.clash, r.reason if not r.enabled else ""] + r.notes if x)
             if flt and by_signal.get(r.name) and flt not in r.name.lower():
-                note = _signals_text([self._signal_mark(r, x) for x in by_signal[r.name]]) +                     (f"; {note}" if note else "")
+                note = _signals_text([self._signal_mark(r, x) for x in by_signal[r.name]]) + \
+                    (f"; {note}" if note else "")
             on = NA if r.blocked else (ON if r.enabled else OFF)
             tag = "na" if r.blocked else "error" if r.clash else "" if r.enabled else "off"
             hid = "" if r.blocked else r.header_text + (" *" if r.name in self.cfg.header_ids else "")
-            tv.insert("", "end", iid=r.name, values=(on, r.direction, _with_signals(r.name, by_signal, flt), r.bus,
-                                                     m.id_text, m.cycle_ms or "",
-                                                     len(m.signals), ", ".join(r.peers) + (" *" if r.routed
-                                                                                            else ""), hid, note),
+            r_from, r_to = self.cfg.route(r.name)
+            send = r.eth_send + (" *" if r.name in self.cfg.eth_send else "") if r.eth_send else ""
+            tv.insert("", "end", iid=r.name, values=(on, r.direction, _with_signals(r.name, by_signal, flt),
+                                                     r.from_text + (" *" if r_from else ""),
+                                                     r.to_text + (" *" if r_to else ""), r.bus,
+                                                     m.id_text, m.cycle_ms or "", len(m.signals), hid, send, note),
                       tags=(tag,) if tag else ())
         for i in p.internal:
             if flt and flt not in f"{i.name} {i.bus}".lower() and i.name not in by_signal:
@@ -885,7 +1001,8 @@ class EthDbWindow:
             if flt and by_signal.get(i.name) and flt not in i.name.lower():
                 note = _signals_text(by_signal[i.name]) + "; " + note
             tv.insert("", "end", iid="int:" + i.name, values=(
-                NA, "INT", _with_signals(i.name, by_signal, flt), i.bus, "", "", len(i.signals), "", "", note),
+                NA, "INT", _with_signals(i.name, by_signal, flt), f"{target} ({i.sender})",
+                f"{target} ({', '.join(i.receivers)})", i.bus, "", "", len(i.signals), "", "", note),
                 tags=("na",))
         self._show_found([h for h in hits if h.message not in shown], target)
         keep = [s for s in sel if tv.exists(s)]
@@ -975,11 +1092,13 @@ class EthDbWindow:
                 if res is None:
                     self.log(f"[ERROR] {t} not generated: " + " | ".join(errors), "error")
                     continue
-                self.log(f"{t}: {res.output}  ({len(res.rows)} PDUs on Ethernet)")
+                self.log(f"{t}: {res.output}  ({len(res.rows)} PDUs on Ethernet, ECU instance {res.instance})")
+                for i in res.infos:
+                    self.log(f"  {i}")
                 for w in res.warnings:
                     self.log(f"  [WARNING] {w}", "warning")
             self.log("In DaVinci: Input Files - remove the DBC files, add the file of the ECU (communication "
-                     "system extract, ECU instance = the ECU name), Update.")
+                     "system extract, ECU instance as written above), Update.")
         self._run(f"Generating {', '.join(targets)}", work, done)
 
 
