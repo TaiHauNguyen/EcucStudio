@@ -1,4 +1,7 @@
-"""Command line of the ETH database generator: ``python -m ecucstudio gateway ethdb plan|generate|gui``."""
+"""Command line of the ETH database generator.
+
+``python -m ecucstudio gateway ethdb plan|generate|use-project-eth|gui``
+"""
 from __future__ import annotations
 
 import argparse
@@ -65,6 +68,32 @@ def cmd_generate(a):
     return rc
 
 
+def cmd_use_project_eth(a):
+    from . import adopt
+    cfg = EthDbConfig.load(a.network)
+    ecu = (a.ecu or [cfg.target])[0]
+    model = adopt.load_model(a.project)
+    p = adopt.plan(model, cfg, ecu, a.local_addr or "")
+    print(f"{ecu}: project {a.project}")
+    for el in p.remove:
+        print(f"  remove derived {model.path_of(el)}")
+    for g in p.groups:
+        print(f"  socket group {model.path_of(g)} -> {p.local.path if p.local else '?'}")
+    if p.done and not p.remove:
+        print(f"  already removed earlier: {', '.join(p.done)}")
+    print("  project addresses: " + ", ".join(x.label for x in p.addrs))
+    for w in p.warnings:
+        print("  [WARNING]", w)
+    if a.dry_run:
+        return 0
+    saved = adopt.apply(model, p)
+    for f in saved:
+        print("  saved", f)
+    if not saved:
+        print("  nothing to change")
+    return 0
+
+
 def cmd_gui(a):
     from ...__main__ import run_window
 
@@ -89,6 +118,15 @@ def add_parser(sub):
     q.add_argument("-v", "--verbose", action="store_true")
     q.add_argument("--converter-output", help=argparse.SUPPRESS)
     q.set_defaults(fn=cmd_generate)
+    q = esub.add_parser("use-project-eth", help="after the DaVinci import: drop the derived Eth controller / EthIf / "
+                        "EthSM / ComM / TcpIp of the ETH database, the sockets use the project's own Ethernet stack")
+    q.add_argument("network")
+    q.add_argument("--project", required=True, help="DaVinci project (.dpa), closed in DaVinci")
+    q.add_argument("--ecu", action="append", help="ECU of the ETH database (default: the target)")
+    q.add_argument("--local-addr", help="TcpIpLocalAddr of the project for the sockets (default: IPv4 unicast, "
+                   "same IP as the ECU if there is one)")
+    q.add_argument("-n", "--dry-run", action="store_true", help="only show what would change")
+    q.set_defaults(fn=cmd_use_project_eth)
     q = esub.add_parser("gui", help="open the ETH database window")
     q.add_argument("network", nargs="?")
     q.set_defaults(fn=cmd_gui)

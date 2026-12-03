@@ -228,13 +228,40 @@ Trên **bản copy** project của ECU:
 
 Command line (bản copy): `DVCfgCmd -u <copy>.dpa --onlyEcuc`, rồi validate như thường lệ.
 
+### Project đã có Ethernet controller: **Use project Ethernet…**
+
+Từ file, DaVinci luôn sinh một Ethernet stack riêng cho ECU: `EthCtrlConfig` (`CT_<channel>_<hash>`), `EthIfController`,
+`EthSMNetwork`, `ComMChannel` + `ComMUser` (`CN_<channel>_<hash>`), `TcpIpCtrl` (`CN_<channel>_<hash>`), `TcpIpLocalAddr`
+(`NEP_<ECU>_<hash>`), và socket group `SA_<ECU>_<hash>`. Project đã có Ethernet controller (cấu hình tay) thì chỉ cần
+phần SoAd. Sau bước Update ở trên, **đóng project trong DaVinci**, rồi bấm **Use project Ethernet…** (cạnh Generate):
+
+1. Chọn file `.dpa` của project (lần sau tool nhớ theo ECU).
+2. Tool liệt kê các container DaVinci vừa sinh từ file (tên + 8 số hex) và chọn **TcpIp address** của project cho socket
+   (mặc định: địa chỉ IPv4 unicast có cùng IP với ECU trong file, không có thì địa chỉ unicast đầu tiên; đổi được ở
+   combobox).
+3. **Apply**: xoá các container đó đúng như khi xoá trong DaVinci (container cha ghi chú
+   `DV:RemovedDerivedContainer` với tên đã xoá, nên các lần Update sau DaVinci **không sinh lại**), và
+   `SoAdSocketLocalAddressRef` của `SA_<ECU>_<hash>` trỏ tới địa chỉ đã chọn (đánh dấu `DV:UserDefined`, Update giữ
+   nguyên). File ECUC cũ được giữ là `.bak`.
+4. Mở project lại trong DaVinci, validate.
+
+Cảnh báo cần xem: IP của địa chỉ trong project khác IP của ECU trong file (các ECU khác gửi tới IP trong file), VLAN của
+controller trong project khác VLAN trong Options. Sửa trong network file rồi Generate lại cho khớp project.
+
+Chỉ cần làm một lần: generate + Update lại sau này thì socket / route mới vẫn vào `SA_<ECU>_<hash>` (cùng tên), stack
+riêng không quay lại. Đổi tên channel / VLAN / ECU trong network file thì tên container đổi, chạy lại bước này.
+
 ## 5. Command line
 
 ```
 python -m ecucstudio gateway ethdb plan network.json [--ecu BodyCtrl]
 python -m ecucstudio gateway ethdb generate network.json [--ecu BodyCtrl ...] [-o out.arxml] [-v]
+python -m ecucstudio gateway ethdb use-project-eth network.json --project <copy>.dpa [--ecu BodyCtrl]
+       [--local-addr TcpIpLocalAddr_Unicast] [-n]
 python -m ecucstudio gateway ethdb gui [network.json]
 ```
+
+`use-project-eth` = nút **Use project Ethernet…** (sau Update của DaVinci, project đóng); `-n` chỉ in ra sẽ đổi gì.
 
 `plan` in bảng message (giống bảng 3 của cửa sổ) và trả về 1 nếu có lỗi. `generate` không có `--ecu` thì sinh ECU đang chọn
 trong file, không có ECU đang chọn thì sinh mọi ECU.
@@ -274,8 +301,9 @@ trong file, không có ECU đang chọn thì sinh mọi ECU.
 
 ## Giới hạn hiện tại
 
-- File tạo **Ethernet cluster / controller riêng** (`/Cluster/<cluster>`). Gộp vào channel Ethernet đã có trong project
-  (ví dụ từ file SOME/IP) chưa hỗ trợ: đặt cùng tên cluster / channel / VLAN thì DaVinci merge theo đường dẫn, nhưng
-  chưa kiểm chứng.
+- File tạo **Ethernet cluster / controller riêng** (`/Cluster/<cluster>`); project đã có Ethernet controller cấu hình
+  tay: dùng **Use project Ethernet…** sau khi import (mục 4). Gộp vào channel Ethernet đã có trong một system
+  description khác (ví dụ file SOME/IP) chưa hỗ trợ: đặt cùng tên cluster / channel / VLAN thì DaVinci merge theo đường
+  dẫn, nhưng chưa kiểm chứng.
 - Message multiplexed, NM, diagnostic, `GenMsgILSupport = No` không đưa lên Ethernet (xem bảng lý do).
 - Một ECU một socket UDP; chưa có TCP, multicast.
