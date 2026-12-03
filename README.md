@@ -182,7 +182,7 @@ hai file sinh ra khớp nhau về PDU Ethernet, header ID, IP và port. Header I
 team sinh ECU của mình vào lúc khác vẫn khớp. Mở: menu *Tools → CAN Gateway Topology…*, `run.bat topology`, hoặc
 `gateway topology plan|generate|contract topology.json`. Chi tiết: mục 13 của [docs/GATEWAY.md](docs/GATEWAY.md).
 
-**ETH Database từ DBC (kiến trúc mới, ECU không còn CAN)**: nhiều node của các file DBC gộp thành một ECU chạy Ethernet; tool sinh cho mỗi ECU một System Description để import **thay cho DBC**: message gửi thẳng 1:N qua UDP (header ID = CAN id), bật / tắt từng message, PDU và signal lên Com **cùng tên** như import DBC nên SWC không phải sửa; message nội bộ trong ECU chỉ được liệt kê. Mở: nút *ETH Database…* của cửa sổ gateway, `run.bat ethdb`, hoặc `gateway ethdb plan|generate network.json`. Chi tiết: [docs/ETHDB.md](docs/ETHDB.md).
+**ETH Database từ DBC (kiến trúc mới, ECU không còn CAN)**: nhiều node của các file DBC gộp thành một ECU chạy Ethernet; tool sinh cho mỗi ECU một System Description để import **thay cho DBC**: message gửi thẳng 1:N qua UDP (header ID = CAN id), bật / tắt từng message, chọn ECU gửi / nhận bằng tay khi DBC thiếu (`Vector__XXX`, ECU không có trong DBC), PDU và signal lên Com **cùng tên** như import DBC nên SWC không phải sửa; message nội bộ trong ECU chỉ được liệt kê. Mở: nút *ETH Database…* của cửa sổ gateway, `run.bat ethdb`, hoặc `gateway ethdb plan|generate network.json`. Chi tiết: [docs/ETHDB.md](docs/ETHDB.md).
 
 **Đã import file gateway vào DaVinci, giờ cần thêm/bớt DBC hoặc message?** Generator → **Open…** chính file
 gateway `.arxml` (cấu hình được nhúng trong file; file của bản cũ được dựng lại từ nội dung), thay đổi, Generate

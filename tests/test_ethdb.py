@@ -302,6 +302,117 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(Base(res.output).of_type("SYSTEM"), [])
 
 
+def _routed_cfg() -> EthDbConfig:
+    """Central has no DBC node (like an HPC): it receives DoorDebug (the DBC names only Gw, which is in no Ethernet
+    ECU) and sends VehicleSpeed in place of ChassisCtrl."""
+    cfg = _cfg()
+    cfg.header_ids["SteerAngle"] = 0x1190
+    cfg.set_route("DoorDebug", receivers=["Central"])
+    cfg.set_route("VehicleSpeed", sender="Central")
+    return cfg
+
+
+class RouteTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.src = Source(_cfg(), VLC_OUT)
+
+    def rows(self, cfg, target):
+        plan = make_plan(cfg, self.src, target)
+        return plan, {r.name: r for r in plan.rows}
+
+    def test_config(self):
+        cfg = _cfg()
+        cfg.set_route("DoorDebug", receivers=["SeatCtrl", "Central", "Central"])
+        cfg.set_route("VehicleSpeed", sender="Central")
+        self.assertEqual(cfg.route("DoorDebug"), ("", ["Central", "SeatCtrl"]))
+        self.assertEqual(cfg.route("VehicleSpeed"), ("Central", []))
+        self.assertEqual(cfg.route("LampStatus"), ("", []))
+        tmp = tempfile.mkdtemp()
+        try:
+            cfg.save(os.path.join(tmp, "net.json"))
+            again = EthDbConfig.load(cfg.path)
+            self.assertEqual(again.routes, cfg.routes)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        cfg.rename_ecu("Central", "Hpc")
+        self.assertEqual(cfg.route("DoorDebug"), ("", ["Hpc", "SeatCtrl"]))
+        self.assertEqual(cfg.route("VehicleSpeed"), ("Hpc", []))
+        cfg.forget_ecu("Hpc")
+        self.assertEqual(cfg.routes, {"DoorDebug": {"to": ["SeatCtrl"]}})
+        cfg.set_route("DoorDebug", receivers=[])
+        self.assertEqual(cfg.routes, {})
+
+    def test_receivers_by_hand(self):
+        cfg = _routed_cfg()
+        plan, rows = self.rows(cfg, "BodyCtrl")
+        r = rows["DoorDebug"]
+        self.assertFalse(r.blocked, r.reason)
+        self.assertTrue(r.enabled and r.routed)
+        self.assertEqual(r.peers, ["Central"])
+        self.assertIn("receivers chosen by hand (DBC: none)", r.notes)
+        self.assertFalse(r.whole)                    # Door (BodyCtrl) sends it: its own ports
+        # Central has no DBC node: it receives every signal of it
+        plan, crows = self.rows(cfg, "Central")
+        self.assertTrue(plan.ok, plan.errors)
+        c = crows["DoorDebug"]
+        self.assertEqual((c.direction, c.peers, c.whole, c.routed), (RX, ["BodyCtrl"], True, True))
+
+    def test_sender_by_hand(self):
+        cfg = _routed_cfg()
+        _plan, rows = self.rows(cfg, "BodyCtrl")
+        r = rows["VehicleSpeed"]
+        self.assertEqual((r.direction, r.peers, r.routed), (RX, ["Central"], True))
+        self.assertIn("sender chosen by hand (DBC: ChassisCtrl)", r.notes)
+        _plan, crows = self.rows(cfg, "Central")
+        self.assertEqual((crows["VehicleSpeed"].direction, crows["VehicleSpeed"].peers), (TX, ["BodyCtrl"]))
+        _plan, chrows = self.rows(cfg, "ChassisCtrl")
+        self.assertNotIn("VehicleSpeed", chrows)      # ChassisCtrl no longer sends it
+
+    def test_message_itself_blocked(self):
+        cfg = _cfg()
+        cfg.set_route("NmDoor", receivers=["Central"])
+        cfg.set_route("Nothing", sender="Ghost")
+        plan, rows = self.rows(cfg, "BodyCtrl")
+        self.assertTrue(rows["NmDoor"].blocked and rows["NmDoor"].fixed)
+        self.assertTrue(any("Ghost" in w for w in plan.warnings))
+        # without hand choice an ECU without DBC node has nothing to do
+        plan, _rows = self.rows(_cfg(), "Central")
+        self.assertTrue(any("No DBC node is in Central" in e for e in plan.errors))
+
+    @unittest.skipUnless(HAVE_CANTOOLS, "cantools is not installed")
+    def test_generate(self):
+        cfg = _routed_cfg()
+        tmp = tempfile.mkdtemp()
+        try:
+            out = {}
+            for ecu in ("BodyCtrl", "Central"):
+                plan = make_plan(cfg, self.src, ecu)
+                self.assertTrue(plan.ok, plan.errors)
+                out[ecu] = Base(generate(plan, self.src, os.path.join(tmp, ecu + ".arxml")).output)
+            central, body = out["Central"], out["BodyCtrl"]
+            for b in out.values():
+                for e in b.root.iter():
+                    if isinstance(e.tag, str) and e.get("DEST") and e.text and e.text.startswith("/"):
+                        self.assertIn(e.text.strip(), b.by_path, f"{e.tag} -> {e.text}")
+            # every signal of a message Central takes part in only by hand has Central's port
+            for st, direction in (("ST_Dbg_oDoorDebug", "IN"), ("ST_VehSpeed_oVehicleSpeed", "OUT")):
+                el = next(central.el(p) for p in central.of_type("I-SIGNAL-TRIGGERING") if p.endswith("/" + st))
+                ports = central.refs(el, "I-SIGNAL-PORT-REF")
+                self.assertEqual(len(ports), 1, st)
+                self.assertEqual(central.el(ports[0]).findtext(f"{NS}COMMUNICATION-DIRECTION"), direction)
+            self.assertEqual(sorted(p.rsplit("/", 1)[1] for p in central.of_type("STATIC-SOCKET-CONNECTION")),
+                             ["SC_Central_BodyCtrl"])
+
+            def ids(b):
+                return {p.rsplit("/", 1)[1]: int(b.el(p).findtext(f"{NS}HEADER-ID"))
+                        for p in b.of_type("SO-CON-I-PDU-IDENTIFIER")}
+            self.assertEqual(ids(body)["PT_DoorDebug_Tx"], ids(central)["PT_DoorDebug_Rx"])
+            self.assertEqual(ids(central)["PT_VehicleSpeed_Tx"], ids(body)["PT_VehicleSpeed_Rx"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 @unittest.skipUnless(HAVE_CANTOOLS and vlc.find(), "the Vector DBC converter is not installed")
 class ConverterTest(unittest.TestCase):
     def test_converter_output_matches_fixture(self):

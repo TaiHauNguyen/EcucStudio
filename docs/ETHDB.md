@@ -47,6 +47,8 @@ Làm theo thứ tự:
    - Chuột phải: *Add an ECU…*, *Generate every ECU*.
 3. **Chọn ECU** trong bảng 2 → bảng 3 hiện message của ECU đó.
    - **Click ô ☑** để bật / tắt message (hoặc phím Space, chuột phải *Switch on / off* cho nhiều dòng).
+   - **Double-click ô From / to ECU** để chọn ECU nhận (TX) hoặc ECU gửi (RX) bằng tay — xem
+     [Chọn ECU gửi / nhận](#chọn-ecu-gửi--nhận-bằng-tay).
    - **Double-click ô Header id** để đổi header id (để trống = CAN id).
    - Lỗi (header id trùng, ECU thiếu IP / port) hiện chữ đỏ ngay trên bảng.
 4. **Generate <ECU>**: sinh file của ECU đang chọn.
@@ -80,7 +82,29 @@ trên bus khác được gộp về một PDU.
 
 **Message do gateway cũ gửi**: message mà người gửi là node không thuộc ECU Ethernet nào (ví dụ gateway trung tâm cũ
 chuyển tiếp) là *not possible*. Nếu SWC đang dùng signal của chúng, gán node gửi đó cho ECU mới thay nó (ví dụ HPC)
-(double-click ô *DBC nodes* của ECU đó), nếu không data mapping của SWC sẽ trỏ tới signal không còn.
+(double-click ô *DBC nodes* của ECU đó), nếu không data mapping của SWC sẽ trỏ tới signal không còn. Hoặc chọn ECU gửi
+bằng tay (double-click ô *From / to ECU*).
+
+### Chọn ECU gửi / nhận bằng tay
+
+Mặc định ECU gửi / nhận lấy từ DBC (sender / receiver của message, qua cột *DBC nodes*). Khi DBC không đủ, double-click
+ô **From / to ECU** của message (hoặc chuột phải → *From / to ECU…*):
+
+| Dòng | Hộp thoại | Dùng khi |
+|---|---|---|
+| **TX** | tick các ECU **nhận** (gửi 1:N tới tất cả) | DBC ghi receiver `Vector__XXX`; gửi thêm cho ECU không có trong DBC (HPC); bỏ bớt ECU nhận |
+| **RX** | click ECU **gửi** | người gửi trong DBC không thuộc ECU Ethernet nào (gateway cũ); đổi ECU gửi |
+| TX gửi bởi nhiều ECU | click ECU **gửi** | message có nhiều sender trong DBC |
+
+- Danh sách chỉ có các ECU trong bảng 2 (IP / port lấy ở đó). ECU chưa có (ví dụ HPC): chuột phải bảng 2 → *Add an
+  ECU…*, đặt IP / port. ECU không có node DBC nào vẫn generate được nếu có message được chọn cho nó.
+- Cột *In the DBC* = ECU mà DBC cho; **As in the DBC** = bỏ chọn tay. Ô đã chọn tay có dấu `*`, cột Note ghi
+  *chosen by hand (DBC: …)*.
+- Lựa chọn là của **message** (cả mạng), lưu trong `routes` của file cài đặt: ECU gửi thấy dòng TX, mỗi ECU nhận thấy
+  dòng RX, header id khớp nhau. Sinh lại **cả ECU gửi và các ECU nhận**.
+- ECU tham gia message **chỉ vì chọn tay** (không node DBC nào của nó gửi / nhận message) gửi / nhận **mọi signal**
+  của message (port copy từ ECU khác, giữ timeout; không có thì port mới `SP_<signal>_o<message>_Rx|Tx`).
+- Không chọn được cho message NM, diagnostic, multiplexed, `GenMsgILSupport = No` (không phải PDU signal).
 
 ## 2. Bật / tắt và header id
 
@@ -98,10 +122,10 @@ chuyển tiếp) là *not possible*. Nếu SWC đang dùng signal của chúng, 
 | diagnostic message | trên Ethernet là DoIP |
 | multiplexed message | cần IpduM |
 | `GenMsgILSupport = No` | DBC import cũng không đưa lên Com |
-| nhiều ECU gửi cùng message | không biết ai gửi |
-| người gửi không thuộc ECU Ethernet nào | không ai gửi trên Ethernet |
-| *no receiver: the DBC names no node…* (TX) | DBC không ghi ai nhận (`Vector__XXX`) — thêm DBC của các bus khác, hoặc sửa receiver trong DBC |
-| *no receiver on Ethernet: X is in no Ethernet ECU* (TX) | node X nhận nhưng chưa nằm trong ECU Ethernet nào — thêm X vào một ECU |
+| nhiều ECU gửi cùng message | không biết ai gửi — chọn ECU gửi bằng tay |
+| người gửi không thuộc ECU Ethernet nào | không ai gửi trên Ethernet — gán node gửi cho một ECU, hoặc chọn ECU gửi bằng tay |
+| *no receiver: the DBC names no node…* (TX) | DBC không ghi ai nhận (`Vector__XXX`) — chọn ECU nhận bằng tay, thêm DBC của các bus khác, hoặc sửa receiver trong DBC |
+| *no receiver on Ethernet: X is in no Ethernet ECU* (TX) | node X nhận nhưng chưa nằm trong ECU Ethernet nào — thêm X vào một ECU, hoặc chọn ECU nhận bằng tay |
 
 - Dòng **INT**: message người gửi và người nhận cùng trong ECU — không lên Ethernet, nối SWC trong composition của ECU
   (*also sent on Ethernet* = có ECU khác cũng nhận nên message vẫn lên Ethernet).
@@ -113,7 +137,7 @@ chuyển tiếp) là *not possible*. Nếu SWC đang dùng signal của chúng, 
   nhận, lý do tắt) và `<ECU>_EthDb_internal.csv` (danh sách internal). Lần đầu chưa lưu thì cài đặt được lưu vào
   `<output>/EthDb_network.json`.
 - Có lỗi (header ID trùng, ECU thiếu IP / port) thì không sinh file của ECU đó.
-- Khi đổi bật / tắt hoặc header ID của một message, sinh lại **cả ECU gửi và các ECU nhận**.
+- Khi đổi bật / tắt, header ID hoặc ECU gửi / nhận của một message, sinh lại **cả ECU gửi và các ECU nhận**.
 
 ### Tên phần tử (giống import DBC)
 
@@ -167,6 +191,7 @@ trong file, không có ECU đang chọn thì sinh mọi ECU.
   "members": {"Door": "BodyCtrl", "Light": "BodyCtrl", "Brake": "ChassisCtrl"},
   "disabled": ["DoorDebug", "SteerAngle@BodyCtrl"],
   "header_ids": {"SteerAngle": "0x1190"},
+  "routes": {"DoorDebug": {"to": ["Central"]}, "VehicleSpeed": {"from": "Central"}},
   "target": "BodyCtrl",
   "schema": "AUTOSAR_00049",
   "vlan": 10
@@ -177,6 +202,7 @@ trong file, không có ECU đang chọn thì sinh mọi ECU.
 - `members`: node DBC → ECU Ethernet.
 - `disabled`: `"<message>"` = tắt hẳn; `"<message>@<ECU>"` = ECU đó không nhận.
 - `header_ids`: header ID đặt tay (mặc định CAN id).
+- `routes`: ECU gửi (`from`) / các ECU nhận (`to`) chọn bằng tay thay cho DBC; thiếu key nào thì key đó theo DBC.
 - Khác: `cluster`, `channel`, `netmask`, `system` (true / false), `output_dir`, `output_name` (`{ecu}_EthDb.arxml`),
   `converter`.
 
