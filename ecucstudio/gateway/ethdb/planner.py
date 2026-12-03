@@ -367,8 +367,10 @@ def _blocked(row, m, senders, sender_ecus, sending, recv, others, ecu_of, direct
                 " in no Ethernet ECU (old gateway? add it to the ECU that replaces it)")
     if direction == TX and not others:
         nodes = sorted({r for r, _ in recv if not ecu_of(r)})
-        return "no receiver on Ethernet" + (f" ({', '.join(nodes)} " + ("is" if len(nodes) == 1 else "are") +
-                                            " in no Ethernet ECU)" if nodes else "")
+        if not nodes:
+            return "no receiver: the DBC names no node that receives it (Vector__XXX)"
+        return (f"no receiver on Ethernet: {', '.join(nodes)} " + ("is" if len(nodes) == 1 else "are") +
+                " in no Ethernet ECU")
     if not row.pt:
         return f"not found in the converter output (bus {row.bus})"
     return ""

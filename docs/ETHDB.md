@@ -100,7 +100,8 @@ chuyển tiếp) là *not possible*. Nếu SWC đang dùng signal của chúng, 
 | `GenMsgILSupport = No` | DBC import cũng không đưa lên Com |
 | nhiều ECU gửi cùng message | không biết ai gửi |
 | người gửi không thuộc ECU Ethernet nào | không ai gửi trên Ethernet |
-| không ECU Ethernet nào nhận (TX) | không cần gửi |
+| *no receiver: the DBC names no node…* (TX) | DBC không ghi ai nhận (`Vector__XXX`) — thêm DBC của các bus khác, hoặc sửa receiver trong DBC |
+| *no receiver on Ethernet: X is in no Ethernet ECU* (TX) | node X nhận nhưng chưa nằm trong ECU Ethernet nào — thêm X vào một ECU |
 
 - Dòng **INT**: message người gửi và người nhận cùng trong ECU — không lên Ethernet, nối SWC trong composition của ECU
   (*also sent on Ethernet* = có ECU khác cũng nhận nên message vẫn lên Ethernet).
