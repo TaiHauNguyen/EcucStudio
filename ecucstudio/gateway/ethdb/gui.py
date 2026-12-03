@@ -19,7 +19,7 @@ from ...gui.theme import init_style
 from ...gui.widgets import FilterEntry
 from ..base import SCHEMAS
 from .config import EthDbConfig, EthDbNode
-from .planner import RX, TX, Source, dbc_ecu, make_plan, nodes_from_dbc, suggest_members
+from .planner import RX, TX, Source, dbc_ecu, make_plan, nodes_from_dbc, search, suggest_members
 from .writer import generate
 
 TITLE = "ETH Database"
@@ -42,6 +42,16 @@ def _first_line(exc) -> str:
     lines = [x for x in str(exc).splitlines() if x.strip()]
     more = f"  (+{len(lines) - 1} more lines)" if len(lines) > 1 else ""
     return (lines[0] if lines else type(exc).__name__) + more
+
+
+def _signals_text(names: list[str]) -> str:
+    return ("signal " if len(names) == 1 else "signals ") + ", ".join(names[:4]) + (" …" if len(names) > 4 else "")
+
+
+def _with_signals(message: str, by_signal: dict, flt: str) -> str:
+    """Message name, with the signals the search found in it (when the search is not in the message name)."""
+    sigs = by_signal.get(message) if flt and flt not in message.lower() else None
+    return f"{message}  ▸ {', '.join(sigs[:3])}{' …' if len(sigs) > 3 else ''}" if sigs else message
 
 
 def _tree(parent, columns, height=10):
@@ -335,7 +345,8 @@ class EthDbWindow:
         self.msg_frame = mf
         bar = ttk.Frame(mf)
         bar.pack(fill="x")
-        self.filter = FilterEntry(bar, on_change=lambda _t: self.show_messages(), width=28)
+        self.filter = FilterEntry(bar, on_change=lambda _t: self.show_messages(), width=32,
+                                  placeholder="<Search message / signal>")
         self.filter.pack(side="left")
         self.summary = ttk.Label(bar, text="", foreground="#555555")
         self.summary.pack(side="left", padx=10)
@@ -345,6 +356,9 @@ class EthDbWindow:
         self.hint.pack(fill="x", pady=(4, 2))
         self.errors = ttk.Label(mf, text="", foreground=RED)        # shown only when the plan has errors
         self.errors.bind("<Configure>", lambda e: self.errors.configure(wraplength=max(200, e.width - 10)))
+        # search hits in the DBC files that are not messages of this ECU (shown only while searching)
+        self.found = ttk.Label(mf, text="", foreground="#1f5fa8")
+        self.found.bind("<Configure>", lambda e: self.found.configure(wraplength=max(200, e.width - 10)))
         cols = (("on", "", 32, False), ("dir", "Dir", 40, False), ("msg", "Message", 200, False),
                 ("bus", "Bus", 80, False), ("id", "CAN id", 85, False), ("cycle", "Cycle", 50, False),
                 ("sigs", "Signals", 55, False), ("peers", "From / to ECU", 170, False),
@@ -835,29 +849,45 @@ class EthDbWindow:
         elif not errors:
             self.errors.pack_forget()
         if p is None:
+            self._show_found([], target)
             self.summary.configure(text="Add the DBC files." if self.src is None else "Select an ECU.",
                                    foreground="#555555")
             return
         flt = self.filter.get_text().strip().lower()
+        hits = search(self.src, flt) if flt and self.src is not None else []
+        by_signal: dict[str, list[str]] = {}            # message -> its signals that match
+        for h in hits:
+            if h.signal and h.signal not in by_signal.setdefault(h.message, []):
+                by_signal[h.message].append(h.signal)
+        shown = set()
         for r in p.rows:
             m = r.message
-            if flt and flt not in f"{r.name} {r.bus} {m.id_text} {' '.join(r.peers)}".lower():
+            if flt and flt not in f"{r.name} {r.bus} {m.id_text} {' '.join(r.peers)}".lower()                     and r.name not in by_signal:
                 continue
+            shown.add(r.name)
             note = "; ".join(x for x in [r.clash, r.reason if not r.enabled else ""] + r.notes if x)
+            if flt and by_signal.get(r.name) and flt not in r.name.lower():
+                note = _signals_text([self._signal_mark(r, x) for x in by_signal[r.name]]) +                     (f"; {note}" if note else "")
             on = NA if r.blocked else (ON if r.enabled else OFF)
             tag = "na" if r.blocked else "error" if r.clash else "" if r.enabled else "off"
             hid = "" if r.blocked else r.header_text + (" *" if r.name in self.cfg.header_ids else "")
-            tv.insert("", "end", iid=r.name, values=(on, r.direction, r.name, r.bus, m.id_text, m.cycle_ms or "",
+            tv.insert("", "end", iid=r.name, values=(on, r.direction, _with_signals(r.name, by_signal, flt), r.bus,
+                                                     m.id_text, m.cycle_ms or "",
                                                      len(m.signals), ", ".join(r.peers) + (" *" if r.routed
                                                                                             else ""), hid, note),
                       tags=(tag,) if tag else ())
         for i in p.internal:
-            if flt and flt not in f"{i.name} {i.bus}".lower():
+            if flt and flt not in f"{i.name} {i.bus}".lower() and i.name not in by_signal:
                 continue
+            shown.add(i.name)
+            note = (f"internal: {i.sender} -> {', '.join(i.receivers)} (connect the SWCs in {target})"
+                    + ("; also sent on Ethernet" if i.on_ethernet else ""))
+            if flt and by_signal.get(i.name) and flt not in i.name.lower():
+                note = _signals_text(by_signal[i.name]) + "; " + note
             tv.insert("", "end", iid="int:" + i.name, values=(
-                NA, "INT", i.name, i.bus, "", "", len(i.signals), "", "",
-                f"internal: {i.sender} -> {', '.join(i.receivers)} (connect the SWCs in {target})"
-                + ("; also sent on Ethernet" if i.on_ethernet else "")), tags=("na",))
+                NA, "INT", _with_signals(i.name, by_signal, flt), i.bus, "", "", len(i.signals), "", "", note),
+                tags=("na",))
+        self._show_found([h for h in hits if h.message not in shown], target)
         keep = [s for s in sel if tv.exists(s)]
         if keep:
             tv.selection_set(keep)
@@ -866,7 +896,42 @@ class EthDbWindow:
         txt = (f"{sum(r.direction == RX for r in on)} RX + {sum(r.direction == TX for r in on)} TX on Ethernet, "
                f"{sum(not r.enabled and not r.blocked for r in p.rows)} off, "
                f"{sum(bool(r.blocked) for r in p.rows)} not possible, {len(p.internal)} internal")
+        if flt:
+            txt = f"{len(shown)} shown; " + txt
         self.summary.configure(text=txt, foreground="#555555")
+
+    def _signal_mark(self, r, signal: str) -> str:
+        """*signal* of RX message r, marked when no DBC node of the ECU receives it (no Com signal, as in the DBC
+        import)."""
+        if r.direction == TX or r.whole or self.src is None:
+            return signal
+        got = any(n in r.members for _db, m in self.src.messages.get(r.name, []) for x in m.signals
+                  if x.name == signal for n in x.receivers)
+        return signal if got else f"{signal} (not received by {self.cfg.target}: no Com signal)"
+
+    def _show_found(self, hits, target):
+        """Search hits in the DBC files that are no message of the selected ECU: where they are and who sends /
+        receives them (DBC node [Ethernet ECU])."""
+        if not hits:
+            self.found.configure(text="")
+            self.found.pack_forget()
+            return
+
+        def who(nodes):
+            return ", ".join(f"{n} [{self.cfg.ecu_of(n)}]" if self.cfg.ecu_of(n) else n
+                             for n in nodes if n != "Vector__XXX") or "nobody"
+        seen, parts = set(), []
+        for h in hits:
+            key = (h.message, h.signal)
+            if key in seen:
+                continue
+            seen.add(key)
+            parts.append(f"{h.message}{'.' + h.signal if h.signal else ''} ({h.bus}: {who(h.senders)} -> "
+                         f"{who(h.receivers)})")
+        more = f"  … +{len(parts) - 6} more" if len(parts) > 6 else ""
+        self.found.configure(text=f"In the DBC, not a message of {target}: " + ";  ".join(parts[:6]) + more)
+        if not self.found.winfo_manager():
+            self.found.pack(fill="x", before=self.hint)
 
     # ------------------------------------------------------------------ generate
     def _output_dir(self) -> str | None:

@@ -179,6 +179,18 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(conv.node_ecu("Door", self.src.dbs), "DoorUnit")     # attribute "Door_Unit"
         self.assertEqual(conv.node_ecu("Lamp", self.src.dbs), "Lamp")
 
+    def test_search(self):
+        from ecucstudio.gateway.ethdb.planner import search
+        self.assertEqual(search(self.src, "  "), [])
+        hits = search(self.src, "anglesp")                  # signal, case ignored
+        self.assertEqual([(h.message, h.signal, h.bus, h.senders, h.receivers) for h in hits],
+                         [("SteerAngle", "AngleSpeed", "Chassis", ["Steer"], ["Susp"])])
+        hits = search(self.src, "counter")                  # same signal name in two messages, BrakeInfo on 2 buses
+        self.assertEqual(sorted((h.message, h.bus) for h in hits),
+                         [("BrakeInfo", "Body"), ("BrakeInfo", "Chassis"), ("DoorStatus", "Body")])
+        hits = search(self.src, "LampSt")                   # message name
+        self.assertEqual([(h.message, h.signal) for h in hits], [("LampStatus", "")])
+
     def test_suggestions(self):
         cfg = _cfg()
         cfg.members = {}

@@ -449,6 +449,33 @@ def _check_nodes(plan: EthDbPlan):
         plan.warnings.append(f"{plan.target} sends and receives no message on Ethernet.")
 
 
+# ---------------------------------------------------------------------- search
+@dataclass
+class Hit:
+    """A message (signal '') or signal of the DBC files whose name contains the searched text."""
+    message: str
+    signal: str
+    bus: str
+    senders: list[str]
+    receivers: list[str]            # of the signal (of the message when signal is '')
+
+
+def search(src: Source, text: str) -> list[Hit]:
+    """Messages and signals of every DBC file whose name contains *text* (case ignored), one per bus copy."""
+    t = text.strip().lower()
+    hits: list[Hit] = []
+    if not t:
+        return hits
+    for name, copies in src.messages.items():
+        for db, m in copies:
+            if t in name.lower():
+                hits.append(Hit(name, "", db.name, list(m.senders), list(m.receivers)))
+            for sig in m.signals:
+                if t in sig.name.lower():
+                    hits.append(Hit(name, sig.name, db.name, list(m.senders), list(sig.receivers)))
+    return hits
+
+
 # ---------------------------------------------------------------------- suggestions
 def dbc_ecu(src: Source, node: str) -> str:
     """ECU of a DBC node as the DBC files name it (node attribute "ECU", else the node)."""

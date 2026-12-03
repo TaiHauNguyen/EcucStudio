@@ -50,6 +50,10 @@ Làm theo thứ tự:
    - **Double-click ô From / to ECU** để chọn ECU nhận (TX) hoặc ECU gửi (RX) bằng tay — xem
      [Chọn ECU gửi / nhận](#chọn-ecu-gửi--nhận-bằng-tay).
    - **Double-click ô Header id** để đổi header id (để trống = CAN id).
+   - **Ô tìm kiếm** (trên bảng): gõ một phần tên **message hoặc signal** (không phân biệt hoa thường). Message chứa
+     signal khớp hiện `Message ▸ Signal`; signal của dòng RX mà không node nào của ECU nhận thì cột Note ghi
+     *not received by <ECU>: no Com signal*. Kết quả có trong DBC nhưng không phải message của ECU đang chọn hiện ở
+     dòng chữ xanh: `Message.Signal (bus: node gửi [ECU] -> node nhận [ECU])`.
    - Lỗi (header id trùng, ECU thiếu IP / port) hiện chữ đỏ ngay trên bảng.
 4. **Generate <ECU>**: sinh file của ECU đang chọn.
 
