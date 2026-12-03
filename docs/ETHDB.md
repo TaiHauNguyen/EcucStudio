@@ -20,7 +20,7 @@ Mở: nút **ETH Database…** trên thanh công cụ cửa sổ chính (`run.ba
 | Cần | Ghi chú |
 |---|---|
 | Python 3.10+, `lxml`, `cantools` | như generator gateway |
-| **Vector DBC converter** `LegacyDb2SystemDescrConverter.exe` | có sẵn trong SIP (`…/Misc/LegacyDb2SystemDescrConverter/Application/`). Tool tự tìm cạnh DVCfgCmd đã chọn trong EcucStudio; không thấy thì chọn đường dẫn ở tab 1 |
+| **Vector DBC converter** `LegacyDb2SystemDescrConverter.exe` | có sẵn trong SIP (`…/Misc/LegacyDb2SystemDescrConverter/Application/`). Tool tự tìm cạnh DVCfgCmd đã chọn trong EcucStudio; không thấy thì chọn ở **Options…** |
 | Các file DBC của mạng cũ | thứ tự file = thứ tự import trong DaVinci (signal trùng tên: file đầu thắng) |
 
 Tool chạy converter **của Vector** một lần cho tất cả DBC (giống DaVinci khi import DBC) rồi chép nguyên các phần tử
@@ -28,28 +28,34 @@ nó tạo ra (PDU, I-SIGNAL, SYSTEM-SIGNAL, COMPU-METHOD, DATA-CONSTR, UNIT, ki�
 100 % với import DBC. Kết quả converter được cache theo nội dung DBC (`%LOCALAPPDATA%\EcucStudio\vlc`), lần sau mở
 nhanh.
 
-## 1. Tab **Ethernet ECUs**
+## 1. Cửa sổ (một trang)
 
-- **Network**: tên cluster, channel (để trống = `VLAN<id>`), VLAN id, netmask, schema AUTOSAR (DaVinci 5.24 đọc tới
-  `AUTOSAR_00049`), có ghi SYSTEM không, thư mục output, đường dẫn converter.
-- **Ethernet ECUs**: mỗi ECU mới một dòng: tên, IPv4, MAC, UDP port. Mỗi ECU dùng **một socket UDP** (port của nó) cho
-  cả gửi và nhận; với mỗi ECU bên kia có một static socket connection.
-- Nút **One ECU per DBC ECU**: thêm một ECU Ethernet cho mỗi ECU của DBC (thuộc tính node `ECU`, không có thì tên
-  node), IP / port / MAC tự đánh số tiếp. Bỏ ra những node không còn trên mạng mới (ví dụ gateway trung tâm cũ).
+Bên trái: **1 DBC files** và **2 Ethernet ECUs**; bên phải: **3 Messages** của ECU đang chọn; trên cùng: *Open…*,
+*Save*, *Options…* và **Generate <ECU>**.
 
-## 2. Tab **DBC files**
+Làm theo thứ tự:
 
-Thêm các file DBC, sắp thứ tự (Up / Down). Tool đọc DBC rồi chạy converter ở nền; warning / error của converter hiện
-ở khung log dưới cùng. Hai DBC có cùng tên bus (thuộc tính `DBName`) là lỗi.
+1. **DBC files → Add…**: chọn các file DBC của mạng cũ. Tool đọc và chạy converter ở nền (lỗi / warning hiện ở khung
+   log dưới cùng).
+2. **Ethernet ECUs**: lần đầu tool **tự tạo** một ECU Ethernet cho mỗi ECU của DBC (thuộc tính node `ECU`, không có thì
+   tên node), IP / port tự đánh số.
+   - **Gộp**: chọn các ECU sẽ thành một ECU mới (Ctrl+click) → **Merge** → đặt tên (ví dụ chọn `BCM`, `Door_Unit`,
+     `Light` → `BodyCtrl`).
+   - **Remove**: ECU không còn trên mạng mới (ví dụ gateway trung tâm cũ). Node của nó hiện ở dòng xám
+     *(not on Ethernet)*.
+   - Double-click một ô để sửa: tên, IP, port; ô **DBC nodes** mở danh sách node để tick (chuyển node giữa các ECU).
+   - Chuột phải: *Add an ECU…*, *Generate every ECU*.
+3. **Chọn ECU** trong bảng 2 → bảng 3 hiện message của ECU đó.
+   - **Click ô ☑** để bật / tắt message (hoặc phím Space, chuột phải *Switch on / off* cho nhiều dòng).
+   - **Double-click ô Header id** để đổi header id (để trống = CAN id).
+   - Lỗi (header id trùng, ECU thiếu IP / port) hiện chữ đỏ ngay trên bảng.
+4. **Generate <ECU>**: sinh file của ECU đang chọn.
 
-## 3. Tab **DBC nodes → ECU**
+**Options…**: thư mục output, đường dẫn converter, tên cluster / channel, VLAN id, netmask, schema AUTOSAR (DaVinci 5.24
+đọc tới `AUTOSAR_00049`), có ghi SYSTEM không.
 
-Gán mỗi node DBC cho ECU Ethernet chứa nó: chọn nhiều node, chọn ECU, **Assign**. Nhiều node cùng một ECU = **gộp**.
-Node để `(none)` thì không còn trên mạng mới: message nó gửi không có ai gửi trên Ethernet, message chỉ nó nhận không
-có ai nhận.
-
-**Assign the rest by ECU attribute**: node chưa gán được gán cho ECU Ethernet có tên bằng thuộc tính `ECU` của node
-(ví dụ các node `XYZ_Info`, `XYZ_Body`, `XYZ_PT` có `ECU = XYZ` → ECU `XYZ`), hoặc bằng tên node.
+Mỗi ECU dùng **một socket UDP** (port của nó) cho cả gửi và nhận; với mỗi ECU bên kia có một static socket connection.
+Thứ tự file DBC = thứ tự import trong DaVinci; hai DBC có cùng tên bus (thuộc tính `DBName`) là lỗi.
 
 ### Gộp node: RX / TX tính thế nào
 
@@ -74,19 +80,16 @@ trên bus khác được gộp về một PDU.
 
 **Message do gateway cũ gửi**: message mà người gửi là node không thuộc ECU Ethernet nào (ví dụ gateway trung tâm cũ
 chuyển tiếp) là *not possible*. Nếu SWC đang dùng signal của chúng, gán node gửi đó cho ECU mới thay nó (ví dụ HPC)
-ở tab 3, nếu không data mapping của SWC sẽ trỏ tới signal không còn.
+(double-click ô *DBC nodes* của ECU đó), nếu không data mapping của SWC sẽ trỏ tới signal không còn.
 
-## 4. Tab **Messages**
+## 2. Bật / tắt và header id
 
-Chọn ECU, xem từng message: chiều (RX / TX), bus, CAN id, chu kỳ, số signal, ECU gửi / nhận, header ID, ghi chú.
-
-- **Bật / tắt**: double-click, phím Space, hoặc nút *Switch on / Switch off*.
-  - Tắt một **TX** = người gửi không gửi message đó cho ai.
-  - Tắt một **RX** = chỉ ECU này không nhận; người gửi không gửi tới ECU này nữa (các ECU nhận khác giữ nguyên).
-  - Các lựa chọn lưu trong file mạng dùng chung, nên file của ECU gửi và ECU nhận luôn khớp nhau.
-- **Header id…**: mặc định header ID = CAN id (extended id giữ nguyên 29 bit). Header ID phải khác nhau **trên mỗi
-  chiều ECU gửi → ECU nhận**. Hai message từ hai bus khác nhau trùng CAN id mà cùng đi một chiều thì báo lỗi (chữ đỏ):
-  tắt một cái hoặc đặt header ID khác (dấu `*` = đặt bằng tay).
+- Tắt một **TX** = người gửi không gửi message đó cho ai.
+- Tắt một **RX** = chỉ ECU này không nhận; người gửi không gửi tới ECU này nữa (các ECU nhận khác giữ nguyên).
+- Các lựa chọn lưu trong file cài đặt dùng chung (`EthDb_network.json`), nên file của ECU gửi và ECU nhận luôn khớp nhau.
+- Header id mặc định = CAN id (extended id giữ nguyên 29 bit). Header id phải khác nhau **trên mỗi chiều ECU gửi → ECU
+  nhận**. Hai message từ hai bus khác nhau trùng CAN id mà cùng đi một chiều thì báo lỗi (chữ đỏ): tắt một cái hoặc
+  đặt header id khác (dấu `*` = đặt bằng tay).
 - Dòng chữ xám, cột On là `–`: message **không làm được** trên Ethernet, lý do ở cột ghi chú:
 
 | Lý do | Vì sao |
@@ -99,14 +102,15 @@ Chọn ECU, xem từng message: chiều (RX / TX), bus, CAN id, chu kỳ, số s
 | người gửi không thuộc ECU Ethernet nào | không ai gửi trên Ethernet |
 | không ECU Ethernet nào nhận (TX) | không cần gửi |
 
-- Khung **Internal** phía dưới: message người gửi và người nhận cùng trong ECU (cột *Also on ETH* = có ECU khác cũng
-  nhận nên message vẫn lên Ethernet).
+- Dòng **INT**: message người gửi và người nhận cùng trong ECU — không lên Ethernet, nối SWC trong composition của ECU
+  (*also sent on Ethernet* = có ECU khác cũng nhận nên message vẫn lên Ethernet).
 
-## 5. Generate
+## 3. Generate
 
-- **Generate**: file của ECU đang chọn. **Generate every ECU**: file của mọi ECU có node DBC.
+- **Generate <ECU>**: file của ECU đang chọn; chuột phải bảng ECU → *Generate every ECU*: file của mọi ECU.
 - File ra: `<output>/<ECU>_EthDb.arxml`, kèm `<ECU>_EthDb_messages.csv` (danh sách message, header ID, ECU gửi /
-  nhận, lý do tắt) và `<ECU>_EthDb_internal.csv` (danh sách internal).
+  nhận, lý do tắt) và `<ECU>_EthDb_internal.csv` (danh sách internal). Lần đầu chưa lưu thì cài đặt được lưu vào
+  `<output>/EthDb_network.json`.
 - Có lỗi (header ID trùng, ECU thiếu IP / port) thì không sinh file của ECU đó.
 - Khi đổi bật / tắt hoặc header ID của một message, sinh lại **cả ECU gửi và các ECU nhận**.
 
@@ -124,7 +128,7 @@ Chọn ECU, xem từng message: chiều (RX / TX), bus, CAN id, chu kỳ, số s
 | SYSTEM | `/VehicleProject/System` |
 | Ethernet | `/Cluster/<cluster>/<channel>`, `SA_<ECU>`, `SC_<ECU>_<peer>`, identifier `PT_<message>_Rx|Tx` |
 
-## 6. Import vào DaVinci Configurator
+## 4. Import vào DaVinci Configurator
 
 Trên **bản copy** project của ECU:
 
@@ -138,7 +142,7 @@ Trên **bản copy** project của ECU:
 
 Command line (bản copy): `DVCfgCmd -u <copy>.dpa --onlyEcuc`, rồi validate như thường lệ.
 
-## 7. Command line
+## 5. Command line
 
 ```
 python -m ecucstudio gateway ethdb plan network.json [--ecu BodyCtrl]
@@ -146,10 +150,10 @@ python -m ecucstudio gateway ethdb generate network.json [--ecu BodyCtrl ...] [-
 python -m ecucstudio gateway ethdb gui [network.json]
 ```
 
-`plan` in bảng message (giống tab 4) và trả về 1 nếu có lỗi. `generate` không có `--ecu` thì sinh ECU đang chọn
+`plan` in bảng message (giống bảng 3 của cửa sổ) và trả về 1 nếu có lỗi. `generate` không có `--ecu` thì sinh ECU đang chọn
 trong file, không có ECU đang chọn thì sinh mọi ECU.
 
-## 8. File mạng (`.json`)
+## 6. File cài đặt (`.json`)
 
 ```json
 {

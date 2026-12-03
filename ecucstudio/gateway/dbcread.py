@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import codecs
 import os
+import re
 from dataclasses import dataclass, field
 
 # placeholder node Vector tools write for "no receiver"
@@ -125,12 +126,81 @@ def read_text(path: str) -> str:
         return raw.decode("cp1252", errors="replace")
 
 
+INDEPENDENT_SIG_MSG = 3221225472      # 0xC0000000: CANdb++ pseudo message VECTOR__INDEPENDENT_SIG_MSG
+_STATEMENT = re.compile(r'^(?:VAL_|CM_\s+(?:SG_|BO_)|BA_\s+"[^"]*"\s+(?:SG_|BO_)|SIG_VALTYPE_|BO_TX_BU_|SG_MUL_VAL_)'
+                        r'\s+(\d+)\s+(\S+)?')
+
+
+def _statement_end(text: str, i: int) -> int:
+    """Index after the ';' that ends the statement starting at *i* (a ';' inside quotes does not count)."""
+    quoted = False
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quoted:
+            i += 2
+            continue
+        if c == '"':
+            quoted = not quoted
+        elif c == ";" and not quoted:
+            return i + 1
+        i += 1
+    return i
+
+
+def sanitize(text: str) -> str:
+    """DBC text without what some cantools versions refuse ("unused VAL_ entries"): the pseudo message
+    VECTOR__INDEPENDENT_SIG_MSG (signals that belong to no frame) with every statement about it, and VAL_
+    entries of a message or signal that does not exist. The frames themselves are not touched."""
+    signals: dict[int, set[str]] = {}
+    current = None
+    for line in text.splitlines():
+        m = re.match(r"\s*BO_\s+(\d+)\s", line)
+        if m:
+            current = int(m.group(1))
+            signals.setdefault(current, set())
+            continue
+        m = re.match(r"\s+SG_\s+(\w+)", line)
+        if m and current is not None:
+            signals[current].add(m.group(1))
+        elif line.strip() and not line[:1].isspace():
+            current = None
+    out, i, n = [], 0, len(text)
+    while i < n:
+        j = text.find("\n", i)
+        j = n if j < 0 else j + 1
+        line = text[i:j]
+        m = re.match(r"BO_\s+(\d+)\s", line)
+        if m and int(m.group(1)) == INDEPENDENT_SIG_MSG:
+            i = j                       # the BO_ line and its SG_ lines
+            while i < n:
+                k = text.find("\n", i)
+                k = n if k < 0 else k + 1
+                if not re.match(r"\s+SG_\s", text[i:k]):
+                    break
+                i = k
+            continue
+        m = _STATEMENT.match(line)
+        if m:
+            msg = int(m.group(1))
+            drop = msg == INDEPENDENT_SIG_MSG
+            if not drop and line.startswith("VAL_"):
+                drop = msg not in signals or (m.group(2) or "") not in signals[msg]
+            if drop:
+                end = _statement_end(text, i)
+                k = text.find("\n", end)
+                i = n if k < 0 else k + 1
+                continue
+        out.append(line)
+        i = j
+    return "".join(out)
+
+
 def load(path: str) -> Database:
     try:
         import cantools
     except ImportError as exc:     # pragma: no cover - depends on the installation
         raise RuntimeError("Reading DBC files needs the 'cantools' package: pip install cantools") from exc
-    text = read_text(path)
+    text = sanitize(read_text(path))
     try:
         db = cantools.database.load_string(text, database_format="dbc", strict=False)
     except Exception as exc:       # cantools raises its own ParseError types
