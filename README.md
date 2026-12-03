@@ -25,6 +25,7 @@ nó khởi động GUI bằng đúng bản Python vừa kiểm tra (`pythonw.exe
 | `run.bat gateway [gateway.json]` | CAN Gateway Generator (CAN-Ethernet, CAN-CAN) |
 | `run.bat editor [network.arxml]` | CAN-Ethernet Gateway Editor |
 | `run.bat topology [topology.json]` | CAN Gateway Topology (nhiều ECU) |
+| `run.bat ethdb [network.json]` | ETH Database: message DBC của các node gộp thành ECU Ethernet, lên Com như import DBC |
 | `run.bat debug …` | như trên nhưng chạy ngay trong cửa sổ console: mọi thông báo / lỗi hiện tại đó |
 
 **Không thấy cửa sổ?**
@@ -180,6 +181,8 @@ tới nhiều node cùng lúc (một PDU, một header ID), ETH->CAN nhận từ
 hai file sinh ra khớp nhau về PDU Ethernet, header ID, IP và port. Header ID lưu trong `topology.lock.json` để các
 team sinh ECU của mình vào lúc khác vẫn khớp. Mở: menu *Tools → CAN Gateway Topology…*, `run.bat topology`, hoặc
 `gateway topology plan|generate|contract topology.json`. Chi tiết: mục 13 của [docs/GATEWAY.md](docs/GATEWAY.md).
+
+**ETH Database từ DBC (kiến trúc mới, ECU không còn CAN)**: nhiều node của các file DBC gộp thành một ECU chạy Ethernet; tool sinh cho mỗi ECU một System Description để import **thay cho DBC**: message gửi thẳng 1:N qua UDP (header ID = CAN id), bật / tắt từng message, PDU và signal lên Com **cùng tên** như import DBC nên SWC không phải sửa; message nội bộ trong ECU chỉ được liệt kê. Mở: nút *ETH Database…* của cửa sổ gateway, `run.bat ethdb`, hoặc `gateway ethdb plan|generate network.json`. Chi tiết: [docs/ETHDB.md](docs/ETHDB.md).
 
 **Đã import file gateway vào DaVinci, giờ cần thêm/bớt DBC hoặc message?** Generator → **Open…** chính file
 gateway `.arxml` (cấu hình được nhúng trong file; file của bản cũ được dựng lại từ nội dung), thay đổi, Generate

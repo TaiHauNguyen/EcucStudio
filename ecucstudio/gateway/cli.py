@@ -508,6 +508,8 @@ def main(argv=None):
     p = sub.add_parser("editor", help="open the gateway editor window")
     p.add_argument("file", nargs="?")
     p.set_defaults(fn=cmd_editor)
+    from .ethdb.cli import add_parser as add_ethdb
+    add_ethdb(sub)
     a = ap.parse_args(argv)
     if not getattr(a, "fn", None):
         return cmd_gui(argparse.Namespace(config=None))

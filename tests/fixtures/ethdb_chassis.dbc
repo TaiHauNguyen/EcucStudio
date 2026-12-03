@@ -1,0 +1,54 @@
+VERSION ""
+
+
+NS_ :
+	CM_
+	BA_DEF_
+	BA_DEF_DEF_
+	BA_
+	VAL_
+	SIG_VALTYPE_
+
+BS_:
+
+BU_: Brake Steer Lamp Susp Gw
+
+BO_ 288 BrakeInfo: 8 Brake
+ SG_ BrakePressure : 7|16@0+ (0.1,0) [0|6000] "bar" Lamp,Gw
+ SG_ BrakeTemp : 16|8@1- (1,-40) [-40|87] "degC" Gw
+ SG_ Counter : 24|8@1+ (1,0) [0|255] "" Gw
+
+BO_ 304 VehicleSpeed: 4 Brake
+ SG_ VehSpeed : 0|32@1- (1,0) [0|300] "km/h" Lamp
+
+BO_ 400 SteerAngle: 8 Steer
+ SG_ Angle : 0|16@1- (0.1,0) [-780|780] "deg" Lamp,Susp
+ SG_ AngleSpeed : 16|16@1- (1,0) [-1000|1000] "deg/s" Susp
+
+BO_ 416 LampStatus: 2 Lamp
+ SG_ LampOn : 0|1@1+ (1,0) [0|1] "" Steer
+
+BA_DEF_ BO_ "GenMsgCycleTime" INT 0 65535;
+BA_DEF_ BO_ "GenMsgSendType" ENUM "Cyclic","Spontaneous","CyclicIfActive","SpontaneousWithDelay","CyclicAndSpontaneous","CyclicAndSpontaneousWithDelay","SpontaneousWithRepetition","CyclicIfActiveAndSpontaneousWD","CyclicIfActiveFast","CyclicWithRepeatOnDemand","none";
+BA_DEF_ SG_ "GenSigSendType" ENUM "Cyclic","OnWrite","OnWriteWithRepetition","OnChange","OnChangeWithRepetition","IfActive","IfActiveWithRepetition","NoSigSendType","OnChangeAndIfActive","OnChangeAndIfActiveWithRepetition","CA","CAWithRepetition";
+BA_DEF_ SG_ "GenSigStartValue" INT 0 2147483647;
+BA_DEF_ SG_ "GenSigTimeoutTime" INT 0 65535;
+BA_DEF_ "Baudrate" INT 0 1000000;
+BA_DEF_ "DBName" STRING ;
+BA_DEF_DEF_ "GenMsgCycleTime" 0;
+BA_DEF_DEF_ "GenMsgSendType" "Cyclic";
+BA_DEF_DEF_ "GenSigSendType" "Cyclic";
+BA_DEF_DEF_ "GenSigStartValue" 0;
+BA_DEF_DEF_ "GenSigTimeoutTime" 0;
+BA_DEF_DEF_ "Baudrate" 500000;
+BA_DEF_DEF_ "DBName" "";
+BA_ "DBName" "Chassis";
+BA_ "GenMsgCycleTime" BO_ 288 20;
+BA_ "GenMsgCycleTime" BO_ 400 10;
+BA_ "GenMsgCycleTime" BO_ 416 100;
+BA_ "GenMsgSendType" BO_ 304 1;
+BA_ "GenSigTimeoutTime" SG_ 288 BrakePressure 500;
+BA_ "GenSigStartValue" SG_ 288 BrakePressure 65535;
+BA_ "GenSigTimeoutTime" SG_ 400 Angle 100;
+VAL_ 288 BrakePressure 65535 "Invalid" ;
+SIG_VALTYPE_ 304 VehSpeed : 1;

@@ -1,0 +1,18 @@
+{
+  "kind": "ecucstudio-ethdb",
+  "nodes": [
+    {"name": "Central", "ip": "192.168.10.1", "mac": "02:00:C0:A8:0A:01", "port": 50000},
+    {"name": "BodyCtrl", "ip": "192.168.10.11", "mac": "02:00:C0:A8:0A:0B", "port": 50010},
+    {"name": "ChassisCtrl", "ip": "192.168.10.12", "mac": "02:00:C0:A8:0A:0C", "port": 50020},
+    {"name": "SeatCtrl", "ip": "192.168.10.13", "mac": "02:00:C0:A8:0A:0D", "port": 50030}
+  ],
+  "dbcs": ["ethdb_body.dbc", "ethdb_chassis.dbc"],
+  "members": {"Door": "BodyCtrl", "Light": "BodyCtrl", "Lamp": "BodyCtrl",
+              "Brake": "ChassisCtrl", "Steer": "ChassisCtrl",
+              "Seat": "SeatCtrl", "Susp": "SeatCtrl"},
+  "disabled": [],
+  "header_ids": {},
+  "target": "BodyCtrl",
+  "schema": "AUTOSAR_00049",
+  "vlan": 10
+}

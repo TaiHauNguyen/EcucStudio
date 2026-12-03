@@ -6,7 +6,8 @@ rem   run.bat gateway [network.json]      CAN gateway main window (zonal network
 rem                                       a gateway.json of one ECU opens the generator window
 rem   run.bat editor [network.arxml]      CAN-Ethernet gateway editor
 rem   run.bat topology [topology.json]    CAN gateway topology (several ECUs)
-rem   run.bat debug [gateway^|editor^|topology] ... the same, but in this window: every message is shown here
+rem   run.bat ethdb [network.json]        ETH database: DBC messages of merged nodes as Com PDUs on Ethernet
+rem   run.bat debug [gateway^|editor^|topology^|ethdb] ... the same, but in this window: every message is shown here
 rem Checks Python and the required packages first and shows every problem in this window, then
 rem starts the window and waits until it is really on the screen. Startup messages are also written
 rem to %LOCALAPPDATA%\EcucStudio\ecucstudio.log
@@ -22,6 +23,7 @@ set "MODE=gui"
 if /i "%~1"=="gateway" set "MODE=gateway"
 if /i "%~1"=="editor" set "MODE=editor"
 if /i "%~1"=="topology" set "MODE=topology"
+if /i "%~1"=="ethdb" set "MODE=ethdb"
 if not "%MODE%"=="gui" shift
 set "ARG=%~1"
 set "QARG="
@@ -30,6 +32,7 @@ if "%MODE%"=="gui" set "CMDARGS=-m ecucstudio gui"
 if "%MODE%"=="gateway" set "CMDARGS=-m ecucstudio gateway gui"
 if "%MODE%"=="editor" set "CMDARGS=-m ecucstudio gateway editor"
 if "%MODE%"=="topology" set "CMDARGS=-m ecucstudio gateway topology gui"
+if "%MODE%"=="ethdb" set "CMDARGS=-m ecucstudio gateway ethdb gui"
 
 rem --- 1. find a real Python (the Microsoft Store alias "python" does not count)
 set "PY="
