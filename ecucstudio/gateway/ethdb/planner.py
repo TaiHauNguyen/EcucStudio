@@ -270,7 +270,7 @@ def make_plan(cfg: EthDbConfig, src: Source, target: str | None = None) -> EthDb
         return plan
     members = set(cfg.members_of(target))
     if not members:
-        plan.errors.append(f"No DBC node belongs to {target} yet (step 2).")
+        plan.errors.append(f"No DBC node is in {target} yet: double-click its DBC nodes cell.")
     unknown = sorted({e for e in cfg.members.values() if e and cfg.node(e) is None})
     if unknown:
         plan.warnings.append("DBC nodes belong to unknown Ethernet ECU(s): " + ", ".join(unknown))
@@ -363,10 +363,12 @@ def _blocked(row, m, senders, sender_ecus, sending, recv, others, ecu_of, direct
         return "sent by several Ethernet ECUs: " + ", ".join(sender_ecus)
     if direction == RX and not sending:
         nodes = sorted({s for s, _bus in senders}) or ["(none)"]
-        return "its sender " + ", ".join(nodes) + " belongs to no Ethernet ECU"
+        return (f"sender {', '.join(nodes)} " + ("is" if len(nodes) == 1 else "are") +
+                " in no Ethernet ECU (old gateway? add it to the ECU that replaces it)")
     if direction == TX and not others:
         nodes = sorted({r for r, _ in recv if not ecu_of(r)})
-        return "no receiver on Ethernet" + (f" ({', '.join(nodes)} belong to no Ethernet ECU)" if nodes else "")
+        return "no receiver on Ethernet" + (f" ({', '.join(nodes)} " + ("is" if len(nodes) == 1 else "are") +
+                                            " in no Ethernet ECU)" if nodes else "")
     if not row.pt:
         return f"not found in the converter output (bus {row.bus})"
     return ""

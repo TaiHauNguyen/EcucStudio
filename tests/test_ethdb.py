@@ -82,6 +82,22 @@ class ConfigTest(unittest.TestCase):
         cfg.set_enabled("DoorEvent", True)
         self.assertFalse(cfg.is_disabled("DoorEvent"))
 
+    def test_dbc_sanitize(self):
+        # CANdb++ keeps signals of no frame in the pseudo message VECTOR__INDEPENDENT_SIG_MSG (0xC0000000); some
+        # cantools versions refuse its VAL_ entries ("unused VAL_ entries in DBC")
+        from ecucstudio.gateway import dbcread
+        with open(os.path.join(FX, "ethdb_body.dbc"), encoding="latin-1") as fh:
+            clean = fh.read()
+        self.assertEqual(dbcread.sanitize(clean), clean)
+        text = clean.replace("BA_DEF_ BO_", 'BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX\n'
+                             ' SG_ Loose : 0|8@1+ (1,0) [0|255] "" Vector__XXX\n\nBA_DEF_ BO_', 1)
+        text += ('VAL_ 3221225472 Loose 1 "One" 0 "Zero" ;\nCM_ SG_ 3221225472 Loose "a; b\nnext line";\n'
+                 'BA_ "GenSigStartValue" SG_ 3221225472 Loose 3;\nVAL_ 999 Nope 1 "x" ;\nVAL_ 512 NoSig 1 "x" ;\n')
+        out = dbcread.sanitize(text)
+        for gone in ("3221225472", "Loose", "next line", "VAL_ 999", "VAL_ 512 NoSig"):
+            self.assertNotIn(gone, out)
+        self.assertIn('VAL_ 512 DoorOpen 1 "Open" 0 "Closed" ;', out)
+
     def test_vlc_messages(self):
         text = ("Converting ...\n[warning] DBC attribute X not defined\n  ==> Use X='1'\n"
                 "[error] cannot read Y.dbc\nDone\n")
