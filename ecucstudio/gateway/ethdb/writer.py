@@ -10,7 +10,12 @@ the port of any other ECU (timeout ...) or new.
 New: Ethernet cluster / channel (VLAN), the ECU's controller, connector and network endpoint, one UDP socket of the
 ECU and a static socket connection to every peer ECU, PDU-TRIGGERINGs and I-SIGNAL-TRIGGERINGs on the channel,
 SO-CON-I-PDU-IDENTIFIERs (header id) and the I-SIGNAL-I-PDU-GROUPs of the ECU (one per bus and direction, named as
-the converter names them: <ECU>_o<bus>_Rx / _Tx).
+the converter names them: <ECU>_o<bus>_Rx / _Tx). The ECU-INSTANCE and the groups take the name of the ECU instance in
+the ECU's DaVinci project (EthDbNode.instance, default the ECU name); sockets keep the network names (SA_<ECU>).
+
+PDU collection (as the gateway generator writes it, DaVinci derives SoAd nPdu): PDU-COLLECTION-MAX-BUFFER-SIZE /
+-TIMEOUT on the ECU's socket, PDU-COLLECTION-SEMANTICS QUEUED + TRIGGER NEVER (collected, with PDU timeout) or ALWAYS
+(sent at once) on the SO-CON-I-PDU-IDENTIFIER of every PDU the ECU sends.
 """
 from __future__ import annotations
 
@@ -24,8 +29,9 @@ from ...arxml import local, q, remove_child
 from ..base import Base, new_document
 from ..config import GatewayConfig
 from ..planner import Plan, SidePlan, sanitize
+from ..planner import _seconds
 from ..writer import Writer, _strip_ws
-from ..xmlorder import E, R, T
+from ..xmlorder import E, R, T, insert
 from .planner import RX, TX, EthDbPlan, MessagePlan, Source
 
 # packageable elements that are copied from the converter output when the copied PDUs reference them
@@ -47,13 +53,17 @@ class EthDbResult:
     created: collections.Counter = field(default_factory=collections.Counter)
     warnings: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)      # CSV files written next to the output
+    infos: list[str] = field(default_factory=list)
+    instance: str = ""                                   # ECU instance name in the file
 
 
 class EthDbWriter(Writer):
     def __init__(self, plan: EthDbPlan, src: Source, out: str):
         cfg = plan.cfg
         self.ep, self.src, self.conv = plan, src, src.conv
-        ecu = sanitize(plan.target)
+        me = cfg.node(plan.target)
+        ecu = sanitize(me.ecu_instance if me else plan.target)       # ECU-INSTANCE: as in the DaVinci project
+        net = sanitize(plan.target)                                     # network name: endpoint, socket
         base = new_document(out, ecu, cfg.schema)
         # SYSTEM where the Vector converter puts it (/VehicleProject/System, no category): DaVinci merges it with the
         # system of the project's other input files ("Duplicate shortname 'System'" with another path)
@@ -64,7 +74,6 @@ class EthDbWriter(Writer):
             remove_child(cat)
         base.reindex()
         gcfg = GatewayConfig()
-        me = cfg.node(plan.target)
         gcfg.ethernet.mac = me.mac if me else ""
         gcfg.ethernet.protocol = "UDP"
         ch_name = sanitize(cfg.channel_name())
@@ -75,9 +84,9 @@ class EthDbWriter(Writer):
                  eth_cluster=cluster, eth_cluster_new=True, eth_channel=channel, eth_channel_new=True,
                  eth_vlan=cfg.vlan, eth_controller=f"{ecu_path}/CT_{ch_name}", eth_controller_new=True,
                  eth_connector=f"{ecu_path}/CN_{ch_name}", eth_connector_new=True,
-                 local_endpoint=f"{channel}/NEP_{ecu}", local_endpoint_new=True, ecu_ip=me.ip if me else "",
+                 local_endpoint=f"{channel}/NEP_{net}", local_endpoint_new=True, ecu_ip=me.ip if me else "",
                  ecu_netmask=cfg.netmask, id_set=f"{CLUSTER_PKG}/{ch_name}_SoConIPduIds", id_set_new=True)
-        local_sock = f"{channel}/SA_{ecu}"
+        local_sock = f"{channel}/SA_{net}"
         for peer in plan.peers:
             pn = cfg.node(peer)
             pname = sanitize(peer)
@@ -85,7 +94,7 @@ class EthDbWriter(Writer):
                 direction="both", local=local_sock, local_new=True, local_port=me.port, remote=f"{channel}/SA_{pname}",
                 remote_new=True, remote_port=pn.port, remote_endpoint=f"{channel}/NEP_{pname}",
                 remote_endpoint_new=True, remote_ip=pn.ip, remote_netmask=cfg.netmask,
-                connection=f"{local_sock}/SC_{ecu}_{pname}", connection_new=True, peer=peer)
+                connection=f"{local_sock}/SC_{net}_{pname}", connection_new=True, peer=peer)
         super().__init__(p, base)
         self.copied: dict[str, str] = {}        # converter path -> path in the output (same path)
         self.unresolved: dict[str, set] = collections.defaultdict(set)
@@ -97,6 +106,7 @@ class EthDbWriter(Writer):
         self.ethernet()
         for sp in self.p.sides.values():
             self.side(sp)
+        self.collection_socket()
         self.id_set()
         for r in rows:
             self.message(r)
@@ -105,6 +115,21 @@ class EthDbWriter(Writer):
         for path, owners in sorted(self.unresolved.items()):
             self.warnings.append(f"Reference not copied (not in the converter output or not a data element): {path} "
                                  f"(from {', '.join(sorted(owners)[:3])})")
+
+    def collection_socket(self):
+        """PDU collection: buffer and timeout of the ECU's socket (SoAdSocketnPduUdpTxBufferMin /
+        SoAdSocketUdpTriggerTimeout), when a PDU it sends is collected or sent at once through the nPdu buffer."""
+        col = self.ep.cfg.collection
+        if not any(r.eth_send for r in self.ep.enabled_rows):
+            return
+        sides = list(self.p.sides.values())
+        sock = self.b.el(sides[0].local) if sides else None
+        if sock is None:
+            return
+        for el in (T("PDU-COLLECTION-MAX-BUFFER-SIZE", col.buffer), T("PDU-COLLECTION-TIMEOUT",
+                                                                         _seconds(col.timeout_ms))):
+            insert(sock, el)
+        self.created["PDU collection (socket)"] += 1
 
     # ------------------------------------------------------------------ copy from the converter output
     def packageable(self, path: str):
@@ -243,7 +268,13 @@ class EthDbWriter(Writer):
         self.attach(self.lst(ch, "PDU-TRIGGERINGS"), pt, ch)
         # header id, referenced by the socket connection of every peer
         id_path = f"{self.p.id_set}/{pt_name}_{suffix}"
+        col = self.ep.cfg.collection
         ident = self.ident("SO-CON-I-PDU-IDENTIFIER", id_path, T("HEADER-ID", r.header_id),
+                           T("PDU-COLLECTION-PDU-TIMEOUT", _seconds(col.timeout_ms)) if r.eth_send == "collect"
+                           else None,
+                           T("PDU-COLLECTION-SEMANTICS", "QUEUED") if r.eth_send else None,
+                           T("PDU-COLLECTION-TRIGGER", "NEVER" if r.eth_send == "collect" else "ALWAYS")
+                           if r.eth_send else None,
                            R("PDU-TRIGGERING-REF", "PDU-TRIGGERING", pt_path))
         self.attach(self.lst(self.p.id_set, "I-PDU-IDENTIFIERS"), ident, self.p.id_set)
         for peer in r.peers:
@@ -325,11 +356,12 @@ def generate(plan: EthDbPlan, src: Source, output: str | None = None) -> EthDbRe
     w.b.xf.path = out
     w.b.xf.save(backup=os.path.exists(out))
     files = write_lists(plan, out)
-    return EthDbResult(out, plan.enabled_rows, w.created, plan.warnings + w.warnings, files)
+    return EthDbResult(out, plan.enabled_rows, w.created, plan.warnings + w.warnings, files, list(plan.infos),
+                       w.p.ecu_name)
 
 
-MESSAGE_COLUMNS = ["Direction", "Message", "Bus", "CAN id", "Length", "Cycle ms", "Signals", "Peers", "Header id",
-                   "Status", "Reason / note"]
+MESSAGE_COLUMNS = ["Direction", "Message", "Bus", "CAN id", "Length", "Cycle ms", "Signals", "From ECU", "To ECU",
+                   "Header id", "ETH send", "Status", "Reason / note"]
 INTERNAL_COLUMNS = ["Message", "Bus", "Sender node", "Receiver nodes", "Signals", "Also on Ethernet"]
 
 
@@ -338,7 +370,7 @@ def message_rows(plan: EthDbPlan) -> list[list]:
     for r in plan.rows:
         m = r.message
         out.append([r.direction, r.name, r.bus, m.id_text, m.length, m.cycle_ms or "", len(m.signals),
-                    " ".join(r.peers), r.header_text if not r.blocked else "", r.status,
+                    r.from_text, r.to_text, r.header_text if not r.blocked else "", r.send_text, r.status,
                     "; ".join(x for x in [r.clash, r.reason if not r.enabled else ""] + r.notes if x)])
     return out
 

@@ -13,6 +13,10 @@ Rules (agreed with the user, 2026-12-03):
 * Header id = CAN id (or the user's value); it must be unique per link (sending ECU -> receiving ECU).
 * Not put on Ethernet: NM and diagnostic messages, multiplexed messages, messages the converter does not make an
   I-SIGNAL-I-PDU of (GenMsgILSupport = No), messages whose sender or receivers have no Ethernet ECU.
+* Ports as in the gateway generator: one UDP socket per ECU on its port base (A -> B = port of A -> port of B);
+  IPv4 / MAC / port of an ECU named like a node of the user's Ethernet nodes table are taken from that table.
+* PDU collection (SoAd nPdu) as in the gateway generator: the PDUs an ECU sends wait up to the collection timeout
+  and go out together in one UDP datagram per receiving ECU (or at once: event / short cycle messages, or chosen).
 * The user may choose the sending ECU and / or the receiving ECUs of a message by hand (``routes``), e.g. a message
   the DBC names no receiver of (Vector__XXX) or an ECU that has no DBC node (HPC). An ECU that takes part only by
   such a choice (none of its DBC nodes sends / receives the message) sends / receives every signal of it.
@@ -20,6 +24,7 @@ Rules (agreed with the user, 2026-12-03):
 from __future__ import annotations
 
 import collections
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -27,6 +32,7 @@ from dataclasses import dataclass, field
 from ...arxml import local, q
 from .. import dbcread
 from ..base import Base
+from ..planner import ETH_OVERHEAD, ETH_WIRE_EXTRA, MAX_UDP_PAYLOAD, PDU_HEADER_LEN
 from .config import EthDbConfig
 from . import vlc
 
@@ -205,6 +211,12 @@ class MessagePlan:
     routed: bool = False            # sender / receivers chosen by hand (EthDbConfig.routes)
     fixed: str = ""                 # blocked by the message itself (NM, diag, ...): choosing peers does not help
     whole: bool = False             # no DBC node of the ECU sends / receives it: every signal is sent / received
+    sender: str = ""                # sending Ethernet ECU ('' = none)
+    receivers: list[str] = field(default_factory=list)  # receiving Ethernet ECUs (network, switched-off ones left out)
+    sender_nodes: list[str] = field(default_factory=list)   # DBC sender nodes
+    dbc_receivers: list[str] = field(default_factory=list)  # receiving Ethernet ECUs as the DBC gives them
+    eth_send: str = ""              # TX with PDU collection: "collect" | "immediate" ('' = collection off)
+    eth_send_why: str = ""
 
     @property
     def id_text(self) -> str:
@@ -213,6 +225,22 @@ class MessagePlan:
     @property
     def header_text(self) -> str:
         return f"0x{self.header_id:08X}"
+
+    @property
+    def from_text(self) -> str:
+        if self.sender:
+            return self.sender
+        return ", ".join(f"{n} (not on Ethernet)" for n in self.sender_nodes if n != "Vector__XXX")
+
+    @property
+    def to_text(self) -> str:
+        return ", ".join(self.receivers)
+
+    @property
+    def send_text(self) -> str:
+        if not self.eth_send:
+            return ""
+        return self.eth_send + (f" ({self.eth_send_why})" if self.eth_send_why else "")
 
     @property
     def status(self) -> str:
@@ -242,6 +270,7 @@ class EthDbPlan:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     infos: list[str] = field(default_factory=list)
+    load: list = field(default_factory=list)            # LoadRow per receiving ECU (PDU collection)
 
     @property
     def enabled_rows(self) -> list[MessagePlan]:
@@ -330,7 +359,8 @@ def make_plan(cfg: EthDbConfig, src: Source, target: str | None = None) -> EthDb
         hand = []           # what was chosen by hand, with what the DBC gives
         if r_from and dbc_senders != [r_from]:
             hand.append("sender chosen by hand (DBC: " + (", ".join(dbc_senders) or "none") + ")")
-        if r_to and (set(r_to) - {sending}) != (set(dbc_receivers) - {sending}) and                 (direction == TX or target not in dbc_receivers):
+        if r_to and (set(r_to) - {sending}) != (set(dbc_receivers) - {sending}) and \
+                (direction == TX or target not in dbc_receivers):
             dbc_to = [e for e in dbc_receivers if e != sending]
             hand.append("receivers chosen by hand (DBC: " + (", ".join(dbc_to) or "none") + ")")
         routed = bool(hand)
@@ -341,6 +371,9 @@ def make_plan(cfg: EthDbConfig, src: Source, target: str | None = None) -> EthDb
                           members=mine, peers=peers, key=key, internal=internal, copies=[d.name for d, _ in copies],
                           dbc_peers=dbc_peers, senders=dbc_senders, routed=routed, whole=not mine)
         row.notes.extend(hand)
+        row.sender, row.sender_nodes = sending, sorted({s for s, _ in senders})
+        row.dbc_receivers = list(dbc_receivers)
+        row.receivers = [e for e in recv_ecus if e != sending and not cfg.is_disabled(name, e)]
         if direction == TX and internal:
             plan.internal.append(InternalRow(name, db.name, ", ".join(mine_tx), internal,
                                              [s.name for s in m.signals], True))
@@ -375,9 +408,10 @@ def make_plan(cfg: EthDbConfig, src: Source, target: str | None = None) -> EthDb
 
     if not members and not plan.rows:
         plan.errors.append(f"No DBC node is in {target} yet: double-click its DBC nodes cell (or choose {target} as "
-                           f"sender / receiver of a message: double-click its From / to ECU cell).")
+                           f"sender / receiver of a message: double-click its From or To ECU cell).")
     _check_headers(plan)
     _check_nodes(plan)
+    _plan_collection(plan)
     plan.rows.sort(key=lambda r: (r.direction != RX, r.name.lower()))
     plan.internal.sort(key=lambda r: r.name.lower())
     return plan
@@ -396,22 +430,23 @@ def _fixed_block(m) -> str:
     return ""
 
 
-CHOOSE = "double-click From / to ECU to choose"
+CHOOSE_FROM = "double-click From ECU to choose the sender"
+CHOOSE_TO = "double-click To ECU to choose the receivers"
 
 
 def _blocked(row, senders, sender_ecus, sending, recv, others, ecu_of, direction) -> str:
     if len(sender_ecus) > 1:
-        return f"sent by several Ethernet ECUs: {', '.join(sender_ecus)} ({CHOOSE} the sender)"
+        return f"sent by several Ethernet ECUs: {', '.join(sender_ecus)} ({CHOOSE_FROM})"
     if direction == RX and not sending:
         nodes = sorted({s for s, _bus in senders}) or ["(none)"]
         return (f"sender {', '.join(nodes)} " + ("is" if len(nodes) == 1 else "are") +
-                f" in no Ethernet ECU (old gateway? add it to the ECU that replaces it, or {CHOOSE} the sender)")
+                f" in no Ethernet ECU (old gateway? add it to the ECU that replaces it, or {CHOOSE_FROM})")
     if direction == TX and not others:
         nodes = sorted({r for r, _ in recv if not ecu_of(r)})
         if not nodes:
-            return f"no receiver: the DBC names no node that receives it (Vector__XXX; {CHOOSE} receivers)"
+            return f"no receiver: the DBC names no node that receives it (Vector__XXX; {CHOOSE_TO})"
         return (f"no receiver on Ethernet: {', '.join(nodes)} " + ("is" if len(nodes) == 1 else "are") +
-                f" in no Ethernet ECU ({CHOOSE} receivers)")
+                f" in no Ethernet ECU ({CHOOSE_TO})")
     if not row.pt:
         return f"not found in the converter output (bus {row.bus})"
     return ""
@@ -436,6 +471,16 @@ def _check_headers(plan: EthDbPlan):
 
 def _check_nodes(plan: EthDbPlan):
     cfg = plan.cfg
+    ips = collections.defaultdict(list)
+    for n in cfg.nodes:
+        if n.ip:
+            ips[n.ip].append(n.name)
+    for ip, names in ips.items():
+        if len(names) > 1 and plan.target in names:
+            plan.errors.append(f"IP address {ip} is used by {', '.join(names)}.")
+    me = cfg.node(plan.target)
+    if me is not None and me.instance and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", me.instance):
+        plan.errors.append(f"ECU instance '{me.instance}' of {plan.target}: letters, digits and _ only.")
     need = [plan.target] + plan.peers
     for n in need:
         node = cfg.node(n)
@@ -447,6 +492,72 @@ def _check_nodes(plan: EthDbPlan):
             plan.errors.append(f"Ethernet node {n}: {' and '.join(miss)} missing.")
     if not plan.enabled_rows and not plan.errors:
         plan.warnings.append(f"{plan.target} sends and receives no message on Ethernet.")
+
+
+# ---------------------------------------------------------------------- PDU collection (SoAd nPdu)
+@dataclass
+class LoadRow:
+    """Estimated UDP datagrams to one receiving ECU without and with PDU collection (cyclic messages)."""
+    peer: str
+    pdus: int
+    immediate: int
+    pkts_1to1: float
+    pkts_collected: float
+    worst_bytes: int                # collected bytes that can come within one collection timeout
+    per_window: int                 # datagrams per timeout window
+
+    @property
+    def text(self) -> str:
+        return (f"{self.pdus} PDUs ({self.immediate} sent at once): 1:1 ~ {self.pkts_1to1:.0f} datagrams/s -> "
+                f"collected ~ {self.pkts_collected:.0f} datagrams/s, up to {self.worst_bytes} bytes per window")
+
+
+def _plan_collection(plan: EthDbPlan):
+    """Which PDUs the ECU sends wait for the collection timeout and which go out at once (as the gateway generator
+    does for CAN -> ETH), checks of the buffer and the estimated number of datagrams per receiving ECU."""
+    cfg, col = plan.cfg, plan.cfg.collection
+    tx = [r for r in plan.enabled_rows if r.direction == TX]
+    if not col.enabled or not tx:
+        return
+    if not col.timeout_ms or col.timeout_ms <= 0:
+        plan.errors.append("PDU collection: enter the collection timeout (ms), e.g. the SoAd main function period.")
+        return
+    for r in tx:
+        choice, cycle = cfg.eth_send.get(r.name), r.message.cycle_ms
+        if choice in ("immediate", "collect"):
+            r.eth_send, r.eth_send_why = choice, "chosen"
+        elif col.mode == "cycle" and not cycle:
+            r.eth_send, r.eth_send_why = "immediate", "event message"
+        elif col.mode == "cycle" and cycle <= col.immediate_cycle_ms:
+            r.eth_send, r.eth_send_why = "immediate", f"cycle {cycle} ms <= {col.immediate_cycle_ms} ms"
+        else:
+            r.eth_send = "collect"
+    biggest = max(r.message.length for r in tx) + PDU_HEADER_LEN
+    if col.buffer < biggest:
+        plan.errors.append(f"PDU collection: the buffer ({col.buffer} bytes) is smaller than the largest PDU with its "
+                           f"header ({biggest} bytes).")
+    elif col.buffer > MAX_UDP_PAYLOAD:
+        plan.warnings.append(f"PDU collection: a buffer of {col.buffer} bytes gives UDP datagrams above "
+                             f"{MAX_UDP_PAYLOAD} bytes, which are IP fragmented on a 1500 byte MTU.")
+    t = float(col.timeout_ms)
+    for peer in plan.peers:
+        rs = [r for r in tx if peer in r.peers]
+        if not rs:
+            continue
+        cyc = [r for r in rs if r.message.cycle_ms]
+        coll = [r for r in cyc if r.eth_send == "collect"]
+        imm = [r for r in cyc if r.eth_send == "immediate"]
+        rate = {id(r): 1000.0 / r.message.cycle_ms for r in cyc}
+        worst = sum(math.ceil(t / r.message.cycle_ms) * (PDU_HEADER_LEN + r.message.length) for r in coll)
+        per_window = max(1, math.ceil(worst / col.buffer)) if coll else 0
+        pkts2 = sum(rate[id(r)] for r in imm) + min(sum(rate[id(r)] for r in coll), per_window * 1000.0 / t)
+        row = LoadRow(peer, len(rs), sum(r.eth_send == "immediate" for r in rs), sum(rate.values()), pkts2, worst,
+                      per_window)
+        plan.load.append(row)
+        plan.infos.append(f"PDU collection to {peer}: {row.text}")
+        if per_window > 1:
+            plan.warnings.append(f"PDU collection to {peer}: up to {worst} bytes per {t:g} ms window do not fit into "
+                                 f"one datagram of {col.buffer} bytes: {per_window} datagrams per window.")
 
 
 # ---------------------------------------------------------------------- search
@@ -501,29 +612,49 @@ def suggest_members(cfg: EthDbConfig, src: Source, overwrite: bool = False) -> i
     return n
 
 
-def nodes_from_dbc(cfg: EthDbConfig, src: Source, skip: set[str] | None = None) -> list[str]:
-    """Add an Ethernet node for every DBC ECU (node attribute "ECU", else the node) that has none yet, with the next
-    free IP address and port; nodes in *skip* (e.g. the old central gateway) are left out. Returns the new names."""
+PORT_STEP = 100                     # port bases 50100, 50200, ... as in the gateway generator's node table
+
+
+def from_table(node, table) -> bool:
+    """Take IPv4, MAC and port base of *node* from the user's Ethernet nodes table (gateway generator, matched by
+    name). Returns True when the table has the node."""
+    from .. import nodes as eth_nodes
+    t = eth_nodes.find(table or [], node.name) if table else None
+    if t is None or t.name.lower() != node.name.lower():
+        return False
+    node.ip, node.mac, node.port = t.ip or node.ip, t.mac or node.mac, t.port or node.port
+    return True
+
+
+def next_address(cfg: EthDbConfig, table=None) -> tuple[str, str, int]:
+    """(IPv4, MAC, port base) for a new Ethernet ECU: next free host in the subnet of the ECUs (or of the table) and
+    the next free port base (step 100)."""
+    used = [n.ip for n in cfg.nodes if n.ip.count(".") == 3] + [t.ip for t in table or [] if t.ip.count(".") == 3]
+    prefix = used[0].rsplit(".", 1)[0] if used else f"192.168.{cfg.vlan if cfg.vlan is not None else 1}"
+    hosts = {int(ip.rsplit(".", 1)[1]) for ip in used if ip.startswith(prefix + ".") and ip.rsplit(".", 1)[1].isdigit()}
+    host = next(h for h in range(max(hosts | {9}) + 1, 1000) if h not in hosts) if hosts else 10
+    host = host if host < 255 else next((h for h in range(2, 255) if h not in hosts), 254)
+    ports = [n.port for n in cfg.nodes if n.port] + [t.port for t in table or [] if t.port]
+    port = (max(ports) // PORT_STEP + 1) * PORT_STEP if ports else 50000 + PORT_STEP
+    ip = f"{prefix}.{host}"
+    mac = "02:00:" + ":".join(f"{int(x):02X}" for x in ip.split(".")) if all(x.isdigit() for x in ip.split(".")) \
+        else ""
+    return ip, mac, port
+
+
+def nodes_from_dbc(cfg: EthDbConfig, src: Source, skip: set[str] | None = None, table=None) -> list[str]:
+    """Add an Ethernet node for every DBC ECU (node attribute "ECU", else the node) that has none yet: IPv4 / MAC /
+    port base from the user's Ethernet nodes table when it has the name, else the next free ones; nodes in *skip*
+    (e.g. the old central gateway) are left out. Returns the new names."""
     from .config import EthDbNode
     skip = skip or set()
-    ips = [n.ip for n in cfg.nodes if n.ip.count(".") == 3]
-    prefix = ips[0].rsplit(".", 1)[0] if ips else f"192.168.{cfg.vlan if cfg.vlan is not None else 1}"
-    used_ip = {int(ip.rsplit(".", 1)[1]) for ip in ips if ip.startswith(prefix + ".") and
-               ip.rsplit(".", 1)[1].isdigit()}
-    ports = [n.port for n in cfg.nodes if n.port]
-    port = (max(ports) + 10) if ports else 50000
-    host = max(used_ip) + 1 if used_ip else 10
     added = []
     for ecu in sorted({dbc_ecu(src, n) for n in src.nodes}):
         if ecu in skip or cfg.node(ecu) is not None:
             continue
-        while host in used_ip:
-            host += 1
-        mac = "02:00:" + ":".join(f"{int(x):02X}" for x in (prefix + f".{host}").split(".")) if \
-            all(x.isdigit() for x in prefix.split(".")) else ""
-        cfg.nodes.append(EthDbNode(ecu, f"{prefix}.{host}", mac, port))
-        used_ip.add(host)
-        host += 1
-        port += 10
+        node = EthDbNode(ecu)
+        if not from_table(node, table):
+            node.ip, node.mac, node.port = next_address(cfg, table)
+        cfg.nodes.append(node)
         added.append(ecu)
     return added

@@ -38,18 +38,30 @@ Làm theo thứ tự:
 1. **DBC files → Add…**: chọn các file DBC của mạng cũ. Tool đọc và chạy converter ở nền (lỗi / warning hiện ở khung
    log dưới cùng).
 2. **Ethernet ECUs**: lần đầu tool **tự tạo** một ECU Ethernet cho mỗi ECU của DBC (thuộc tính node `ECU`, không có thì
-   tên node), IP / port tự đánh số.
+   tên node). Cột: **ECU** (tên trong mạng), **ECU instance** (tên ECU instance trong project DaVinci của ECU đó, để
+   trống = như tên ECU), **IPv4**, **Port** (port base), **DBC nodes**. IP / MAC / port xem
+   [Port và địa chỉ](#port-và-địa-chỉ-như-tool-gateway).
    - **Gộp**: chọn các ECU sẽ thành một ECU mới (Ctrl+click) → **Merge** → đặt tên (ví dụ chọn `BCM`, `Door_Unit`,
      `Light` → `BodyCtrl`).
    - **Remove**: ECU không còn trên mạng mới (ví dụ gateway trung tâm cũ). Node của nó hiện ở dòng xám
      *(not on Ethernet)*.
-   - Double-click một ô để sửa: tên, IP, port; ô **DBC nodes** mở danh sách node để tick (chuyển node giữa các ECU).
-   - Chuột phải: *Add an ECU…*, *Generate every ECU*.
+   - **Đổi tên ECU**: double-click ô ECU, phím **F2**, hoặc chuột phải → *Rename…*. Đổi tên đi kèm mọi lựa chọn của
+     ECU (node, bật / tắt, ECU gửi / nhận). Tên có trong bảng *Ethernet nodes* của tool gateway thì IP / MAC / port lấy
+     theo bảng đó (log ghi lại).
+   - **ECU instance**: double-click để đặt tên ECU instance như trong project DaVinci (ví dụ ECU trong mạng là `ZoneA`,
+     project đặt `ZoneA_Mcu`). File sinh ra dùng tên này cho `/Topology/HardwareComponents/<ECU instance>` và I-PDU
+     group `<ECU instance>_o<bus>_Rx|Tx`; socket vẫn theo tên ECU (`SA_<ECU>`).
+   - Double-click IP / Port để sửa; ô **DBC nodes** mở danh sách node để tick (chuyển node giữa các ECU).
+   - Chuột phải: *Rename…*, *Merge selected*, *Remove selected*, *Add an ECU…*, *Generate every ECU*.
 3. **Chọn ECU** trong bảng 2 → bảng 3 hiện message của ECU đó.
    - **Click ô ☑** để bật / tắt message (hoặc phím Space, chuột phải *Switch on / off* cho nhiều dòng).
-   - **Double-click ô From / to ECU** để chọn ECU nhận (TX) hoặc ECU gửi (RX) bằng tay — xem
+   - Cột **From ECU** = ECU gửi, **To ECU** = các ECU nhận (cả mạng, gửi 1:N). Người gửi không thuộc ECU Ethernet
+     nào thì ghi `<node> (not on Ethernet)`. Dòng INT: `ECU (node gửi)` → `ECU (node nhận)`.
+   - **Double-click ô From ECU** để chọn ECU gửi, **ô To ECU** để chọn các ECU nhận, bằng tay — xem
      [Chọn ECU gửi / nhận](#chọn-ecu-gửi--nhận-bằng-tay).
    - **Double-click ô Header id** để đổi header id (để trống = CAN id).
+   - Cột **ETH send** (khi bật gom PDU): `collect` / `immediate`; double-click đổi qua lại, chuột phải
+     *ETH send: collect / at once / automatic* — xem [Gom PDU](#gom-nhiều-pdu-trong-một-gói-udp-pdu-collection).
    - **Ô tìm kiếm** (trên bảng): gõ một phần tên **message hoặc signal** (không phân biệt hoa thường). Message chứa
      signal khớp hiện `Message ▸ Signal`; signal của dòng RX mà không node nào của ECU nhận thì cột Note ghi
      *not received by <ECU>: no Com signal*. Kết quả có trong DBC nhưng không phải message của ECU đang chọn hiện ở
@@ -58,10 +70,21 @@ Làm theo thứ tự:
 4. **Generate <ECU>**: sinh file của ECU đang chọn.
 
 **Options…**: thư mục output, đường dẫn converter, tên cluster / channel, VLAN id, netmask, schema AUTOSAR (DaVinci 5.24
-đọc tới `AUTOSAR_00049`), có ghi SYSTEM không.
+đọc tới `AUTOSAR_00049`), có ghi SYSTEM không, **PDU collection**.
 
-Mỗi ECU dùng **một socket UDP** (port của nó) cho cả gửi và nhận; với mỗi ECU bên kia có một static socket connection.
 Thứ tự file DBC = thứ tự import trong DaVinci; hai DBC có cùng tên bus (thuộc tính `DBName`) là lỗi.
+
+### Port và địa chỉ (như tool gateway)
+
+Giống cửa sổ chính của tool gateway (mục *Ports: every node sends from and receives on its port base*):
+
+- Mỗi ECU **một socket UDP** `SA_<ECU>` ở **port base** của nó, dùng cho cả gửi và nhận; với mỗi ECU bên kia một static
+  socket connection chở cả hai chiều. A → B = `IP A : port A` → `IP B : port B` (ví dụ HPC 50100 → zone 50200).
+- IP / MAC / port của ECU có tên trong bảng **Ethernet nodes** của tool gateway (*Save as my default nodes*, lưu trong
+  cài đặt người dùng) lấy theo bảng đó: lúc tạo ECU từ DBC, khi đổi tên / gộp thành tên đó, *Add an ECU…*.
+- ECU không có trong bảng: IP kế tiếp trong cùng subnet, port base kế tiếp **bước 100** (50100, 50200, …), MAC
+  `02:00:<IP>`.
+- Kiểm tra: ECU thiếu IP / port, hai ECU trùng IP là lỗi (chữ đỏ).
 
 ### Gộp node: RX / TX tính thế nào
 
@@ -87,18 +110,17 @@ trên bus khác được gộp về một PDU.
 **Message do gateway cũ gửi**: message mà người gửi là node không thuộc ECU Ethernet nào (ví dụ gateway trung tâm cũ
 chuyển tiếp) là *not possible*. Nếu SWC đang dùng signal của chúng, gán node gửi đó cho ECU mới thay nó (ví dụ HPC)
 (double-click ô *DBC nodes* của ECU đó), nếu không data mapping của SWC sẽ trỏ tới signal không còn. Hoặc chọn ECU gửi
-bằng tay (double-click ô *From / to ECU*).
+bằng tay (double-click ô *From ECU*).
 
 ### Chọn ECU gửi / nhận bằng tay
 
 Mặc định ECU gửi / nhận lấy từ DBC (sender / receiver của message, qua cột *DBC nodes*). Khi DBC không đủ, double-click
-ô **From / to ECU** của message (hoặc chuột phải → *From / to ECU…*):
+ô của message (hoặc chuột phải → *From ECU (sender)…* / *To ECU (receivers)…*), dòng TX hay RX đều được:
 
-| Dòng | Hộp thoại | Dùng khi |
+| Ô | Hộp thoại | Dùng khi |
 |---|---|---|
-| **TX** | tick các ECU **nhận** (gửi 1:N tới tất cả) | DBC ghi receiver `Vector__XXX`; gửi thêm cho ECU không có trong DBC (HPC); bỏ bớt ECU nhận |
-| **RX** | click ECU **gửi** | người gửi trong DBC không thuộc ECU Ethernet nào (gateway cũ); đổi ECU gửi |
-| TX gửi bởi nhiều ECU | click ECU **gửi** | message có nhiều sender trong DBC |
+| **From ECU** | click ECU **gửi** | người gửi trong DBC không thuộc ECU Ethernet nào (gateway cũ); nhiều ECU cùng gửi; đổi ECU gửi |
+| **To ECU** | tick các ECU **nhận** (gửi 1:N tới tất cả) | DBC ghi receiver `Vector__XXX`; gửi thêm cho ECU không có trong DBC (HPC); bỏ bớt ECU nhận |
 
 - Danh sách chỉ có các ECU trong bảng 2 (IP / port lấy ở đó). ECU chưa có (ví dụ HPC): chuột phải bảng 2 → *Add an
   ECU…*, đặt IP / port. ECU không có node DBC nào vẫn generate được nếu có message được chọn cho nó.
@@ -134,6 +156,41 @@ Mặc định ECU gửi / nhận lấy từ DBC (sender / receiver của message
 - Dòng **INT**: message người gửi và người nhận cùng trong ECU — không lên Ethernet, nối SWC trong composition của ECU
   (*also sent on Ethernet* = có ECU khác cũng nhận nên message vẫn lên Ethernet).
 
+## Gom nhiều PDU trong một gói UDP (PDU collection)
+
+Giống mục 16 của tool gateway (SoAd nPdu): PDU mà ECU **gửi** được chép vào buffer của socket connection tới từng ECU
+nhận và gửi chung một datagram khi hết timeout. Mỗi PDU vẫn có header id riêng; phía nhận SoAd tự tách, không cần
+cấu hình.
+
+```
+UDP payload: [header ID 1][len 1][data 1][header ID 2][len 2][data 2] ...
+```
+
+**Options… → PDU collection** (cả mạng, mặc định tắt):
+
+| Ô | Ý nghĩa | Mặc định |
+|---|---|---|
+| Collect … | bật gom | tắt |
+| timeout ms | PDU chờ tối đa bao lâu; dùng chu kỳ `SoAdMainFunctionPeriod` hoặc bội của nó | 5 |
+| buffer bytes | kích thước tối đa một datagram (8 byte header mỗi PDU); ≤ 1472 để không phân mảnh IP | 1400 |
+| collect every PDU / send at once … cycle ≤ ms | gom tất cả, hoặc gửi ngay message event và message có chu kỳ ≤ X ms | gom tất cả |
+
+Từng message: cột **ETH send** (double-click) hoặc chuột phải → *ETH send: collect / at once / automatic* (dấu `*` =
+chọn tay, lưu trong `eth_send`). Generate ghi vào log ước lượng số datagram / giây tới từng ECU (1:1 và khi gom).
+
+File được ghi thêm (như tool gateway, DaVinci tự sinh SoAd):
+
+| Thuộc tính | Ở đâu | DaVinci sinh |
+|---|---|---|
+| `PDU-COLLECTION-MAX-BUFFER-SIZE` | socket `SA_<ECU>` | `SoAdSocketnPduUdpTxBufferMin` |
+| `PDU-COLLECTION-TIMEOUT` | socket `SA_<ECU>` | `SoAdSocketUdpTriggerTimeout` |
+| `PDU-COLLECTION-TRIGGER` = `NEVER` / `ALWAYS` | `SO-CON-I-PDU-IDENTIFIER` của PDU gửi | `SoAdTxUdpTriggerMode` = `TRIGGER_NEVER` / `TRIGGER_ALWAYS` |
+| `PDU-COLLECTION-PDU-TIMEOUT` | identifier của PDU được gom | `SoAdTxUdpTriggerTimeout` |
+| `PDU-COLLECTION-SEMANTICS` = `QUEUED` | identifier của PDU gửi | `SoAdTxIfTriggerTransmit = false` |
+
+Lỗi: timeout ≤ 0, buffer nhỏ hơn PDU lớn nhất + 8. Warning: buffer > 1472, dữ liệu trong một cửa sổ timeout cần hơn một
+datagram.
+
 ## 3. Generate
 
 - **Generate <ECU>**: file của ECU đang chọn; chuột phải bảng ECU → *Generate every ECU*: file của mọi ECU.
@@ -152,8 +209,8 @@ Mặc định ECU gửi / nhận lấy từ DBC (sender / receiver của message
 | SYSTEM-SIGNAL | `/Signal/<signal>` |
 | Kiểu, đơn vị, compu method, constraint | như converter: `/DataType/...` |
 | Port của ECU | `PP_<message>_Rx|Tx`, `SP_<signal>_o<message>_Rx|Tx` (timeout = `GenSigTimeoutTime`) |
-| I-PDU group | `/IPDUGroup/<ECU>_o<bus>_Rx|Tx` |
-| ECU | `/Topology/HardwareComponents/<ECU>` |
+| I-PDU group | `/IPDUGroup/<ECU instance>_o<bus>_Rx|Tx` |
+| ECU | `/Topology/HardwareComponents/<ECU instance>` (cột ECU instance, trống = tên ECU) |
 | SYSTEM | `/VehicleProject/System` |
 | Ethernet | `/Cluster/<cluster>/<channel>`, `SA_<ECU>`, `SC_<ECU>_<peer>`, identifier `PT_<message>_Rx|Tx` |
 
@@ -162,7 +219,7 @@ Mặc định ECU gửi / nhận lấy từ DBC (sender / receiver của message
 Trên **bản copy** project của ECU:
 
 1. *Input Files*: **bỏ** các file DBC cũ, **thêm** `<ECU>_EthDb.arxml`, category *communication system extract*,
-   ECU instance = tên ECU. File khác (SOME/IP ARXML, CDD…) giữ nguyên.
+   ECU instance = cột *ECU instance* (trống = tên ECU; log Generate ghi tên dùng trong file). File khác (SOME/IP ARXML, CDD…) giữ nguyên.
 2. *Merge* (System Description Merge): ECU-INSTANCE `/Topology/HardwareComponents/<ECU>`, SYSTEM
    `/VehicleProject/System` (nếu đã dùng đúng hai đường dẫn này cho DBC thì không phải đổi).
 3. *Update Configuration*. Com nhận PDU / signal cùng tên như trước, SoAd có socket connection + PduRoute /
@@ -188,14 +245,16 @@ trong file, không có ECU đang chọn thì sinh mọi ECU.
 {
   "kind": "ecucstudio-ethdb",
   "nodes": [
-    {"name": "BodyCtrl", "ip": "192.168.10.11", "mac": "02:00:C0:A8:0A:0B", "port": 50010},
-    {"name": "ChassisCtrl", "ip": "192.168.10.12", "mac": "02:00:C0:A8:0A:0C", "port": 50020}
+    {"name": "BodyCtrl", "ip": "192.168.10.11", "mac": "02:00:C0:A8:0A:0B", "port": 50100, "instance": "Body_Mcu"},
+    {"name": "ChassisCtrl", "ip": "192.168.10.12", "mac": "02:00:C0:A8:0A:0C", "port": 50200}
   ],
   "dbcs": ["body.dbc", "chassis.dbc"],
   "members": {"Door": "BodyCtrl", "Light": "BodyCtrl", "Brake": "ChassisCtrl"},
   "disabled": ["DoorDebug", "SteerAngle@BodyCtrl"],
   "header_ids": {"SteerAngle": "0x1190"},
   "routes": {"DoorDebug": {"to": ["Central"]}, "VehicleSpeed": {"from": "Central"}},
+  "collection": {"enabled": true, "timeout_ms": 10, "buffer": 1400, "mode": "cycle", "immediate_cycle_ms": 20},
+  "eth_send": {"DoorStatus": "immediate"},
   "target": "BodyCtrl",
   "schema": "AUTOSAR_00049",
   "vlan": 10
@@ -206,7 +265,10 @@ trong file, không có ECU đang chọn thì sinh mọi ECU.
 - `members`: node DBC → ECU Ethernet.
 - `disabled`: `"<message>"` = tắt hẳn; `"<message>@<ECU>"` = ECU đó không nhận.
 - `header_ids`: header ID đặt tay (mặc định CAN id).
+- `nodes[].port`: port base (socket gửi + nhận); `nodes[].instance`: tên ECU instance trong project DaVinci (trống = `name`).
 - `routes`: ECU gửi (`from`) / các ECU nhận (`to`) chọn bằng tay thay cho DBC; thiếu key nào thì key đó theo DBC.
+- `collection`: gom PDU (mode `all` = gom tất cả, `cycle` = gửi ngay event / chu kỳ ≤ `immediate_cycle_ms`);
+  `eth_send`: `collect` / `immediate` chọn tay cho từng message.
 - Khác: `cluster`, `channel`, `netmask`, `system` (true / false), `output_dir`, `output_name` (`{ecu}_EthDb.arxml`),
   `converter`.
 
@@ -216,4 +278,4 @@ trong file, không có ECU đang chọn thì sinh mọi ECU.
   (ví dụ từ file SOME/IP) chưa hỗ trợ: đặt cùng tên cluster / channel / VLAN thì DaVinci merge theo đường dẫn, nhưng
   chưa kiểm chứng.
 - Message multiplexed, NM, diagnostic, `GenMsgILSupport = No` không đưa lên Ethernet (xem bảng lý do).
-- Một ECU một socket UDP; chưa có TCP, multicast, PDU collection (nPdu).
+- Một ECU một socket UDP; chưa có TCP, multicast.

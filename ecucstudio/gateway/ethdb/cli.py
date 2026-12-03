@@ -25,15 +25,17 @@ def cmd_plan(a):
     for t in _targets(cfg, a.ecu):
         plan = make_plan(cfg, src, t)
         print(f"\n== {t}  (DBC nodes: {', '.join(cfg.members_of(t)) or '-'};  peers: {', '.join(plan.peers) or '-'})")
-        widths = [9, 26, 9, 11, 6, 8, 7, 22, 10, 12]
-        print("  " + "".join(c.ljust(w) for c, w in zip(MESSAGE_COLUMNS, widths)) + MESSAGE_COLUMNS[-1])
+        widths = [9, 26, 9, 11, 6, 8, 7, 14, 22, 10, 12, 12]
+        print("  " + "".join(c.ljust(w - 1) + " " for c, w in zip(MESSAGE_COLUMNS, widths)) + MESSAGE_COLUMNS[-1])
         for row in message_rows(plan):
-            print("  " + "".join(str(c).ljust(w) for c, w in zip(row, widths)) + str(row[-1]))
+            print("  " + "".join(str(c).ljust(w - 1) + " " for c, w in zip(row, widths)) + str(row[-1]))
         if plan.internal:
             print(f"  internal (connect the SWCs in the composition of {t}):")
             for i in plan.internal:
                 print(f"    {i.name} ({i.bus}): {i.sender} -> {', '.join(i.receivers)}"
                       + ("  [also on Ethernet]" if i.on_ethernet else ""))
+        for i in plan.infos:
+            print("  [INFO]", i)
         for w in plan.warnings:
             print("  [WARNING]", w)
         for e in plan.errors:
