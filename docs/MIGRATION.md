@@ -10,12 +10,14 @@ việc:
 3. **New paths:** mỗi cặp *node gửi → node nhận* của mạng cũ trở thành gì trong mạng mới, và mỗi ECU Ethernet phải
    làm gì.
 
-Bản này chưa sinh file DaVinci (DBC mới, ETH network database, gateway). Việc đó là bước tiếp theo; sheet *New paths*
-của báo cáo Excel là input của nó.
+Sau đó **Generate files…** sinh file của mạng mới cho các zonal ECU: một DBC cho mỗi bus CAN, routing table mới và
+file network của cửa sổ CAN Gateway. Cửa sổ CAN Gateway (đã kiểm chứng với DaVinci) dùng các file đó để sinh file
+gateway của từng zonal ECU (mục 4).
 
 Mở: `run.bat migrate [migration.json]`, menu *Advanced → Zonal Migration…* của cửa sổ CAN Gateway, hoặc command
-line (mục 6). Trên cùng cửa sổ: *New*, *Open…*, *Save*, **Excel report…** và dòng **Next step** (việc cần làm tiếp,
-*Show* mở đúng tab). Cửa sổ mở lại file đã lưu lần trước; *New* bắt đầu lại từ trống. Log ở dưới cùng.
+line (mục 7). Trên cùng cửa sổ: *New*, *Open…*, *Save*, **Excel report…**, **Generate files…** và dòng
+**Next step** (việc cần làm tiếp, *Show* mở đúng tab). Cửa sổ mở lại file đã lưu lần trước; *New* bắt đầu lại từ
+trống. Log ở dưới cùng.
 
 Các bảng: cột tự rộng theo nội dung, bảng rộng hơn khung thì dùng thanh cuộn ngang. Chữ quá dài (khoảng 3% dòng dài
 nhất, ví dụ một node có mặt trên mọi bus) bị cắt: **rê chuột lên ô** để xem đủ. Có thể kéo đường chia giữa các khung
@@ -124,7 +126,63 @@ Trong tab:
 - **New paths:** mỗi message một dòng, mở ra là từng nơi nhận: *From (new)*, *To (new)*, *Case*, *New path* (ví dụ
   `ZoneA: CAN->ETH from Power -> ZoneB: ETH->CAN on Body`), *Old path*. Có ô tìm kiếm và ô chọn theo trường hợp.
 
-## 4. Báo cáo Excel
+## 4. Sinh file (Generate files…)
+
+Bấm **Generate files…** khi tab 3 không còn lỗi (còn lỗi thì tool hỏi; các message bị lỗi bị bỏ qua). Tool lưu file
+migration trước, rồi ghi vào thư mục `<tên file migration>_zonal` cạnh nó:
+
+| File | Nội dung |
+|---|---|
+| `<bus>.dbc` | Một file cho mỗi bus CAN của một zonal ECU (bus của HPC không sinh). |
+| `RoutingTable_zonal.xlsx` | Routing table mới, đúng format của khách hàng, mỗi bus CAN mới là một cột network. |
+| `ZonalNetwork.json` | File network của cửa sổ CAN Gateway: HPC, các zonal ECU, DBC của từng ECU, routing table. |
+| `ZonalNetwork_report.xlsx` | Báo cáo: message trên từng bus, các dòng routing table, Com trên Ethernet, lỗi. |
+
+Xong, tool hỏi có mở `ZonalNetwork.json` trong cửa sổ CAN Gateway không. Ở đó: nhập IP / port còn thiếu (hoặc lấy từ
+bảng Ethernet node), chọn project DaVinci (base) của từng zonal ECU, rồi sinh file gateway như bình thường.
+
+**DBC của một bus:** các node trên bus, và zonal ECU đứng vào chỗ của gateway cũ (đổi tên node gateway thành tên zonal
+ECU, attribute `ECU` = tên zonal ECU để bộ convert DBC của Vector tạo đúng một ECU instance).
+
+- Message các node trên bus gửi: node trên bus vẫn nhận như cũ; zonal ECU nhận khi message phải đi ra khỏi bus (sang bus
+  khác, ECU Ethernet khác, node đã merge, hoặc gateway cũ có dùng nó).
+- Message zonal ECU gửi lên bus: route từ bus khác / ECU Ethernet khác, phần mềm của node đã merge vào zonal ECU gửi,
+  message riêng của gateway cũ (giờ từ HPC), message gateway cũ ghép từ signal.
+- Mỗi message giữ CAN ID, layout, attribute, comment, value table của file DBC cũ nó đến từ. Phần đầu file (định nghĩa
+  attribute, attribute của network) lấy từ DBC của bus cũ mà bus mới được tạo ra; `DBName` = tên bus mới; bus CAN FD
+  có `BusType` = `CAN FD`.
+- Mỗi zonal ECU chỉ gửi **một** NM message trên một bus (luật của bộ convert DBC): giữ NM của bus cũ cùng tên, NM khác
+  bỏ (cảnh báo), node nhận của nó nhận NM được giữ.
+
+**Routing table mới:** route giữa các bus CAN của zonal ECU, trong một zonal ECU (CAN → CAN) hoặc từ zonal ECU này sang
+zonal ECU kia (qua Ethernet): dòng message, hoặc dòng signal khi gateway cũ ghép message từ signal. Route từ / tới bus
+của HPC không cần dòng nào (luật của cửa sổ CAN Gateway, bên dưới).
+
+**File network:** luật của cửa sổ CAN Gateway: message zonal ECU nhận trên CAN cũng gửi lên HPC; message zonal ECU gửi
+ra CAN lấy từ HPC, trừ khi routing table ghi nguồn khác. Thêm theo từng message:
+
+| Message zonal ECU gửi ra CAN | Trong file network |
+|---|---|
+| Phần mềm của node đã merge vào chính zonal ECU đó gửi | không route (Com của ECU: DaVinci tạo Tx PDU khi import DBC) |
+| Từ node đã merge vào zonal ECU khác | ETH → CAN từ zonal ECU đó |
+| Từ mạng LIN (chưa có LDF) | không route (để sau) |
+
+Message zonal ECU nhận mà một node đã merge vào zonal ECU khác cần: CAN → ETH tới zonal ECU đó và HPC.
+
+**Sinh lại:** nếu `ZonalNetwork.json` đã có, những gì bạn chỉnh trong cửa sổ CAN Gateway được giữ: IP, port, MAC,
+socket, project / output / tên của từng ECU, kênh và tuỳ chọn của từng DBC, cài đặt message bạn tự đặt, routes, links,
+ECU đang chọn. Cài đặt message do tool sinh (đánh dấu `"migration": true`) được tính lại.
+
+**Chưa sinh ở bước này** (có trong báo cáo):
+
+- Com PDU trên Ethernet của node đã merge vào zonal ECU (sheet *Ethernet Com*): làm bằng ETH Database.
+- Bus LIN, HPC.
+- Một bus mới không tạo từ bus cũ nào: header lấy từ DBC cũ có nhiều message nhất; kiểm tra attribute baud rate
+  (nhất là CAN FD) trước khi import.
+- Gateway cũ ghép message B từ A mà giờ A và B ở cùng một bus: routing table không có dòng nguồn = đích trên cùng
+  network (cảnh báo), cấu hình tay.
+
+## 5. Báo cáo Excel
 
 **Excel report…** ghi file `.xlsx`. Có thể lọc bằng autofilter; dòng có lỗi màu đỏ.
 
@@ -143,25 +201,29 @@ Trong tab:
 
 4 sheet cuối chỉ có khi đã có Ethernet node (tab 2).
 
-## 5. File cài đặt (`.json`)
+## 6. File cài đặt (`.json`)
 
 *Save* lưu: các DBC, routing table, tên gateway, cột chọn tay (`columns`), `ethernet` (tên, role `hpc`/`zonal`),
 `can_buses` (tên, `ecu`, `old`, `fd`), `dropped` (bus cũ đã bỏ), `places` (node → `merge:<ECU>` / `bus:<bus>` /
 `ignore`).
 
-## 6. Command line
+## 7. Command line
 
 ```
 python -m ecucstudio gateway migrate flow power.dbc chassis.dbc body.dbc -t routing.xlsx ^
        --column PowerCAN=PwrCAN -o flow.xlsx --save migration.json -v
 python -m ecucstudio gateway migrate flow migration.json          (report: migration_flow.xlsx)
+python -m ecucstudio gateway migrate generate migration.json [-o folder] [--force]
 python -m ecucstudio gateway migrate gui [migration.json]
 ```
+
+`generate` ghi các file của mục 4 (mặc định vào `migration_zonal`); còn lỗi ở tab 3 thì không ghi gì, trừ khi có
+`--force`.
 
 `-g NODE` để nhập tên gateway (lặp lại hoặc liệt kê bằng dấu phẩy). `-v` in từng message và nơi nhận. Khi file có
 Ethernet node, lệnh in thêm phần mạng mới (mỗi Ethernet node làm gì, lỗi) và báo cáo có thêm các sheet mạng mới.
 
-## 7. Lỗi thường gặp
+## 8. Lỗi thường gặp
 
 | Thông báo | Cách xử lý |
 |---|---|
@@ -175,3 +237,8 @@ Ethernet node, lệnh in thêm phần mạng mới (mỗi Ethernet node làm gì
 | `… has no place` | Node chưa có chỗ (bus cũ của nó đã bị bỏ, hoặc chưa có HPC cho gateway cũ): right-click node trong tab 2. Node nằm trên nhiều bus cũ (ví dụ node giữ chỗ có trong mọi DBC) chỉ cần một bus cũ bị bỏ là không có chỗ ở bus đó: *Ignore for now* nếu nó không phải ECU thật. |
 | `CAN id 0x… twice on X` | Hai message cùng CAN ID trên bus mới X: chuyển một node sang bus khác, hoặc đổi CAN ID trong DBC. |
 | `… comes from the classic CAN bus …: on the CAN FD bus … it must tolerate CAN FD frames` | Kiểm tra phần cứng của node đó (CAN FD tolerant), hoặc để node trên bus classic. |
+| `CAN bus X: M is sent by A and should also be sent by B: A kept` | Hai nơi cùng gửi một message lên bus mới X (ví dụ node trên bus và zonal ECU). Kiểm tra mạng cũ; giữ bên gửi đầu tiên. |
+| `CAN bus X: Z sends one NM message: … not written` | Bus X ghép từ nhiều bus cũ, mỗi bus có NM riêng của gateway cũ. Chỉ giữ một NM (mục 4). |
+| `… a routing table row cannot have one network as source and destination` | Gateway cũ ghép message từ signal của message khác, giờ cả hai ở cùng bus: cấu hình signal gateway tay trong DaVinci. |
+| `M goes to another zonal ECU (routing table) and to Z (merged node): add Z by hand …` | Cửa sổ CAN Gateway lấy đích Ethernet của M từ routing table: trong đó thêm Z vào đích của M (CAN → ETH). |
+| `IPv4 address / port not known yet for …` | Nhập trong cửa sổ CAN Gateway (*1 Network*) hoặc bảng Ethernet node. |

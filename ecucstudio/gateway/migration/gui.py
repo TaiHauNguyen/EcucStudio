@@ -10,7 +10,8 @@
                       internal …), what each Ethernet node does, the checks of the new CAN buses
 
 The old network is read again after a change of step 1 (in the background); step 2 changes only plan the new paths
-again. Excel report…: every table as an .xlsx file.
+again. Excel report…: every table as an .xlsx file. Generate files…: the DBC file of every CAN bus of the zonal
+ECUs, the new routing table and the network file of the CAN Gateway window (generate.py), which it can open.
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from ...gui.theme import init_style
 from ...gui.widgets import FilterEntry
 from .. import nodes as eth_nodes
 from ..ethdb.gui import _edit_cell, _error_lines, _settings, _tree
-from . import asis, report, tobe
+from . import asis, generate, report, tobe
 from .config import BUS, HPC, IGNORE, MERGE, ZONAL, MigrationConfig
 
 TITLE = "Zonal Migration"
@@ -202,7 +203,8 @@ class MigrationWindow:
             ttk.Button(tb, text=text, command=cmd).pack(side="left", padx=(0, 4))
         self.file_label = ttk.Label(tb, text="", foreground="#555555")
         self.file_label.pack(side="left", padx=12)
-        ttk.Button(tb, text="Excel report…", command=self.export).pack(side="right")
+        ttk.Button(tb, text="Generate files…", command=self.generate_files).pack(side="right")
+        ttk.Button(tb, text="Excel report…", command=self.export).pack(side="right", padx=(0, 4))
         hint = tk.Frame(w, background=_HINT_BG)
         hint.pack(fill="x", padx=8)
         tk.Label(hint, text="Next step:", background=_HINT_BG, font=("Segoe UI", 9, "bold")).pack(
@@ -820,8 +822,8 @@ class MigrationWindow:
             tab, text = 2, (f"3 New paths: {len(plan.problems)} problem(s): the bus checks and Show 'With a "
                             f"problem' (or the sheet Problems of the Excel report).")
         else:
-            tab, text = 2, ("3 New paths: check what each Ethernet node does and the new paths; Excel report… to "
-                            "keep it.")
+            tab, text = 2, ("3 New paths: check what each Ethernet node does and the new paths; then Generate files… "
+                            "(DBC files, routing table and network of the zonal ECUs).")
         self._hint_tab = tab
         self.hint_text.configure(text=text)
 
@@ -1049,6 +1051,59 @@ class MigrationWindow:
             os.startfile(out)            # type: ignore[attr-defined]  # Windows: open it
         except (AttributeError, OSError):
             pass
+
+
+    # ------------------------------------------------------------------ step 3: the files of the new network
+    def generate_files(self):
+        if self.rep is None or not self.rep.buses or self.plan is None or not self.cfg.ethernet:
+            messagebox.showinfo(TITLE, "First the old network (1) and the zonal network (2).", parent=self.win)
+            return
+        if self._busy:
+            self.log("Still reading the files, try again in a moment.", "warning")
+            return
+        if (self.dirty or not self.cfg.path) and not self.save():
+            return
+        folder = generate.default_folder(self.cfg)
+        force = False
+        if self.plan.problems:
+            force = messagebox.askyesno(
+                TITLE, f"The new network has {len(self.plan.problems)} problem(s) (3 New paths). The messages with a "
+                       f"problem are left out.\n\nWrite the files anyway?", icon="warning", parent=self.win)
+            if not force:
+                return
+        try:
+            table = eth_nodes.load(_settings())
+        except Exception:               # no settings: addresses are entered in the CAN Gateway window
+            table = []
+        self.win.configure(cursor="watch")
+        self.win.update_idletasks()
+        try:
+            g = generate.generate(self.cfg, self.rep, self.plan, folder, table, force)
+        except Exception as exc:        # shown in the log
+            lines = _error_lines(exc)
+            self.log("[ERROR] " + lines[0], "error")
+            for line in lines[1:]:
+                self.log("        " + line, "error")
+            return
+        finally:
+            self.win.configure(cursor="")
+        for tag, items in (("error", g.problems), ("warning", g.warnings)):
+            for p in items[:15]:
+                self.log(f"[{'PROBLEM' if tag == 'error' else 'WARNING'}] {p}", tag)
+            if len(items) > 15:
+                self.log(f"  (+{len(items) - 15} more: sheet Problems of {generate.REPORT_NAME})", tag)
+        if not g.network_path:
+            return
+        for i in g.infos:
+            self.log("[INFO] " + i)
+        self.log(f"Files of the new network in {g.folder}: " + ", ".join(
+            os.path.basename(p) for p in [*g.dbc_files.values(), g.table_path, g.network_path, g.report_path]))
+        self.log(g.summary())
+        if messagebox.askyesno(TITLE, f"{g.summary()}.\n\nOpen the new network in the CAN Gateway window? It "
+                                      f"generates the gateway file of each zonal ECU for DaVinci.",
+                               parent=self.win):
+            from ..app import open_app
+            open_app(self.win, g.network_path)
 
 
 def open_migration(master: tk.Misc | None = None, path: str | None = None):

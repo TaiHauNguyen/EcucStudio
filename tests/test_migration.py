@@ -417,5 +417,187 @@ class ZonalTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+@unittest.skipUnless(HAVE_CANTOOLS and HAVE_OPENPYXL, "cantools / openpyxl is not installed")
+class GenerateTest(unittest.TestCase):
+    """Step 3: the DBC files, the routing table and the network file of the zonal ECUs."""
+
+    @classmethod
+    def setUpClass(cls):
+        from ecucstudio.gateway import nodes as node_table
+        from ecucstudio.gateway.migration import generate
+        cls.gen = generate
+        cls.tmp = tempfile.mkdtemp()
+        cls.cfg, cls.rep = zonal_config()
+        cls.cfg.path = os.path.join(cls.tmp, "Zonal.json")
+        cls.plan = tobe.plan(cls.cfg, cls.rep)
+        cls.table = [node_table.EthNode("Central", "", "10.0.0.1", 50000, "hpc"),
+                     node_table.EthNode("ZoneA", "", "10.0.0.2", 50000, "zonal"),
+                     node_table.EthNode("ZoneB", "", "10.0.0.3", 50000, "zonal")]
+        cls.g = generate.generate(cls.cfg, cls.rep, cls.plan, "", cls.table, force=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def db(self, bus):
+        from ecucstudio.gateway import dbcread
+        return dbcread.load(self.g.dbc_files[bus])
+
+    def msg(self, db, name):
+        return next((m for m in db.messages if m.name == name), None)
+
+    def test_refused_with_problems(self):
+        g = self.gen.generate(self.cfg, self.rep, self.plan, os.path.join(self.tmp, "not"), [])
+        self.assertTrue(g.problems[0].startswith("The new network has 1 problem(s)"), g.problems)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "not")))
+
+    def test_files(self):
+        g = self.g
+        self.assertEqual(g.folder, os.path.join(self.tmp, "Zonal_zonal"))
+        self.assertEqual(sorted(os.path.basename(p) for p in g.dbc_files.values()),
+                         ["BodyCAN.dbc", "Chassis_CAN.dbc", "PowerCAN.dbc", "ZoneB_Extra.dbc"])
+        self.assertEqual(g.problems, ["The new network has 1 problem(s) (3 New paths): solve them first"])
+        self.assertEqual(g.warnings, [])
+        wb = openpyxl.load_workbook(g.report_path, read_only=True)
+        self.assertEqual(wb.sheetnames, ["Summary", "New CAN messages", "Routing table", "Ethernet Com", "Problems"])
+        wb.close()
+
+    def test_dbc_body(self):
+        db = self.db("BodyCAN")
+        self.assertEqual((db.name, db.nodes), ("BodyCAN", ["LampCtl", "ZoneB"]))
+        self.assertEqual([(m.name, m.senders) for m in db.messages],
+                         [("SteerAngle", ["ZoneB"]), ("DoorState", ["ZoneB"]), ("LampCmd", ["ZoneB"]),
+                          ("DoorToLamp", ["ZoneB"])])
+        self.assertEqual(self.msg(db, "SteerAngle").receivers, ["LampCtl"])
+        self.assertEqual(self.msg(db, "DoorState").cycle_ms, 100)     # attributes of the old file kept
+
+    def test_dbc_moved_node_on_new_fd_bus(self):
+        db = self.db("ZoneB_Extra")
+        self.assertEqual((db.name, db.fd_bus, db.nodes), ("ZoneB_Extra", True, ["Telematics", "ZoneB"]))
+        self.assertEqual((self.msg(db, "TeleStatus").senders, self.msg(db, "TeleStatus").receivers),
+                         (["Telematics"], ["ZoneB"]))                  # the zonal ECU sends it on to the HPC
+        self.assertEqual(self.msg(db, "GwBodyInfo").senders, ["ZoneB"])   # built by the old gateway: Com now
+
+    def test_dbc_gateway_and_ignored_node_gone(self):
+        db = self.db("PowerCAN")
+        self.assertEqual(db.nodes, ["Battery", "ZoneA"])
+        self.assertEqual([m.name for m in db.messages], ["BattState", "PwrToGw", "NM_Battery"])
+        self.assertEqual(self.msg(db, "BattState").receivers, ["ZoneA"])
+        self.assertEqual(self.msg(db, "PwrToGw").senders, ["ZoneA"])
+        db = self.db("Chassis_CAN")
+        self.assertEqual(sorted(self.msg(db, "BrakeInfo").receivers), ["Steering", "ZoneA"])
+
+    def test_frames_and_gateway_texts(self):
+        rows = {(r[0], r[3]): r for r in self.gen.frame_rows(self.g)}
+        self.assertEqual(rows[("BodyCAN", "DoorState")][8], "Com TX (merged node), not routed")
+        self.assertEqual(rows[("BodyCAN", "SteerAngle")][7], "SteerAngle @ Chassis_CAN (Ethernet from ZoneA)")
+        self.assertEqual(rows[("PowerCAN", "BattState")][8], "CAN->ETH (HPC), ZoneB / CAN->CAN")
+        self.assertEqual([(e.ecu, e.action, e.message) for e in self.g.eth_com],
+                         [("ZoneB", tobe.A_RX_ETH, "BattState"), ("ZoneB", tobe.A_RX_ETH, "GwOwnBody"),
+                          ("ZoneB", tobe.A_TX_ETH, "DoorState")])
+
+    def test_routing_table(self):
+        from ecucstudio.gateway import routing_table
+        t = routing_table.read(self.g.table_path)
+        self.assertEqual((t.networks, t.warnings), (["PowerCAN", "Chassis_CAN", "BodyCAN", "ZoneB_Extra"], []))
+        self.assertEqual([(r.routing, r.signal, r.src_msg, r.src_id, r.source, r.dests, r.target_msg,
+                           r.target_signal, r.dst_id, r.problems) for r in t.rows],
+                         [("signal", "BrakePressed", "BrakeInfo", 0x200, "Chassis_CAN", ["PowerCAN"], "PwrToGw",
+                           "BrakePressed", 0x130, []),
+                          ("message", "", "SteerAngle", 0x210, "Chassis_CAN", ["BodyCAN", "ZoneB_Extra"],
+                           "SteerAngle", "", 0x210, [])])
+
+    def test_network_plans(self):
+        from ecucstudio.gateway import zonal
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        from ecucstudio.gateway.topology.planner import make_topology_plan
+        t = TopologyConfig.load(self.g.network_path)
+        self.assertEqual(([e.name for e in t.ecus], t.default_peer, t.peers[0].ip), (["ZoneA", "ZoneB"], "Central",
+                                                                                     "10.0.0.1"))
+        self.assertEqual(os.path.basename(t.routing_table), self.gen.TABLE_NAME)
+        bodies = {os.path.basename(b.dbc): b for e in t.ecus for b in e.gateway.buses}
+        self.assertEqual(bodies["BodyCAN.dbc"].messages["DoorState"]["enabled"], False)
+        self.assertEqual(bodies["PowerCAN.dbc"].messages["BattState"]["eth_peers"], ["ZoneB", "Central"])
+        routes = {}
+        for target in ("ZoneA", "ZoneB"):
+            t.target = target
+            plan = make_topology_plan(zonal.planning_config(t))
+            self.assertEqual(plan.errors, [])
+            routes.update({(r.direction, r.bus.name, r.message.name): r for r in plan.plans[target].routes})
+        r = routes[("CAN->ETH", "PowerCAN", "BattState")]   # also to the zonal ECU of a merged receiver
+        self.assertEqual((r.enabled, r.peers), (True, ["ZoneB", "Central"]))
+        r = routes[("ETH->CAN", "BodyCAN", "SteerAngle")]   # from the other zonal ECU (routing table)
+        self.assertEqual((r.enabled, r.peers), (True, ["ZoneA"]))
+        self.assertFalse(routes[("ETH->CAN", "BodyCAN", "DoorState")].enabled)     # Com of the merged node
+        self.assertEqual(routes[("ETH->CAN", "BodyCAN", "LampCmd")].peers, ["Central"])
+
+    def test_again_keeps_user_settings(self):
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        folder = os.path.join(self.tmp, "again")
+        g = self.gen.generate(self.cfg, self.rep, self.plan, folder, [], force=True)
+        t = TopologyConfig.load(g.network_path)
+        za = t.ecu("ZoneA")
+        za.ip, za.gateway.base = "10.1.1.2", os.path.join(folder, "ZoneA.dpa")
+        za.gateway.buses[0].messages["BattState"]["header_id"] = "0x1100"        # edited, still the generator's
+        za.gateway.buses[0].messages["PwrToGw"] = {"enabled": False}             # the user's own
+        za.gateway.buses[0].baudrate = 250000
+        t.target = "ZoneB"
+        t.save()
+        g = self.gen.generate(self.cfg, self.rep, self.plan, folder, [], force=True)
+        self.assertIn("ZonalNetwork.json existed: the settings made in the CAN Gateway window are kept", g.infos)
+        t = TopologyConfig.load(g.network_path)
+        za = t.ecu("ZoneA")
+        self.assertEqual((za.ip, os.path.basename(za.gateway.base), t.target), ("10.1.1.2", "ZoneA.dpa", "ZoneB"))
+        b = za.gateway.buses[0]
+        self.assertEqual((b.baudrate, b.messages["PwrToGw"]), (250000, {"enabled": False}))
+        self.assertNotIn("header_id", b.messages["BattState"])
+
+    def test_one_nm_message_per_bus(self):
+        a = _dbc(os.path.join(self.tmp, "na.dbc"), "BusA", ["Ecu1", "GW_A"], [
+            (0x100, "Ecu1Status", "Ecu1", "GW_A"), (0x500, "NM_Ecu1", "Ecu1", "GW_A"),
+            (0x501, "NM_GwA", "GW_A", "Ecu1")])
+        b = _dbc(os.path.join(self.tmp, "nb.dbc"), "BusB", ["Ecu2", "GW_B"], [
+            (0x200, "Ecu2Status", "Ecu2", "GW_B"), (0x100, "Ecu1Status", "GW_B", "Ecu2"),
+            (0x503, "NM_Ecu2", "Ecu2", "GW_B"), (0x502, "NM_GwB", "GW_B", "Ecu2")])
+        cfg = MigrationConfig(dbcs=[a, b], gateways=["GW_A", "GW_B"], ethernet=[EthNode("Hpc", "hpc"),
+                                                                                  EthNode("Zone1")])
+        rep = cfg.analyze()
+        olds = tobe.old_bus_names(rep)
+        cfg.materialize(olds)
+        cfg.bus("BusA", olds).ecu = "Zone1"
+        cfg.remove_bus("BusB", olds)
+        cfg.set_place(["Ecu2"], "bus:BusA")
+        g = self.gen.generate(cfg, rep, tobe.plan(cfg, rep), os.path.join(self.tmp, "nm"), [], force=True)
+        db = self.db_of(g, "BusA")
+        self.assertEqual(db.nodes, ["Ecu1", "Ecu2", "Zone1"])
+        self.assertEqual([(m.name, m.senders) for m in db.messages if m.name.startswith("NM_")],
+                         [("NM_Ecu1", ["Ecu1"]), ("NM_GwA", ["Zone1"]), ("NM_Ecu2", ["Ecu2"])])
+        self.assertEqual(self.msg(db, "NM_GwA").receivers, ["Ecu1", "Ecu2"])
+        self.assertEqual(self.msg(db, "Ecu1Status").receivers, ["Ecu2"])     # routed only to BusB before: direct now
+        self.assertTrue(any("NM_GwB (from BusB) not written" in w for w in g.warnings), g.warnings)
+
+    def test_merged_receiver_in_third_zonal_ecu(self):
+        cfg, rep = zonal_config(Telematics="merge:ZoneC")
+        cfg.add_eth("ZoneC")
+        g = self.gen.build(cfg, rep, tobe.plan(cfg, rep))
+        self.assertEqual(g.frames["Chassis_CAN"]["SteerAngle"].eth_to, ["ZoneC"])
+        self.assertIn("CAN bus Chassis_CAN: SteerAngle goes to another zonal ECU (routing table) and to ZoneC (merged "
+                      "node): add ZoneC by hand in the CAN Gateway window", g.warnings)
+
+    def db_of(self, g, bus):
+        from ecucstudio.gateway import dbcread
+        return dbcread.load(g.dbc_files[bus])
+
+    def test_cli(self):
+        from ecucstudio.gateway.cli import main
+        p = os.path.join(self.tmp, "cli.json")
+        MigrationConfig.from_dict(self.cfg.to_dict()).save(p)
+        out = os.path.join(self.tmp, "cli_out")
+        self.assertEqual(main(["migrate", "generate", p, "-o", out]), 1)          # problems: nothing written
+        self.assertFalse(os.path.exists(out))
+        self.assertEqual(main(["migrate", "generate", p, "-o", out, "--force"]), 0)
+        self.assertTrue(os.path.isfile(os.path.join(out, "ZonalNetwork.json")))
+
+
 if __name__ == "__main__":
     unittest.main()
