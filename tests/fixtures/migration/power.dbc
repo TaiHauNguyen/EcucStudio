@@ -1,0 +1,54 @@
+VERSION ""
+
+
+NS_ :
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	BA_DEF_DEF_
+
+BS_:
+
+BU_: Battery Inverter CGW
+
+BO_ 256 BattState: 8 Battery
+ SG_ BattSoc : 0|8@1+ (1,0) [0|0] "" Inverter,CGW
+ SG_ BattVolt : 8|16@1+ (1,0) [0|0] "" Inverter,CGW
+
+BO_ 272 InvStatus: 4 Inverter
+ SG_ InvTemp : 0|8@1+ (1,0) [0|0] "" Battery
+
+BO_ 288 PwrMode: 2 Inverter
+ SG_ Mode : 0|4@1+ (1,0) [0|0] "" CGW
+
+BO_ 304 PwrToGw: 2 CGW
+ SG_ BrakePressed : 0|1@1+ (1,0) [0|0] "" Battery
+ SG_ GwCounter : 8|8@1+ (1,0) [0|0] "" Inverter
+
+BO_ 1280 NM_Battery: 8 Battery
+ SG_ NmBattery : 0|8@1+ (1,0) [0|0] "" Inverter,CGW
+
+BO_ 1952 Diag_Inverter_Req: 8 CGW
+ SG_ DiagData : 0|8@1+ (1,0) [0|0] "" Inverter
+
+
+BA_DEF_  "DBName" STRING ;
+BA_DEF_  "BusType" STRING ;
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 65535;
+BA_DEF_ BO_  "NmAsrMessage" ENUM  "No","Yes";
+BA_DEF_ BO_  "DiagRequest" ENUM  "No","Yes";
+BA_DEF_DEF_  "DBName" "";
+BA_DEF_DEF_  "BusType" "CAN";
+BA_DEF_DEF_  "GenMsgCycleTime" 0;
+BA_DEF_DEF_  "NmAsrMessage" "No";
+BA_DEF_DEF_  "DiagRequest" "No";
+BA_ "DBName" "PowerCAN";
+BA_ "GenMsgCycleTime" BO_ 256 100;
+BA_ "GenMsgCycleTime" BO_ 272 100;
+BA_ "GenMsgCycleTime" BO_ 288 100;
+BA_ "GenMsgCycleTime" BO_ 304 100;
+BA_ "GenMsgCycleTime" BO_ 1280 100;
+BA_ "GenMsgCycleTime" BO_ 1952 100;
+BA_ "NmAsrMessage" BO_ 1280 1;
+BA_ "DiagRequest" BO_ 1952 1;

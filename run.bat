@@ -8,7 +8,8 @@ rem   run.bat editor [network.arxml]      CAN-Ethernet gateway editor
 rem   run.bat topology [topology.json]    CAN gateway topology (several ECUs)
 rem   run.bat ethdb [network.json]        ETH database: DBC messages of merged nodes as Com PDUs on Ethernet
 rem   run.bat dbcmerge [merge.json]       DBC merge: several DBC nodes become one node, internal messages removed
-rem   run.bat debug [gateway^|editor^|topology^|ethdb^|dbcmerge] ... the same, but in this window: every message is shown here
+rem   run.bat migrate [migration.json]    Zonal migration: message flow of the old network (DBC + routing table)
+rem   run.bat debug [gateway^|editor^|topology^|ethdb^|dbcmerge^|migrate] ... the same, but in this window: every message is shown here
 rem Checks Python and the required packages first and shows every problem in this window, then
 rem starts the window and waits until it is really on the screen. Startup messages are also written
 rem to %LOCALAPPDATA%\EcucStudio\ecucstudio.log
@@ -26,6 +27,7 @@ if /i "%~1"=="editor" set "MODE=editor"
 if /i "%~1"=="topology" set "MODE=topology"
 if /i "%~1"=="ethdb" set "MODE=ethdb"
 if /i "%~1"=="dbcmerge" set "MODE=dbcmerge"
+if /i "%~1"=="migrate" set "MODE=migrate"
 if not "%MODE%"=="gui" shift
 set "ARG=%~1"
 set "QARG="
@@ -36,6 +38,7 @@ if "%MODE%"=="editor" set "CMDARGS=-m ecucstudio gateway editor"
 if "%MODE%"=="topology" set "CMDARGS=-m ecucstudio gateway topology gui"
 if "%MODE%"=="ethdb" set "CMDARGS=-m ecucstudio gateway ethdb gui"
 if "%MODE%"=="dbcmerge" set "CMDARGS=-m ecucstudio gateway dbcmerge gui"
+if "%MODE%"=="migrate" set "CMDARGS=-m ecucstudio gateway migrate gui"
 
 rem --- 1. find a real Python (the Microsoft Store alias "python" does not count)
 set "PY="

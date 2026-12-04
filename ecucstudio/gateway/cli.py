@@ -512,6 +512,8 @@ def main(argv=None):
     add_ethdb(sub)
     from .dbcmerge.cli import add_parser as add_dbcmerge
     add_dbcmerge(sub)
+    from .migration.cli import add_parser as add_migrate
+    add_migrate(sub)
     a = ap.parse_args(argv)
     if not getattr(a, "fn", None):
         return cmd_gui(argparse.Namespace(config=None))

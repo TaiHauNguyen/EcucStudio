@@ -189,6 +189,8 @@ class GatewayApp:
         m.add_command(label="Topology window (this network, every setting)…", command=self.open_topology_window)
         m.add_command(label="Generator for one ECU (classic)…", command=self.open_classic)
         m.add_command(label="Gateway Editor (edit a gateway file)…", command=self.open_editor)
+        m.add_separator()
+        m.add_command(label="Zonal Migration: message flow of the old network…", command=self.open_migration)
         adv["menu"] = m
         adv.pack(side="right")
         ttk.Button(tb, text="ETH Database…", command=self.open_ethdb).pack(side="right", padx=6)
@@ -1105,6 +1107,12 @@ class GatewayApp:
         """DBC merge: several DBC nodes become one node, messages that became internal are not written."""
         from .dbcmerge.gui import open_dbcmerge
         open_dbcmerge(self.win)
+
+    def open_migration(self):
+        """Zonal migration, step 1: where every message of the old (domain) network starts, which gateway routes it,
+        where it ends (DBC files + routing table of the old gateway)."""
+        from .migration.gui import open_migration
+        open_migration(self.win)
 
     def open_classic(self):
         from .gui import open_window

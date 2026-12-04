@@ -1,0 +1,44 @@
+VERSION ""
+
+
+NS_ :
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	BA_DEF_DEF_
+
+BS_:
+
+BU_: Radio Telematics CGW
+
+BO_ 256 BattState: 8 CGW
+ SG_ BattSoc : 0|8@1+ (1,0) [0|0] "" Radio
+ SG_ BattVolt : 8|16@1+ (1,0) [0|0] "" Radio
+
+BO_ 528 SteerAngle: 4 CGW
+ SG_ Angle : 0|16@1- (1,0) [0|0] "" Telematics,CGW
+
+BO_ 784 LampReq: 1 Radio
+ SG_ LampOn : 0|1@1+ (1,0) [0|0] "" CGW
+
+BO_ 1024 GwBodyInfo: 2 CGW
+ SG_ DoorOpen : 0|1@1+ (1,0) [0|0] "" Radio
+ SG_ DoorLocked : 1|1@1+ (1,0) [0|0] "" Telematics
+
+
+BA_DEF_  "DBName" STRING ;
+BA_DEF_  "BusType" STRING ;
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 65535;
+BA_DEF_ BO_  "NmAsrMessage" ENUM  "No","Yes";
+BA_DEF_ BO_  "DiagRequest" ENUM  "No","Yes";
+BA_DEF_DEF_  "DBName" "";
+BA_DEF_DEF_  "BusType" "CAN";
+BA_DEF_DEF_  "GenMsgCycleTime" 0;
+BA_DEF_DEF_  "NmAsrMessage" "No";
+BA_DEF_DEF_  "DiagRequest" "No";
+BA_ "DBName" "InfoCAN";
+BA_ "GenMsgCycleTime" BO_ 256 100;
+BA_ "GenMsgCycleTime" BO_ 528 100;
+BA_ "GenMsgCycleTime" BO_ 784 100;
+BA_ "GenMsgCycleTime" BO_ 1024 100;

@@ -1,0 +1,35 @@
+VERSION ""
+
+
+NS_ :
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	BA_DEF_DEF_
+
+BS_:
+
+BU_: Brake Steering CGW
+
+BO_ 512 BrakeInfo: 4 Brake
+ SG_ BrakePressed : 0|1@1+ (1,0) [0|0] "" Steering,CGW
+ SG_ BrakeTemp : 8|8@1+ (1,0) [0|0] "" Steering
+
+BO_ 528 SteerAngle: 4 Steering
+ SG_ Angle : 0|16@1- (1,0) [0|0] "" Brake,CGW
+
+
+BA_DEF_  "DBName" STRING ;
+BA_DEF_  "BusType" STRING ;
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 65535;
+BA_DEF_ BO_  "NmAsrMessage" ENUM  "No","Yes";
+BA_DEF_ BO_  "DiagRequest" ENUM  "No","Yes";
+BA_DEF_DEF_  "DBName" "";
+BA_DEF_DEF_  "BusType" "CAN";
+BA_DEF_DEF_  "GenMsgCycleTime" 0;
+BA_DEF_DEF_  "NmAsrMessage" "No";
+BA_DEF_DEF_  "DiagRequest" "No";
+BA_ "DBName" "Chassis_CAN";
+BA_ "GenMsgCycleTime" BO_ 512 100;
+BA_ "GenMsgCycleTime" BO_ 528 100;
