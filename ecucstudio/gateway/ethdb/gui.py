@@ -23,9 +23,10 @@ from ...gui.theme import init_style
 from ...gui.widgets import FilterEntry
 from .. import nodes as eth_nodes
 from ..base import SCHEMAS
+from ..dbcread import bus_name
 from .config import EthDbConfig, EthDbNode
 from .planner import (RX, TX, Source, collection_text, dbc_ecu, from_table, make_plan, next_address,
-                      nodes_from_dbc, search, suggest_members)
+                      nodes_from_dbc, prune, search, suggest_members)
 from .writer import generate
 
 TITLE = "ETH Database"
@@ -48,6 +49,13 @@ def _first_line(exc) -> str:
     lines = [x for x in str(exc).splitlines() if x.strip()]
     more = f"  (+{len(lines) - 1} more lines)" if len(lines) > 1 else ""
     return (lines[0] if lines else type(exc).__name__) + more
+
+
+def _error_lines(exc, limit: int = 30) -> list[str]:
+    """Every line of an error (the converter gives one per problem), at most *limit*."""
+    lines = [x for x in str(exc).splitlines() if x.strip()] or [type(exc).__name__]
+    more = [f"  (+{len(lines) - limit} more lines)"] if len(lines) > limit else []
+    return lines[:limit] + more
 
 
 def _node_table() -> list:
@@ -451,7 +459,8 @@ class EthDbWindow:
         w = self.win
         tb = ttk.Frame(w, padding=(8, 6))
         tb.pack(fill="x")
-        for text, cmd in (("Open…", self.open_dialog), ("Save", self.save), ("Options…", self.options)):
+        for text, cmd in (("New", self.new), ("Open…", self.open_dialog), ("Save", self.save),
+                          ("Options…", self.options)):
             ttk.Button(tb, text=text, command=cmd).pack(side="left", padx=(0, 4))
         self.file_label = ttk.Label(tb, text="", foreground="#555555")
         self.file_label.pack(side="left", padx=12)
@@ -553,7 +562,8 @@ class EthDbWindow:
         self.log_text.insert("end", text + "\n", tag or ())
         self.log_text.see("end")
 
-    def _run(self, label, fn, done):
+    def _run(self, label, fn, done, failed=None):
+        """Run *fn* in the background, then *done(result)*; on an error log it and call *failed()*."""
         if self._busy:
             return
         self._busy = True
@@ -562,22 +572,27 @@ class EthDbWindow:
 
         def work():
             try:
-                self._q.put((done, fn(), None))
+                self._q.put((done, failed, fn(), None))
             except Exception as exc:            # shown in the log
-                self._q.put((done, None, (exc, traceback.format_exc())))
+                self._q.put((done, failed, None, (exc, traceback.format_exc())))
         threading.Thread(target=work, daemon=True).start()
         self.win.after(100, self._poll)
 
     def _poll(self):
         try:
-            done, result, err = self._q.get_nowait()
+            done, failed, result, err = self._q.get_nowait()
         except queue.Empty:
             self.win.after(100, self._poll)
             return
         self._busy = False
         self.win.configure(cursor="")
         if err:
-            self.log("[ERROR] " + _first_line(err[0]), "error")
+            lines = _error_lines(err[0])
+            self.log("[ERROR] " + lines[0], "error")
+            for line in lines[1:]:
+                self.log("        " + line, "error")
+            if failed:
+                failed()
             return
         done(result)
 
@@ -594,15 +609,30 @@ class EthDbWindow:
             self.replan()
 
     def ask_save(self) -> bool:
-        if not self.dirty or not (self.cfg.dbcs or self.cfg.nodes):
+        if not self.dirty or not (self.cfg.dbcs or self.cfg.nodes or self.cfg.path):
             return True
         r = messagebox.askyesnocancel(TITLE, "Save the changes?", parent=self.win)
         if r is None:
             return False
         return self.save() if r else True
 
+    def new(self):
+        """Start again from nothing: no DBC files, no Ethernet ECUs, default options."""
+        if self._busy or not self.ask_save():
+            return
+        self.cfg = EthDbConfig()
+        self.src, self.plan, self.dirty = None, None, False
+        s = _settings()             # the window opens empty next time, until this one is saved
+        if s is not None and s.pop(SETTINGS_KEY, None):
+            try:
+                s.save()
+            except OSError:
+                pass
+        self.log("New ETH database: Add… the DBC files.")
+        self.refresh()
+
     def open_dialog(self):
-        if not self.ask_save():
+        if self._busy or not self.ask_save():
             return
         p = filedialog.askopenfilename(parent=self.win, title="Open",
                                        filetypes=[("ETH database settings", "*.json"), ("All files", "*.*")])
@@ -661,18 +691,51 @@ class EthDbWindow:
             self.changed()
 
     # ------------------------------------------------------------------ DBC files
+    def _wait(self) -> bool:
+        if self._busy:
+            self.log("Wait: the DBC files are being read.")
+        return self._busy
+
     def add_dbc(self):
+        """Add DBC files. A file of a bus that is already there (same DBName, e.g. its new version) replaces the
+        old file. When the files cannot be read (converter error), nothing is added."""
+        if self._wait():
+            return
         ps = filedialog.askopenfilenames(parent=self.win, title="DBC files",
                                          filetypes=[("DBC", "*.dbc"), ("All files", "*.*")])
         if not ps:
             return
-        have = self.cfg.dbc_paths()
-        seen = {os.path.normcase(p) for p in have}
-        self.cfg.dbcs = have + [os.path.abspath(p) for p in ps if os.path.normcase(os.path.abspath(p)) not in seen]
+        before, was_dirty = list(self.cfg.dbcs), self.dirty
+        files = self.cfg.dbc_paths()
+        for p in (os.path.abspath(x) for x in ps):
+            if any(os.path.normcase(p) == os.path.normcase(f) for f in files):
+                continue
+            try:
+                bus = bus_name(p)
+                old = next((f for f in files if os.path.isfile(f) and bus_name(f) == bus), "")
+            except OSError as exc:
+                self.log(f"[ERROR] {exc}", "error")
+                continue
+            if old:
+                files[files.index(old)] = p
+                self.log(f"{os.path.basename(p)} replaces {os.path.basename(old)}: both are the bus {bus} "
+                         f"(DBName), one DBC file per bus.")
+            else:
+                files.append(p)
+        if files == self.cfg.dbc_paths():
+            return
+        self.cfg.dbcs = files
         self.changed(replan=False)
-        self.load_source()
+
+        def undo():                 # keep the files that could be read
+            self.cfg.dbcs, self.dirty = before, was_dirty
+            self.log("The DBC files were not changed.", "error")
+            self.refresh()
+        self.load_source(failed=undo)
 
     def remove_dbc(self):
+        if self._wait():
+            return
         drop = set(self.dbc_list.curselection())
         if not drop:
             return
@@ -680,7 +743,7 @@ class EthDbWindow:
         self.changed(replan=False)
         self.load_source()
 
-    def load_source(self):
+    def load_source(self, failed=None):
         if not self.cfg.dbcs:
             self.src = None
             self.refresh()
@@ -690,10 +753,22 @@ class EthDbWindow:
         if not find(cfg.converter):
             self.log("[ERROR] The Vector DBC converter (LegacyDb2SystemDescrConverter.exe) was not found: "
                      "Options… → Vector DBC converter.", "error")
+            self.src = None
+            self.refresh()
             return
+
+        def not_read():             # the list shows the files; the messages are empty until they can be read
+            self.src = None
+            self.refresh()
 
         def done(src):
             self.src = src
+            gone, n = prune(self.cfg, src)
+            if gone or n:
+                self.log("Not in the DBC files any more, taken out: "
+                         + ", ".join(([f"DBC nodes {', '.join(gone)} (from their Ethernet ECUs)"] if gone else [])
+                                     + ([f"{n} message setting(s)"] if n else [])) + ".")
+                self.changed(replan=False)
             for n in src.notes:
                 if n.startswith("[error]"):
                     self.log("  converter: " + n, "error")
@@ -709,7 +784,7 @@ class EthDbWindow:
             elif suggest_members(self.cfg, src):
                 self.changed(replan=False)
             self.refresh()
-        self._run("Reading the DBC files", lambda: Source(cfg, log=lambda t: None), done)
+        self._run("Reading the DBC files", lambda: Source(cfg, log=lambda t: None), done, failed or not_read)
 
     # ------------------------------------------------------------------ Ethernet ECUs
     def _selected_ecus(self) -> list[str]:
