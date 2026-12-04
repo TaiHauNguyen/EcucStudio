@@ -128,8 +128,11 @@ class BusInput:
 @dataclass
 class HeaderSettings:
     extended_flag: bool = False     # always set bit 31 for extended CAN ids (AUTOSAR Can_IdType style)
-    flag_shift: int = 29            # older versions added collision flags k << 29 (bits a 29-bit CAN id never uses);
-                                    # such kept header ids become the CAN id again (a collision is an error now)
+    collision_flag: bool = False    # the same header id twice on one link: the later PDU gets a flag k << flag_shift
+                                    # (k = 1, 2, ...) instead of an error; off: error, and kept flagged ids (older
+                                    # versions) become the CAN id again
+    flag_shift: int = 29            # flag bits flag_shift..31 (bits a 29-bit CAN id never uses; bit 31 stays for
+                                    # extended ids with extended_flag)
 
 
 @dataclass

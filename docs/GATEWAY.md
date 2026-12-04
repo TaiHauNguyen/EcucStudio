@@ -40,7 +40,7 @@ cần làm tiếp (nút **Show** mở đúng trang). Mọi thứ lưu trong mộ
 | **1 Network** | các node Ethernet: một HPC và các ECU zonal (tên, MAC, IPv4, port base); VLAN, netmask. Mỗi node gửi **và** nhận trên port base của nó (một socket / node): A → B là `port A → port B`, ví dụ HPC 50100 → zone 50200 |
 | **2 CAN buses (DBC)** | *Add DBC files…* (chọn nhiều file một lần). Tool tìm node gateway và ECU của từng DBC (node trùng tên ECU, thuộc tính `ECU` của node, tên ECU là một từ của tên node, hoặc node đã gán ở DBC khác); double-click để sửa node / ECU / cột routing table. Dòng màu cam là chưa đủ |
 | **3 Routing table** | file Excel (hoặc CSV) của khách hàng. Bảng *Network columns*: cột mạng nào là bus nào của ECU nào; bảng *Rows*: mỗi dòng đi đường nào (CAN → CAN trong một ECU, ECU → ECU qua Ethernet, LIN, lỗi …), có ô lọc |
-| **4 Generate** | ECU cần sinh file, tên *ECU instance in DaVinci*, file ra, **PDU collection** của ECU đó (gom PDU CAN → ETH vào một gói UDP: timeout, buffer, gửi ngay message event / chu kỳ ngắn; mục 16); **Analyze**, **Generate**, **Message report**, **CANoe test** |
+| **4 Generate** | ECU cần sinh file, tên *ECU instance in DaVinci*, file ra, **PDU collection** của ECU đó (gom PDU CAN → ETH vào một gói UDP: timeout, buffer, gửi ngay message event / chu kỳ ngắn; mục 16), **cờ header ID khi trùng CAN ID** (*Same CAN id twice on one link …*, bảng header ID dưới đây); **Analyze**, **Generate**, **Message report**, **CANoe test** |
 
 **Node mặc định**: *Save as my default nodes* lưu danh sách node (kèm vai trò HPC) vào cài đặt người dùng
 (`%APPDATA%\EcucStudio\settings.json`), không vào file mạng; mạng mới (*New*) bắt đầu bằng danh sách đó, *Load my
@@ -56,7 +56,7 @@ default nodes* lấy lại. Đổi vai trò: chọn node → *Set as HPC*, hoặ
 | dòng signal giữa hai ECU | ECU nguồn gửi nguyên message tới ECU đích; signal gateway ở ECU đích (PDU Ethernet → signal CAN) **chưa được sinh**, report ghi `not supported` |
 | HW-Accelerator = 1 | vẫn route (bỏ tick ở trang 3 để để lại cho LLCE / PFE) |
 | message không có trong bảng | chỉ lên HPC / chỉ lấy từ HPC; giữa các ECU tool **không** tự ghép theo tên |
-| header ID | = CAN ID (đệm 0 lên 32 bit), duy nhất trên từng **cặp node gửi → node nhận**. Cùng CAN ID tới / từ node khác: không sao. Cùng CAN ID, cùng node gửi, cùng node nhận: **ERROR** (tool không tự thêm cờ), dòng route màu đỏ, Header note `conflict: …` |
+| header ID | = CAN ID (đệm 0 lên 32 bit), duy nhất trên từng **cặp node gửi → node nhận**. Cùng CAN ID tới / từ node khác: không sao. Cùng CAN ID, cùng node gửi, cùng node nhận: **ERROR** (mặc định), dòng route màu đỏ, Header note `conflict: …`. Bật **Same CAN id twice on one link: header id + a flag bit** (trang 4 Generate, theo ECU; cửa sổ một ECU: tab Options; JSON `"header": {"collision_flag": true}`): PDU đến sau nhận CAN ID + cờ `k << 29` (`0x20000000`, `0x40000000`, … — bit 29..31 mà CAN ID 29 bit không dùng; với *bit 31 for extended ids* chỉ bit 29..30), Header note `flag k: 0x… is used by …`, một WARNING liệt kê các header ID có cờ. PDU đến trước (hoặc giữ từ file trước / lock file) giữ CAN ID; header ID có cờ của file trước được giữ khi bật (tắt thì trở lại CAN ID). Header ID nhập tay không bao giờ được thêm cờ (trùng vẫn ERROR). **Node Ethernet đầu kia phải dùng đúng header ID có cờ** (cột Header ID / Message report; ECU sinh bằng ETH Database: nhập header ID đó bằng tay) |
 | cùng CAN ID trên nhiều bus, cùng node gửi (ETH → CAN) | là **một** message: một PDU Ethernet, một header ID, forward ra mọi bus đó (1:N, mục 3.5), không cần dòng routing table. Khác độ dài: ERROR; đã kiểm tra DBC và vẫn muốn route thì chuột phải dòng đó → *1:N: one Ethernet PDU for this CAN id, also with another length…* (PDU Ethernet dài nhất, bus ngắn hơn nhận các byte đầu) |
 
 Ví dụ: ZoneA có BusA, BusB; ZoneB có BusC; HPC là Central.
@@ -737,7 +737,7 @@ python -m ecucstudio gateway generate gateway.json
 | `Select the Ethernet channel (VLAN)` | ECU nối với nhiều VLAN: chọn kênh ở tab Ethernet |
 | `enter the local UDP port` / `enter the remote UDP port` / `enter the remote IP address` | nhập đủ port, IP cho socket mới, hoặc chọn socket có sẵn |
 | `the connector has no network endpoint` | chọn **Local endpoint** (IP của ECU) |
-| `header id 0x… is already used by … from A to B: two PDUs with one header id on one link` (ERROR) | cùng CAN ID hai lần từ node A tới node B (ví dụ cùng message nhận trên hai bus rồi cùng lên HPC), hoặc header ID nhập tay trùng: tắt một route, sửa DBC / routing table, hoặc nhập header ID khác |
+| `header id 0x… is already used by … from A to B: two PDUs with one header id on one link` (ERROR) | cùng CAN ID hai lần từ node A tới node B (ví dụ cùng message nhận trên hai bus rồi cùng lên HPC), hoặc header ID nhập tay trùng: tắt một route, sửa DBC / routing table, nhập header ID khác, hoặc bật cờ header ID (*Same CAN id twice on one link …*, trang 4) |
 | `node '…' is not in …` | tên node không có trong DBC: chọn lại ở hộp thoại DBC |
 | `… is not a valid DBC file: …` | file không phải DBC hoặc bị hỏng; xem dòng/cột trong thông báo. (Bản cũ báo `Invalid syntax at line 1, column 1: ">>!<<ï»¿VERSION"` với DBC lưu kèm BOM UTF-8 — đã sửa, cập nhật tool bằng `git pull`) |
 | Warning `remote endpoint … is an address of <ECU> itself` | IP remote đang là IP của chính ECU: nhập IP của node bên kia |

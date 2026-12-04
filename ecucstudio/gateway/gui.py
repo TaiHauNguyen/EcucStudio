@@ -14,7 +14,8 @@ from ..gui.widgets import Tooltip, dialog_header
 from . import dbcread, dvproject, paths, report, start
 from .base import DEFAULT_SCHEMA, SCHEMAS, Base, new_document
 from .config import BusInput, EthPeer, GatewayConfig, Naming, PduCollection, SocketSide
-from .planner import CAN_TO_ETH, ETH_TO_CAN, CanRoute, Route, SignalRoute, load_base, make_plan, new_ecu_name
+from .planner import (CAN_TO_ETH, COLLISION_FLAG_HELP, ETH_TO_CAN, CanRoute, Route, SignalRoute, load_base, make_plan,
+                      new_ecu_name)
 from .regen import config_from_file
 from .suggest import apply as apply_suggestions
 from .suggest import suggest as suggest_settings
@@ -291,8 +292,8 @@ class RouteDialog(tk.Toplevel):
         self.result = None
         m = route.message
         dialog_header(self, f"{route.direction}  {m.name}  ({m.id_text})",
-                      "Leave the header id empty to use the CAN id (twice on one link is an error, no flag is "
-                      "added). A header id entered here is never changed.")
+                      "Leave the header id empty to use the CAN id (twice on one link is an error, or gets a flag "
+                      "with the collision flag option). A header id entered here is never changed.")
         f = ttk.Frame(self, padding=10)
         f.pack(fill="both")
         over = route.bus.cfg.messages.get(m.name, {})
@@ -1116,8 +1117,13 @@ class GatewayWindow:
         self.v_fibex = tk.BooleanVar(value=True)
         ttk.Checkbutton(o, text="Set bit 31 for extended CAN ids (Can_IdType style)",
                         variable=self.v_extflag).pack(anchor="w")
+        self.v_collflag = tk.BooleanVar()
+        cb = ttk.Checkbutton(o, text="Same CAN id twice on one link: header id + a flag bit (k << 29)\n"
+                                     "instead of an error", variable=self.v_collflag)
+        cb.pack(anchor="w")
+        Tooltip(cb, COLLISION_FLAG_HELP)
         ttk.Label(o, text="Header id = CAN id (zero padded to 32 bit), unique per link (sender -> receiver).\n"
-                          "The same CAN id twice on one link is an error (no flag is added).",
+                          "The same CAN id twice on one link is an error, or gets a flag with the option above.",
                   foreground="#666666").pack(anchor="w", pady=(0, 6))
         ttk.Label(o, text="Ethernet PDU content:").pack(anchor="w")
         ttk.Radiobutton(o, text="same signal layout as the CAN PDU", value="copy",
@@ -1641,6 +1647,7 @@ class GatewayWindow:
             buffer=_int_or_none(self.v_col_buffer.get()) or 1400, mode=self.v_col_mode.get(),
             immediate_cycle_ms=_int_or_none(self.v_col_cycle.get()) or 20)
         c.header.extended_flag = self.v_extflag.get()
+        c.header.collision_flag = self.v_collflag.get()
         c.options.eth_signals = self.v_sigs.get()
         c.options.can_tx_timing = self.v_timing.get()
         c.options.add_fibex = self.v_fibex.get()
@@ -1680,6 +1687,7 @@ class GatewayWindow:
         self.v_col_cycle.set(str(col.immediate_cycle_ms))
         self.refresh_peers()
         self.v_extflag.set(c.header.extended_flag)
+        self.v_collflag.set(c.header.collision_flag)
         self.v_sigs.set(c.options.eth_signals)
         self.v_timing.set(c.options.can_tx_timing)
         self.v_fibex.set(c.options.add_fibex)

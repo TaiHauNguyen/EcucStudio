@@ -9,7 +9,8 @@
    takes it from the sender (eth_peer) under the sender's Ethernet PDU name.
 4. Header ids are assigned once for the whole network: header id = CAN id, unique per link (sending node ->
    receiving node, including the ids the bases already use), user / lock file values first. Twice on one link is an
-   error (no flag is added). Both ends get the same value.
+   error, or with the collision flag option (header.collision_flag) the later PDU gets k << 29. Both ends get the
+   same value.
 """
 from __future__ import annotations
 
@@ -19,9 +20,9 @@ import os
 from dataclasses import dataclass, field
 
 from ..base import ANY, link_key, link_owners
-from ..config import EthPeer, GatewayConfig, SocketSide
-from ..planner import (CAN_TO_ETH, ETH_TO_CAN, Planner, Route, _norm_gateway_name, _valid_ip, fmt, header_base_id,
-                       load_base, old_flag, pair_problem, sanitize)
+from ..config import EthPeer, GatewayConfig, HeaderSettings, SocketSide
+from ..planner import (CAN_TO_ETH, CLASH_HELP, ETH_TO_CAN, Planner, Route, _norm_gateway_name, _valid_ip, flag_warning,
+                       flagged_ids, fmt, header_base_id, load_base, old_flag, pair_problem, sanitize)
 from .config import TopologyConfig, socket_side
 
 
@@ -553,9 +554,10 @@ class TopologyPlanner:
     # ------------------------------------------------------------------ header ids for the whole network
     def _assign_headers(self, second: dict):
         """Header id = CAN id, unique per link (sending node -> receiving node, the ids the bases already use
-        included): the same CAN id to another node or from another node is fine, twice on one link is an error (no
-        flag is added). Order: set by the user, lock file, previous file, then the others. A kept id that carries a
-        collision flag of an older version becomes the CAN id again."""
+        included): the same CAN id to another node or from another node is fine, twice on one link is an error, or
+        with header.collision_flag (of the ECU) the later PDU gets a flag. Order: set by the user, lock file, previous
+        file, then the others. A kept id that carries a collision flag becomes the CAN id again when the option is
+        off."""
         cfg, plan = self.cfg, self.plan
         used = collections.defaultdict(dict)        # (sender node, receiver node) -> {header id: owner}
         for ecu, pl in second.items():
@@ -598,7 +600,7 @@ class TopologyPlanner:
                     fixed, kind = -1, ""
                 items.append((order[kind], key, keys, base_id, fixed, kind, r, hcfg))
         items.sort(key=lambda x: x[0])               # stable: ECU / route order within each group
-        values, unflagged = {}, []
+        values, unflagged, flagged = {}, [], []
 
         def clash(keys, hid):
             for k in keys:
@@ -609,7 +611,7 @@ class TopologyPlanner:
         for _o, key, keys, base_id, fixed, kind, r, hcfg in items:
             note = {"user": "set by user", "lock": "kept (lock file)", "previous": "kept from the previous file"}.get(
                 kind, "")
-            if kind in ("lock", "previous") and old_flag(fixed, base_id, hcfg):
+            if kind in ("lock", "previous") and not hcfg.collision_flag and old_flag(fixed, base_id, hcfg):
                 unflagged.append(f"{key} 0x{fixed:08X} -> 0x{base_id:08X}")
                 fixed, kind, note = -1, "", ""
             if fixed >= 0 and kind != "user" and clash(keys, fixed):
@@ -619,13 +621,19 @@ class TopologyPlanner:
                 fixed, kind, note = -1, "", ""
             hid = fixed if fixed >= 0 else base_id
             hit = clash(keys, hid)
+            if hit and kind != "user" and hcfg.collision_flag:
+                k, cand = next(((k, c) for k, c in flagged_ids(base_id, hcfg) if not clash(keys, c)), (0, -1))
+                if cand >= 0:
+                    note = f"flag {k}: 0x{base_id:08X} is used by {hit[0]}"
+                    flagged.append(f"{key} 0x{cand:08X}")
+                    hid, hit = cand, None
             if hit:
                 owner, where = hit
                 why = f" ({r.fanout_reason})" if r.fanout_reason else ""
                 r.header_clash = (f"{key}: header id 0x{hid:08X}"
                                   + ("" if kind == "user" else f" (CAN id {r.message.id_text})")
                                   + f" is already used by {owner} from {where}{why}: two PDUs with one header id on "
-                                    f"one link. Disable one of them or enter another header id.")
+                                    f"one link. {CLASH_HELP}")
                 r.header_note = f"conflict: 0x{hid:08X} used by {owner}"
                 self.err(r.header_clash)
                 continue
@@ -634,6 +642,8 @@ class TopologyPlanner:
             values[key] = hid
             r.header_id, r.header_note, r.locked = hid, note, False
         plan.header_ids = values
+        if flagged:
+            self.warn(flag_warning(flagged, HeaderSettings()))
         if unflagged:
             self.warn(f"{len(unflagged)} header id(s) kept in the lock / previous file had a collision flag (bits "
                       f"29..31); they are the CAN id again: {', '.join(unflagged[:6])}"

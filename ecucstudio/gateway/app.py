@@ -24,7 +24,7 @@ from tkinter import filedialog, messagebox, ttk
 from ..gui.theme import COLORS, init_style
 from ..gui.widgets import Tooltip, dialog_header
 from . import dbcread, nodes, report, routing_table, start, zonal
-from .planner import CAN_TO_ETH, CanRoute, Route, SignalRoute
+from .planner import CAN_TO_ETH, COLLISION_FLAG_HELP, CanRoute, Route, SignalRoute
 from .topology import TopologyConfig, generate_topology, make_topology_plan
 
 TITLE = "CAN Gateway"
@@ -627,6 +627,12 @@ class GatewayApp:
         self.v_col_cycle = tk.StringVar(value="20")
         ttk.Entry(cf, textvariable=self.v_col_cycle, width=5).pack(side="left")
         ttk.Label(cf, text="ms").pack(side="left", padx=(2, 0))
+        # header id clash on one link: error (default) or a collision flag bit
+        self.v_flag = tk.BooleanVar(value=False)
+        cb = ttk.Checkbutton(top, text="Same CAN id twice on one link (sender -> receiver): header id + a flag bit "
+                                       "(k << 29) instead of an error", variable=self.v_flag)
+        cb.grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        Tooltip(cb, COLLISION_FLAG_HELP)
         bf = ttk.Frame(f)
         bf.pack(fill="x", pady=8)
         ttk.Button(bf, text="Analyze", command=self.analyze).pack(side="left")
@@ -703,6 +709,7 @@ class GatewayApp:
         self.v_col_buffer.set(str(col.buffer) if col else "1400")
         self.v_col_mode.set(col.mode if col and col.mode in ("all", "cycle") else "all")
         self.v_col_cycle.set(str(col.immediate_cycle_ms) if col else "20")
+        self.v_flag.set(bool(e is not None and e.gateway.header.collision_flag))
         if e is None:
             self.v_inst.set("")
             self.v_out.set("")
@@ -965,6 +972,7 @@ class GatewayApp:
             col.buffer = min(_int(self.v_col_buffer.get()) or 1400, 1472)
             col.mode = self.v_col_mode.get()
             col.immediate_cycle_ms = _int(self.v_col_cycle.get()) or 20
+            e.gateway.header.collision_flag = self.v_flag.get()
         if self.v_target.get():
             c.target = self.v_target.get()
 
