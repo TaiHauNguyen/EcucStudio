@@ -9,7 +9,8 @@ One page per step, in the order of the work:
 
 The work is saved as a network file (topology JSON, gateway/zonal.py describes the model and its rules). The other
 windows (one-ECU generator, topology editor, gateway editor) are in the Advanced menu; "ETH Database…" opens the
-generator of Ethernet databases from DBC files (gateway/ethdb).
+generator of Ethernet databases from DBC files (gateway/ethdb), "DBC Merge…" merges DBC nodes into one node and
+writes new DBC files without the messages that became internal (gateway/dbcmerge).
 """
 from __future__ import annotations
 
@@ -191,6 +192,7 @@ class GatewayApp:
         adv["menu"] = m
         adv.pack(side="right")
         ttk.Button(tb, text="ETH Database…", command=self.open_ethdb).pack(side="right", padx=6)
+        ttk.Button(tb, text="DBC Merge…", command=self.open_dbcmerge).pack(side="right")
         self.hint = tk.Frame(w, background=_HINT_BG)
         self.hint.pack(fill="x", padx=8)
         tk.Label(self.hint, text="Next step:", background=_HINT_BG, font=("Segoe UI", 9, "bold")).pack(
@@ -1090,6 +1092,11 @@ class GatewayApp:
         """ETH database: DBC messages of merged nodes as Com PDUs on Ethernet (own network file)."""
         from .ethdb.gui import open_ethdb
         open_ethdb(self.win)
+
+    def open_dbcmerge(self):
+        """DBC merge: several DBC nodes become one node, messages that became internal are not written."""
+        from .dbcmerge.gui import open_dbcmerge
+        open_dbcmerge(self.win)
 
     def open_classic(self):
         from .gui import open_window
