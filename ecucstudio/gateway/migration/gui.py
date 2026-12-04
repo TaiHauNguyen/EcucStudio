@@ -20,6 +20,7 @@ import threading
 import tkinter as tk
 import traceback
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import font as tkfont
 
 from ...gui.theme import init_style
 from ...gui.widgets import FilterEntry
@@ -62,6 +63,82 @@ def _sash_when_shown(pw, frac: float, least: int = 0):
     pw.bind("<Configure>", configured, add="+")
 
 
+def _autofit(tv, cap: int = 900):
+    """Every column as wide as its texts (at most *cap* pixels, never narrower than its first width). The few longest
+    texts (3 %) do not count: one node on every bus would push the other columns out of sight; the mouse shows a cut
+    text in full. A column that stretches only grows: shrunk to the window it would cut its texts, with nothing for
+    the horizontal scroll bar to show."""
+    font = tkfont.nametofont("TkDefaultFont")
+    cols = list(tv["columns"])
+    base = getattr(tv, "_fit_base", None)
+    if base is None:
+        base = tv._fit_base = {c: (int(tv.column(c, "width")), str(tv.column(c, "stretch")) in ("1", "True", "true"))
+                               for c in cols}
+    items = list(tv.get_children())
+    for i in tuple(items):
+        items.extend(tv.get_children(i))
+    texts = [[str(tv.heading(c, "text"))] for c in cols]
+    for i in items:
+        for k, v in enumerate(tv.item(i, "values")[:len(cols)]):
+            texts[k].append(str(v))
+    skip = len(items) // 33
+    for k, c in enumerate(cols):
+        head = font.measure(texts[k][0])
+        longest = sorted(texts[k][1:], key=len, reverse=True)[:skip + 12]
+        widths = sorted((font.measure(t) for t in longest), reverse=True)
+        want = max(head, widths[min(skip, len(widths) - 1)] if widths else 0) + 22
+        first, stretch = base[c]
+        w = min(cap, max(first, want))
+        tv.column(c, width=w, minwidth=w if stretch else 20)
+
+
+class _CellTip:
+    """The full text of a cut cell, next to the mouse."""
+
+    def __init__(self, tv):
+        self.tv, self.tip, self.cell = tv, None, None
+        self.font = tkfont.nametofont("TkDefaultFont")
+        tv.bind("<Motion>", self._move, add="+")
+        for seq in ("<Leave>", "<ButtonPress>", "<MouseWheel>"):
+            tv.bind(seq, self._leave, add="+")
+
+    def _move(self, e):
+        tv = self.tv
+        cell = (tv.identify_row(e.y), tv.identify_column(e.x))
+        if cell == self.cell:
+            return
+        self._hide()
+        self.cell = cell
+        row, col = cell
+        if not row or not col or col == "#0":
+            return
+        text = str(tv.set(row, col))
+        if not text or self.font.measure(text) + 14 <= int(tv.column(col, "width")):
+            return
+        tw = self.tip = tk.Toplevel(tv)
+        tw.wm_overrideredirect(True)
+        tw.attributes("-topmost", True)
+        tk.Label(tw, text=text, background="#ffffe1", relief="solid", borderwidth=1, font=("Segoe UI", 9),
+                 wraplength=900, justify="left", padx=4, pady=1).pack()
+        tw.wm_geometry(f"+{e.x_root + 14}+{e.y_root + 18}")
+
+    def _leave(self, _e=None):
+        self._hide()
+        self.cell = None
+
+    def _hide(self):
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
+
+
+def _table(parent, cols, height=10):
+    """Table with scroll bars and the full text of a cut cell under the mouse."""
+    f, tv = _tree(parent, cols, height=height)
+    _CellTip(tv)
+    return f, tv
+
+
 def _choose_menu(widget, event, values, current, done):
     """Pop-up menu of *values* at the mouse; *done(value)* when another value is chosen."""
     m = tk.Menu(widget, tearoff=False)
@@ -90,6 +167,7 @@ def _flow_tree(parent, cols, height):
     tv.tag_configure("problem", foreground=RED)
     tv.tag_configure("off", foreground=GRAY)
     tv.tag_configure("leg", foreground="#444444")
+    _CellTip(tv)
     return f, tv
 
 
@@ -167,7 +245,7 @@ class MigrationWindow:
         bar.pack(fill="x", pady=(2, 0))
         ttk.Button(bar, text="Add…", command=self.add_dbc).pack(side="left")
         ttk.Button(bar, text="Remove", command=self.remove_dbc).pack(side="left", padx=4)
-        f, self.bus_tv = _tree(lf, (("bus", "Bus", 110, False), ("col", "Table column", 105, False),
+        f, self.bus_tv = _table(lf, (("bus", "Bus", 110, False), ("col", "Table column", 105, False),
                                     ("gw", "Gateway", 70, False), ("n", "Msgs", 45, False),
                                     ("file", "DBC file", 200, True)), height=8)
         f.pack(fill="both", expand=True, pady=(4, 0))
@@ -193,7 +271,7 @@ class MigrationWindow:
         self.gw_hint = ttk.Label(lf, text="", foreground=GRAY, wraplength=420)
         self.gw_hint.pack(fill="x", pady=(2, 6))
         ttk.Label(lf, text="Networks of the routing table:").pack(anchor="w")
-        f, self.net_tv = _tree(lf, (("col", "Column", 105, False), ("kind", "Kind", 60, False),
+        f, self.net_tv = _table(lf, (("col", "Column", 105, False), ("kind", "Kind", 60, False),
                                     ("bus", "Bus (DBC)", 110, False), ("src", "As S", 45, False),
                                     ("dst", "As D", 45, False)), height=7)
         f.pack(fill="both", expand=True, pady=(2, 0))
@@ -248,7 +326,7 @@ class MigrationWindow:
         ttk.Button(bar, text="Add…", command=self.add_eth).pack(side="left")
         ttk.Button(bar, text="Remove", command=self.remove_eth).pack(side="left", padx=4)
         ttk.Label(bar, text="Double-click: rename / HPC or zonal", foreground=GRAY).pack(side="left", padx=6)
-        f, self.eth_tv = _tree(ef, (("name", "Name", 100, False), ("role", "Role", 120, False),
+        f, self.eth_tv = _table(ef, (("name", "Name", 100, False), ("role", "Role", 120, False),
                                     ("buses", "CAN buses", 160, True), ("merged", "Merged nodes", 160, True)),
                                height=5)
         f.pack(fill="x", pady=(4, 0))
@@ -265,7 +343,7 @@ class MigrationWindow:
                            "each bus its zonal ECU (or the HPC). Add… a bus that does not exist yet (an old bus "
                            "split in two). Double-click the other columns: rename, old bus, CAN FD.",
                   foreground=GRAY, wraplength=500).pack(fill="x", pady=(4, 2))
-        f, self.can_tv = _tree(cf, (("bus", "CAN bus", 120, False), ("ecu", "Ethernet node", 100, False),
+        f, self.can_tv = _table(cf, (("bus", "CAN bus", 120, False), ("ecu", "Ethernet node", 100, False),
                                     ("old", "Made from old bus", 115, False), ("fd", "CAN FD", 75, False),
                                     ("nodes", "Nodes", 200, True)), height=10)
         f.pack(fill="both", expand=True)
@@ -286,7 +364,7 @@ class MigrationWindow:
                            "stays on the new bus made from its old bus; the old gateway is merged into the HPC.  "
                            "Blue = set by you, gray = ignored, red = no place.",
                   foreground=GRAY, wraplength=760).pack(fill="x", pady=(4, 2))
-        f, self.node_tv = _tree(nf, (("node", "Node", 140, False), ("old", "Old bus(es)", 170, False),
+        f, self.node_tv = _table(nf, (("node", "Node", 140, False), ("old", "Old bus(es)", 170, False),
                                      ("tx", "TX", 40, False), ("rx", "RX", 40, False),
                                      ("place", "New place", 240, True), ("ecu", "Ethernet node", 110, False)),
                                 height=24)
@@ -313,11 +391,11 @@ class MigrationWindow:
         cols = [("name", "Ethernet node", 100, False), ("role", "Role", 120, False), ("buses", "CAN buses", 150, False),
                 ("merged", "Merged nodes", 150, False)]
         cols += [(f"a{i}", a, 82, False) for i, a in enumerate(tobe.ACTIONS)] + [("int", "Internal", 60, False)]
-        f, self.ecu_tv = _tree(ef, cols, height=5)
+        f, self.ecu_tv = _table(ef, cols, height=5)
         f.pack(fill="both", expand=True)
         bf = ttk.LabelFrame(top, text="CAN buses of the new network: checks", padding=6)
         top.add(bf, weight=2)
-        f, self.check_tv = _tree(bf, (("bus", "CAN bus", 110, False), ("ecu", "Ethernet node", 90, False),
+        f, self.check_tv = _table(bf, (("bus", "CAN bus", 110, False), ("ecu", "Ethernet node", 90, False),
                                       ("fd", "FD", 40, False), ("msgs", "Messages", 70, False),
                                       ("note", "Problems / warnings", 320, True)), height=5)
         f.pack(fill="both", expand=True)
@@ -775,6 +853,8 @@ class MigrationWindow:
         for n in (rep.networks if rep else []):
             tag = () if n.bus else ("other",) if n.kind != asis.CAN or not (n.as_source or n.as_dest) else ("bad",)
             tv.insert("", "end", values=(n.column, n.kind, n.bus or "-", n.as_source, n.as_dest), tags=tag)
+        _autofit(self.bus_tv)
+        _autofit(self.net_tv)
 
     def _visible(self, f: asis.Flow) -> bool:
         mode = self.show_var.get()
@@ -819,6 +899,7 @@ class MigrationWindow:
                 tv.insert(parent, "end", values=("", f"   -> {name}" if name else "", "", "", leg.via or "direct",
                                                  to, ", ".join(leg.signals)), tags=("leg",))
         self.summary.configure(text=f"{shown} of {len(rep.flows)} shown.   " + rep.summary())
+        _autofit(tv)
 
     def _show_flow_detail(self):
         """Problems and notes of the selected message, in full, below the list."""
@@ -865,6 +946,8 @@ class MigrationWindow:
             tv.insert("", "end", values=(b.name, b.ecu or "? (choose)", b.old or "-", fd,
                                          ", ".join(dict.fromkeys(on_bus.get(b.name, [])))),
                       tags=("bad",) if not b.ecu else ())
+        _autofit(self.eth_tv)
+        _autofit(tv)
         self.show_nodes()
 
     def show_nodes(self):
@@ -882,6 +965,7 @@ class MigrationWindow:
             iid = tv.insert("", "end", values=(node, olds, tx, rx, place, ecu), tags=(tag,) if tag else ())
             if node in keep:
                 tv.selection_add(iid)
+        _autofit(tv)
 
     def _new_visible(self, x: tobe.NewLeg) -> bool:
         mode = self.new_show.get()
@@ -936,6 +1020,8 @@ class MigrationWindow:
                                            f"{x.leg.node or '?'}: {x.dst.text}", x.case, x.text,
                                            x.leg.via or "direct"), tags=(t,))
         self.new_summary.configure(text=f"{shown} of {len(plan.legs)} pairs shown.   {plan.summary()}")
+        for tv in (self.ecu_tv, self.check_tv, self.new_tv):
+            _autofit(tv)
 
     # ------------------------------------------------------------------ report
     def export(self):

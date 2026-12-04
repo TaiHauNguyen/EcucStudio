@@ -17,6 +17,10 @@ Mở: `run.bat migrate [migration.json]`, menu *Advanced → Zonal Migration…*
 line (mục 6). Trên cùng cửa sổ: *New*, *Open…*, *Save*, **Excel report…** và dòng **Next step** (việc cần làm tiếp,
 *Show* mở đúng tab). Cửa sổ mở lại file đã lưu lần trước; *New* bắt đầu lại từ trống. Log ở dưới cùng.
 
+Các bảng: cột tự rộng theo nội dung, bảng rộng hơn khung thì dùng thanh cuộn ngang. Chữ quá dài (khoảng 3% dòng dài
+nhất, ví dụ một node có mặt trên mọi bus) bị cắt: **rê chuột lên ô** để xem đủ. Có thể kéo đường chia giữa các khung
+và mép tiêu đề cột.
+
 ## 1. Tab 1 — Old network
 
 ### Input
