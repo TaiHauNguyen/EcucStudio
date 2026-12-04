@@ -37,7 +37,10 @@ trống (không DBC, không ECU, Options mặc định) và lần sau cửa sổ
 Làm theo thứ tự:
 
 1. **DBC files → Add…**: chọn các file DBC của mạng cũ. Tool đọc và chạy converter ở nền (lỗi / warning hiện ở khung
-   log dưới cùng, đủ mọi dòng). Đọc lỗi thì file **không được thêm** (danh sách giữ như trước). File cùng bus với một
+   log dưới cùng, đủ mọi dòng). Lỗi kiểm tra nội dung DBC của converter (ví dụ `ECU X without CAN NM is receiving
+   N NM messages`: node X không có `NmAsrNode = Yes` mà là người nhận của message NM; `ECU X is sending 2 NM
+   messages`) chỉ được báo màu đỏ: converter vẫn ghi đủ output (như khi DaVinci import) và tool dùng nó. Converter
+   không ghi được output (hoặc mất cả một bus) thì file **không được thêm** (danh sách giữ như trước). File cùng bus với một
    file đã có (cùng `DBName`, ví dụ bản mới `_merged.dbc` của DBC Merge) **thay** file cũ. Đọc xong, node DBC và cài
    đặt của message (bật / tắt, header id, From / To, ETH send) không còn trong các file DBC được bỏ ra (log ghi lại).
 2. **Ethernet ECUs**: lần đầu tool **tự tạo** một ECU Ethernet cho mỗi ECU của DBC (thuộc tính node `ECU`, không có thì
