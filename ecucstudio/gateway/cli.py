@@ -510,6 +510,8 @@ def main(argv=None):
     p.set_defaults(fn=cmd_editor)
     from .ethdb.cli import add_parser as add_ethdb
     add_ethdb(sub)
+    from .dbcmerge.cli import add_parser as add_dbcmerge
+    add_dbcmerge(sub)
     a = ap.parse_args(argv)
     if not getattr(a, "fn", None):
         return cmd_gui(argparse.Namespace(config=None))
