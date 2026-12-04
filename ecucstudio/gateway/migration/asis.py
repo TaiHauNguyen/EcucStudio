@@ -12,7 +12,8 @@ A message *instance* is one message on one bus.
   - built from signals of other messages by signal routing rows (hops too; signals no row covers are the gateway's
     own signals, a flow of the gateway),
   - routed without a table row when another node sends the same CAN id on another bus (a hop "same CAN id", and a
-    problem: the row is missing),
+    problem: the row is missing; only a note for a diagnostic / XCP message, whose routing is usually configured
+    apart from the table; an NM message is never taken as routed),
   - else the gateway's own message (a flow whose origin is the gateway).
 * A table row whose source network has no DBC file (a LIN bus, an Ethernet network) starts a flow from that network.
 * Receivers are the signal receivers (and message receivers) of the DBC. A gateway node among them is a destination
@@ -250,16 +251,17 @@ def _find(db: dbcread.Database, name: str, can_id: int | None) -> dbcread.Messag
 
 
 def guess_gateways(buses: list[Bus], table, columns: dict) -> list[str]:
-    """Gateway node(s): per bus the node that transmits most of the messages the table routes to that bus; without a
-    table (or no hit) the node found in the most DBC files (at least two)."""
+    """Gateway node(s): per bus the node that transmits most of the messages the table routes to that bus. A bus the
+    table routes nothing to (often the diagnostic bus): the node that sends there the most copies of messages another
+    node sends on another bus (same CAN id). Without a table (or no hit) the node found in the most DBC files (at least
+    two)."""
     found = []
+    rest = []
     if table is not None:
         for b in buses:
             col = columns.get(b.name)
-            if not col:
-                continue
             count: dict[str, int] = {}
-            for r in table.rows:
+            for r in (table.rows if col else []):
                 if col in r.dests and not r.problems:
                     m = _find(b.db, r.target_msg, r.dst_id)
                     for s in (m.senders if m else []):
@@ -267,7 +269,13 @@ def guess_gateways(buses: list[Bus], table, columns: dict) -> list[str]:
             if count:
                 best = max(count.values())
                 found += [n for n, c in count.items() if c == best and n not in found]
+            else:
+                rest.append(b)
     if found:
+        for b in rest:
+            n = _copy_sender(b, buses, set(found))
+            if n and n not in found:
+                found.append(n)
         return found
     seen: dict[str, int] = {}
     for b in buses:
@@ -277,6 +285,30 @@ def guess_gateways(buses: list[Bus], table, columns: dict) -> list[str]:
         return []
     most = max(seen.values())
     return [n for n, c in seen.items() if c == most] if most >= 2 else []
+
+
+def _copy_sender(bus: Bus, buses: list[Bus], gws: set) -> str:
+    """The node of `bus` that sends the most messages (at least two) whose CAN id another node, not a known gateway,
+    sends on another bus: the gateway of a bus the routing table does not route to. '' when there is none."""
+    origin: dict[tuple, set] = {}
+    for b in buses:
+        if b is bus:
+            continue
+        for m in b.db.messages:
+            origin.setdefault((m.can_id, m.extended), set()).update(s for s in m.senders if s not in gws)
+    count: dict[str, int] = {}
+    for m in bus.db.messages:
+        if message_kind(m) == NM:
+            continue
+        src = origin.get((m.can_id, m.extended), set())
+        for s in m.senders:
+            if s not in gws and src - {s}:
+                count[s] = count.get(s, 0) + 1
+    if not count:
+        return ""
+    best = max(count.values())
+    hits = [n for n, c in count.items() if c == best]
+    return hits[0] if best >= 2 and len(hits) == 1 else ""
 
 
 # ---------------------------------------------------------------------------- analysis
@@ -443,7 +475,7 @@ def _flows(rep: FlowReport, routes: list[_Route], gwset: set):
             own = [s.name for s in m.signals if s.name not in cov]
             if cov and not own:
                 continue
-            if not cov:
+            if not cov and message_kind(m) != NM:      # network management is never routed
                 src = _same_id(rep, b, m, gwset)
                 if src is not None:
                     inferred.append((src, key))
@@ -520,8 +552,11 @@ def _flows(rep: FlowReport, routes: list[_Route], gwset: set):
         h = Hop(gateway_of(dst), src[0], src[1], dst[0], dst[1], dst_id=m.id_text, kind=SAME_ID, parent=parent)
         f.hops.append(h)
         hop_of[dst] = (f, len(f.hops) - 1)
-        f.problems.append(f"the gateway sends {m.name} ({m.id_text}) on {dst[0]} but the routing table has no row "
-                          f"for it (taken as routed from {src[0]})")
+        if f.kind == APP:
+            f.problems.append(f"the gateway sends {m.name} ({m.id_text}) on {dst[0]} but the routing table has no "
+                              f"row for it (taken as routed from {src[0]})")
+        else:       # diagnostic / XCP routing is usually configured apart from the routing table
+            f.notes.append(f"{f.kind}: routed to {dst[0]} without a routing table row (same CAN id)")
 
     # receivers
     for f in flows.values():

@@ -145,6 +145,70 @@ class FlowTest(unittest.TestCase):
         self.assertIn("15 messages", self.rep.summary())
 
 
+_DBC_HEAD = 'VERSION ""\n\nNS_ :\n\tBA_DEF_\n\tBA_\n\nBS_:\n\n'
+_DBC_TAIL = '\nBA_DEF_  "DBName" STRING ;\nBA_DEF_DEF_  "DBName" "";\nBA_ "DBName" "{}";\n'
+
+
+def _dbc(path, bus, nodes, msgs):
+    """msgs: (id, name, sender, receiver)."""
+    body = "BU_: " + " ".join(nodes) + "\n\n" + "".join(
+        f'BO_ {i} {n}: 8 {s}\n SG_ {n}_Sig : 0|8@1+ (1,0) [0|0] "" {r}\n\n' for i, n, s, r in msgs)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(_DBC_HEAD + body + _DBC_TAIL.format(bus))
+    return path
+
+
+@unittest.skipUnless(HAVE_CANTOOLS, "cantools is not installed")
+class DiagBusTest(unittest.TestCase):
+    """A diagnostic bus the routing table never routes to, its gateway node named differently (as often: one gateway
+    node name per DBC file)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        a = _dbc(os.path.join(cls.tmp, "a.dbc"), "BusA", ["Ecu1", "Ecu2", "GW_A"], [
+            (0x100, "Ecu1Status", "Ecu1", "Ecu2"), (0x200, "GwInfo", "GW_A", "Ecu1"),
+            (0x6A0, "Ecu1_DiagReq", "GW_A", "Ecu1"), (0x6A8, "Ecu1_DiagResp", "Ecu1", "GW_A"),
+            (0x6A9, "Ecu2_DiagResp", "Ecu2", "GW_A"), (0x500, "NM_Ecu1", "Ecu1", "Ecu2")])
+        d = _dbc(os.path.join(cls.tmp, "d.dbc"), "DiagBus", ["Tester", "GW_D"], [
+            (0x6A0, "Ecu1_DiagReq", "Tester", "GW_D"), (0x6A8, "Ecu1_DiagResp", "GW_D", "Tester"),
+            (0x6A9, "Ecu2_DiagResp", "GW_D", "Tester"), (0x500, "NM_GwD", "GW_D", "Tester")])
+        table = os.path.join(cls.tmp, "routing.csv")
+        with open(table, "w", encoding="utf-8") as fh:
+            fh.write(";Signal name;Src Message/PDU name;Src Protocol (CAN/Ethernet/LIN);Receive CAN Container PduID"
+                     "(Hex)/ ETH Pdu ID (Hex);Routing Type (Signal = 1, Message = 0);HW-Accelerator (LLCE/PFE) "
+                     "(Yes = 1, No = 0);Lin1;BusA;DiagBus;Dest Signal name;Dest Message/PDU name;Dest Protocol "
+                     "(CAN/Ethernet/LIN);Transmit CAN Container PduID(Hex)/ ETH Pdu ID (Hex)\n"
+                     "1;SwPos;LinSwitch;LIN;0x21;1;0;S;D;;SwPos;GwInfo;CAN_HS;0x200\n")
+        cls.rep = asis.analyze([a, d], table)
+        cls.f = flows(cls.rep)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_gateway_guessed(self):
+        """The node that sends copies of other nodes' messages there is the gateway of the diagnostic bus."""
+        self.assertEqual(self.rep.gateways, ["GW_A", "GW_D"])
+        self.assertEqual(self.rep.bus("DiagBus").gateways, ["GW_D"])
+
+    def test_diag_routing_is_no_problem(self):
+        """Diagnostic messages routed by the same CAN id without a table row: a note, not a problem."""
+        f = self.f[("DiagBus", "Ecu1_DiagReq")]
+        self.assertEqual((f.origin_nodes, legs(f)), (["Tester"], [("Ecu1", "BusA")]))
+        self.assertEqual(f.problems, [])
+        self.assertIn("Diag: routed to BusA without a routing table row (same CAN id)", f.notes)
+        f = self.f[("BusA", "Ecu1_DiagResp")]
+        self.assertEqual((legs(f), f.problems), ([("Tester", "DiagBus")], []))
+        self.assertNotIn(("DiagBus", "Ecu1_DiagResp"), self.f)
+
+    def test_nm_never_routed(self):
+        """An NM message of the gateway with the CAN id of another node's NM message is the gateway's own."""
+        f = self.f[("DiagBus", "NM_GwD")]
+        self.assertEqual((f.own, f.hops, f.problems), (True, [], []))
+        self.assertEqual(self.f[("BusA", "NM_Ecu1")].hops, [])
+
+
 @unittest.skipUnless(HAVE_CANTOOLS, "cantools is not installed")
 class ConfigTest(unittest.TestCase):
     def setUp(self):

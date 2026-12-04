@@ -197,13 +197,21 @@ class MigrationWindow:
         self.summary = ttk.Label(bar, text="", foreground="#555555")
         self.summary.pack(side="left", padx=6)
         ttk.Label(mf, text="Open a row (▸) for one line per destination.  Blue = routed by the gateway, red = "
-                           "problem.  'uses it' = the gateway receives it and routes it nowhere.",
+                           "problem: click the row, the problem is shown below the list.  'uses it' = the gateway "
+                           "receives it and routes it nowhere.",
                   foreground=GRAY).pack(fill="x", pady=(4, 2))
         cols = (("id", "CAN ID", 80, False), ("msg", "Message", 190, False), ("type", "Type", 90, False),
                 ("from", "From", 170, False), ("via", "Routed by the gateway", 330, False),
                 ("to", "To", 300, False), ("note", "Problem / note", 300, True))
         f, self.flow_tv = _flow_tree(mf, cols, 24)
         f.pack(fill="both", expand=True)
+        self._flow_of: dict[str, asis.Flow] = {}
+        self.flow_detail = tk.Text(mf, height=4, wrap="word", relief="flat", background=self.win.cget("background"),
+                                   font=("Segoe UI", 9), state="disabled")
+        self.flow_detail.tag_configure("problem", foreground=RED)
+        self.flow_detail.tag_configure("note", foreground="#444444")
+        self.flow_detail.pack(fill="x", pady=(4, 0))
+        self.flow_tv.bind("<<TreeviewSelect>>", lambda _e: self._show_flow_detail())
 
     # ---------------------------------------------------------------- page 2
     def _page_zonal(self):
@@ -768,6 +776,8 @@ class MigrationWindow:
     def show_flows(self):
         tv = self.flow_tv
         tv.delete(*tv.get_children())
+        self._flow_of = {}
+        self._show_flow_detail()
         rep = self.rep
         if rep is None:
             self.summary.configure(text="")
@@ -781,12 +791,31 @@ class MigrationWindow:
             note = "; ".join(f.problems + f.notes)
             parent = tv.insert("", "end", values=(f.id_text, f.message, f.kind + (" (gateway)" if f.own else ""),
                                                   f.from_text, f.via_text, f.to_text, note), tags=(tag,) if tag else ())
+            self._flow_of[parent] = f
             for leg in f.legs():
                 to = f"{leg.node or '?'} @ {leg.bus}" + (" (uses it)" if leg.uses else "")
                 name = leg.message if leg.message != f.message else ""
                 tv.insert(parent, "end", values=("", f"   -> {name}" if name else "", "", "", leg.via or "direct",
                                                  to, ", ".join(leg.signals)), tags=("leg",))
         self.summary.configure(text=f"{shown} of {len(rep.flows)} shown.   " + rep.summary())
+
+    def _show_flow_detail(self):
+        """Problems and notes of the selected message, in full, below the list."""
+        sel = self.flow_tv.selection()
+        iid = sel[0] if sel else ""
+        f = self._flow_of.get(iid) or self._flow_of.get(self.flow_tv.parent(iid)) if iid else None
+        t = self.flow_detail
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        if f is not None:
+            t.insert("end", f"{f.id_text} {f.message}  from {f.from_text}\n")
+            for p in f.problems:
+                t.insert("end", f"PROBLEM: {p}\n", "problem")
+            for n in f.notes:
+                t.insert("end", f"note: {n}\n", "note")
+            if not f.problems and not f.notes:
+                t.insert("end", "no problem\n", "note")
+        t.configure(state="disabled")
 
     def show_zonal(self):
         rep, plan = self.rep, self.plan
