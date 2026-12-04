@@ -17,6 +17,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FX = os.path.join(HERE, "fixtures")
 DEMO = os.path.join(FX, "dbcmerge_demo.dbc")
 BODY = os.path.join(FX, "ethdb_body.dbc")
+CH1 = os.path.join(FX, "dbcmerge_ch1.dbc")
+CH2 = os.path.join(FX, "dbcmerge_ch2.dbc")
 ZONE = {"Zone": ["Front", "Rear"]}
 
 
@@ -112,9 +114,13 @@ class DbcMergeTest(unittest.TestCase):
         self.assertNotIn("BO_ 304", text)
         self.assertEqual(res[0].removed, ["RearStatus", "SeatInfo", "Shared", "MuxFront", "FrontExt"])
 
-    def test_no_group_writes_the_same_bytes(self):
+    def test_no_change_no_file(self):
         res = core.write_all(self._plan(groups={}))
-        with open(DEMO, "rb") as a, open(res[0].output, "rb") as b:
+        self.assertTrue(res[0].skipped)
+        self.assertEqual(os.listdir(self.tmp), [])
+        d = core.plan_dbc(DEMO, {}, output=os.path.join(self.tmp, "same.dbc"))       # written anyway: same bytes
+        core.write(d)
+        with open(DEMO, "rb") as a, open(os.path.join(self.tmp, "same.dbc"), "rb") as b:
             self.assertEqual(a.read(), b.read())
 
     def test_encoding_and_line_ends_kept(self):
@@ -232,6 +238,140 @@ class DbcMergeTest(unittest.TestCase):
         self.assertIn("BO_TX_BU_ 336 : Zone;", text)
         self.assertEqual(MergeConfig.load(js).keep, ["Shared"])
         self.assertEqual(main(["dbcmerge", "plan", js]), 0)
+
+
+class MoveTest(unittest.TestCase):
+    """Door is on channel 1 (with Lamp, Seat), Gw is in both files; Door moves to channel 2 (Dash, Climate)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write(self, groups=None, moves=None, gateway="", move_msgs=None):
+        plan = core.make_plan([CH1, CH2], groups or {}, output_dir=self.tmp, moves=moves or {"Door": CH2},
+                              gateway=gateway, move_msgs=move_msgs)
+        self.assertTrue(plan.ok, plan.errors)
+        res = core.write_all(plan)
+        text = ""
+        if not res[1].skipped:
+            with open(res[1].output, encoding="utf-8") as fh:
+                text = fh.read()
+        return plan, res, text
+
+    def test_move_through_gateway(self):
+        plan, res, text = self._write()
+        ch1, ch2 = plan.dbcs
+        self.assertTrue(res[0].skipped)                        # channel 1 does not change
+        self.assertEqual(ch2.added_nodes, ["Door"])
+        self.assertEqual(ch2.moved, ["GwRouted", "DoorToDash", "LampToDoor", "SeatToDoor", "DoorStatus", "NM_Door"])
+        act = {m.name: m.action for m in ch2.messages if m.action}
+        self.assertEqual(act, {"GwRouted": "move", "DoorToDash": "move", "LampToDoor": "move", "SeatToDoor": "move",
+                               "DoorStatus": "move", "NM_Door": "move", "NM_Lamp": "stay", "IdClash": "stay"})
+        self.assertNotIn("LampToSeat", act)                    # Lamp -> Seat: nothing to do with Door
+        clash = next(m for m in ch2.messages if m.name == "IdClash")
+        self.assertTrue(clash.absent and clash.conflict)
+        self.assertIn("CAN id 0x300 is DashInfo", clash.note)
+        self.assertIn("NM stays on its channel", next(m for m in ch2.messages if m.name == "NM_Lamp").note)
+        self.assertEqual(ch2.message("LampToDoor").before, (["Lamp"], ["Door", "Seat"]))
+        self.assertIn("replaced by the gateway Gw", ch2.infos[0])
+        # the new file
+        self.assertIn("BU_: Dash Climate Gw Door\n", text)
+        self.assertIn('BO_ 256 LampToDoor: 8 Gw\n SG_ LampCmd : 0|8@1+ (1,0) [0|255] "" Door\n'
+                      ' SG_ LampSeat : 8|8@1+ (1,0) [0|255] "" Vector__XXX\n', text)       # Seat stays on channel 1
+        self.assertIn('BO_ 304 DoorStatus: 4 Door\n SG_ DoorOpen : 0|1@1+ (1,0) [0|1] "" Gw\n', text)
+        self.assertIn('BO_ 1024 GwRouted: 4 Gw\n SG_ RoutedA : 0|8@1+ (1,0) [0|255] "" Dash,Door\n', text)
+        self.assertIn('BO_ 1040 DoorToDash: 2 Door\n SG_ DoorInfo : 0|8@1+ (1,0) [0|255] "" Dash\n', text)
+        self.assertIn('BO_ 1281 NM_Door: 8 Door\n SG_ NmDoor : 0|8@1+ (1,0) [0|255] "" Dash,Climate\n', text)
+        for gone in ("LampToSeat", "NM_Lamp", "IdClash", "BO_ 288", "Lamp", "Seat,"):
+            self.assertNotIn(gone, text.replace("LampToDoor", "").replace("LampCmd", "").replace("LampSeat", "")
+                             .replace("Lamp command", ""), gone)
+        # statements along: comments, attributes (missing definitions copied, enum value translated), relations
+        for line in ('CM_ BU_ Door "Door unit.";', 'CM_ BO_ 256 "Lamp command for the door.";',
+                     'CM_ SG_ 272 SeatPos "Seat position.";', 'BA_DEF_ BU_  "NmStationAddress" HEX 0 255;',
+                     'BA_DEF_REL_ BU_SG_REL_  "GenSigTimeoutTime" INT 0 65535;',
+                     'BA_DEF_DEF_REL_ "GenSigTimeoutTime" 0;', 'BA_ "NmStationAddress" BU_ Door 33;',
+                     'BA_ "NmAsrNode" BU_ Door 1;', 'BA_ "GenMsgCycleTime" BO_ 256 100;',
+                     'BA_ "GenMsgSendType" BO_ 304 0;',          # OnEvent: 1 on channel 1, 0 on channel 2
+                     'BA_ "NmAsrMessage" BO_ 1281 1;',
+                     'BA_REL_ "GenSigTimeoutTime" BU_SG_REL_ Door SG_ 256 LampCmd 500;',
+                     'BA_REL_ "GenSigTimeoutTime" BU_SG_REL_ Door SG_ 1024 RoutedA 300;',
+                     'VAL_ 256 LampCmd 0 "Off" 1 "On" ;', "SIG_GROUP_ 304 DoorGroup 1 : DoorOpen DoorLock;"):
+            self.assertEqual(text.count(line + "\n"), 1, line)
+        self.assertNotIn("BU_SG_REL_ Seat", text)
+        self.assertNotIn('BA_ "NmStationAddress" BU_ Lamp', text)
+        self.assertEqual(text.count("BA_DEF_ BO_  \"GenMsgSendType\""), 1)
+        # lines of channel 2 stay as they are
+        with open(CH2, encoding="utf-8") as fh:
+            for line in fh.read().splitlines():
+                if line.strip() and not line.startswith(("BU_", " SG_ RoutedA", "BO_ 1040")):
+                    self.assertIn(line + "\n", text, line)
+        self.assertEqual(res[1].check, "")
+
+    def test_move_by_hand_and_original_names(self):
+        plan, _res, text = self._write(gateway="*", move_msgs={"NM_Lamp": True, "SeatToDoor": False})
+        ch2 = plan.dbcs[1]
+        self.assertIn("keep their names", ch2.infos[0])
+        self.assertEqual(ch2.added_nodes, ["Door", "Lamp"])          # Seat: only in SeatToDoor, not moved
+        self.assertIn("BO_ 256 LampToDoor: 8 Lamp\n", text)
+        self.assertIn('SG_ DoorOpen : 0|1@1+ (1,0) [0|1] "" Lamp,Gw\n', text)
+        self.assertIn('BO_ 1282 NM_Lamp: 8 Lamp\n SG_ NmLamp : 0|8@1+ (1,0) [0|255] "" Dash,Climate,Door\n',
+                      text)                                                    # moved by hand
+        self.assertNotIn("SeatToDoor", text)
+        stay = next(m for m in ch2.messages if m.name == "SeatToDoor")
+        self.assertEqual((stay.action, stay.by_hand, stay.note), ("stay", True, "not moved (by hand)"))
+        dash = next(m for m in ch2.messages if m.name == "DoorToDash" and m.absent)   # sent by Gw there
+        self.assertTrue(dash.conflict)
+        self.assertNotIn("BO_ 1040 DoorToDash: 2 Door", text)
+
+    def test_move_merged_node(self):
+        plan, _res, text = self._write(groups={"Zone": ["Door", "Dash"]}, moves={"Zone": CH2})
+        ch1, ch2 = plan.dbcs
+        self.assertEqual(ch1.groups, {})                       # Zone left channel 1: Door is not renamed there
+        self.assertIn("BU_: Zone Climate Gw\n", text)
+        self.assertNotIn("DoorToDash", text)                   # Door -> Dash: internal now
+        self.assertEqual(next(m for m in ch2.messages if m.name == "DoorToDash").action, "remove")
+        self.assertIn('SG_ RoutedA : 0|8@1+ (1,0) [0|255] "" Zone\n', text)
+        self.assertIn("BO_ 1281 NM_Door: 8 Zone\n", text)      # one NM message: of the first member
+        self.assertNotIn("NM_Dash", text)
+        self.assertIn('BA_ "NmAsrNode" BU_ Zone 1;', text)
+        self.assertEqual(text.count('BU_ Zone 1;'), 1)
+
+    @unittest.skipUnless(HAVE_CANTOOLS, "cantools not installed")
+    def test_cantools_reads_the_moved_file(self):
+        _plan, res, _text = self._write()
+        db = cantools.database.load_file(res[1].output, strict=False)
+        self.assertEqual([n.name for n in db.nodes], ["Dash", "Climate", "Gw", "Door"])
+        self.assertEqual(db.get_message_by_name("LampToDoor").senders, ["Gw"])
+        self.assertEqual(db.get_message_by_name("LampToDoor").get_signal_by_name("LampCmd").choices[1], "On")
+
+    def test_config_and_cli(self):
+        cfg = MergeConfig(dbcs=[CH1, CH2])
+        cfg.move("Door", CH2)
+        cfg.merge(["Door", "Dash"], "Zone")                    # the move goes with the new node
+        self.assertEqual(cfg.moves, {"Zone": os.path.abspath(CH2)})
+        self.assertEqual(cfg.target_of("Dash"), os.path.abspath(CH2))
+        cfg.rename("Zone", "Cabin")
+        self.assertEqual(list(cfg.moves), ["Cabin"])
+        cfg.split("Cabin")                                     # each node moves
+        self.assertEqual(sorted(cfg.moves), ["Dash", "Door"])
+        cfg.move("Dash", "")
+        cfg.set_move("NM_Lamp", True, default=False)
+        cfg.set_move("NM_Lamp", False, default=False)          # back to automatic
+        cfg.set_move("SeatToDoor", False, default=True)
+        cfg.gateway = "Gw"
+        js = os.path.join(self.tmp, "m.json")
+        cfg.save(js)
+        back = MergeConfig.load(js)
+        self.assertEqual((back.gateway, back.move_msgs), ("Gw", {"SeatToDoor": False}))
+        self.assertEqual(back.move_paths(), {"Door": os.path.normpath(CH2)})
+        from ecucstudio.gateway.cli import main
+        rc = main(["dbcmerge", "write", CH1, CH2, "--move", "Door=dbcmerge_ch2.dbc", "-o", self.tmp])
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted(x for x in os.listdir(self.tmp) if x.endswith(".dbc")), ["dbcmerge_ch2_merged.dbc"])
+        with self.assertRaises(SystemExit):
+            main(["dbcmerge", "plan", CH1, "--move", "Door=unknown.dbc"])
 
 
 if __name__ == "__main__":
