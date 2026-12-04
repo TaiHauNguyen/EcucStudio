@@ -184,7 +184,8 @@ def node_rows(cfg: MigrationConfig, rep: asis.FlowReport) -> list[tuple]:
     out = []
     for n, olds in node_buses(rep).items():
         places = [place_of(cfg, rep, n, o, buses) for o in olds]
-        texts = list(dict.fromkeys(p.text for p in places))
+        # a node on several old buses with no place on one of them: that comes first (the row is red)
+        texts = list(dict.fromkeys(p.text for p in sorted(places, key=lambda p: p.kind != NO_PLACE)))
         ecus = list(dict.fromkeys(p.ecu for p in places if p.ecu))
         note = next((p.note for p in places if p.note == "old gateway"), "")
         out.append((n, ", ".join(olds), tx.get(n, 0), rx.get(n, 0),
