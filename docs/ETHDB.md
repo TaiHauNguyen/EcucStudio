@@ -30,13 +30,16 @@ nhanh.
 
 ## 1. Cửa sổ (một trang)
 
-Bên trái: **1 DBC files** và **2 Ethernet ECUs**; bên phải: **3 Messages** của ECU đang chọn; trên cùng: *Open…*,
-*Save*, *Options…* và **Generate <ECU>**.
+Bên trái: **1 DBC files** và **2 Ethernet ECUs**; bên phải: **3 Messages** của ECU đang chọn; trên cùng: *New*,
+*Open…*, *Save*, *Options…* và **Generate <ECU>**. Cửa sổ mở lại file đã lưu lần trước; **New** = bắt đầu lại từ
+trống (không DBC, không ECU, Options mặc định) và lần sau cửa sổ mở trống cho tới khi lưu file mới.
 
 Làm theo thứ tự:
 
 1. **DBC files → Add…**: chọn các file DBC của mạng cũ. Tool đọc và chạy converter ở nền (lỗi / warning hiện ở khung
-   log dưới cùng).
+   log dưới cùng, đủ mọi dòng). Đọc lỗi thì file **không được thêm** (danh sách giữ như trước). File cùng bus với một
+   file đã có (cùng `DBName`, ví dụ bản mới `_merged.dbc` của DBC Merge) **thay** file cũ. Đọc xong, node DBC và cài
+   đặt của message (bật / tắt, header id, From / To, ETH send) không còn trong các file DBC được bỏ ra (log ghi lại).
 2. **Ethernet ECUs**: lần đầu tool **tự tạo** một ECU Ethernet cho mỗi ECU của DBC (thuộc tính node `ECU`, không có thì
    tên node). Cột: **ECU** (tên trong mạng), **ECU instance** (tên ECU instance trong project DaVinci của ECU đó, để
    trống = như tên ECU), **IPv4**, **Port** (port base), **DBC nodes**. IP / MAC / port xem
@@ -74,7 +77,8 @@ Làm theo thứ tự:
 **Options…**: thư mục output, đường dẫn converter, tên cluster / channel, VLAN id, netmask, schema AUTOSAR (DaVinci 5.24
 đọc tới `AUTOSAR_00049`), có ghi SYSTEM không, **PDU collection**.
 
-Thứ tự file DBC = thứ tự import trong DaVinci; hai DBC có cùng tên bus (thuộc tính `DBName`) là lỗi.
+Thứ tự file DBC = thứ tự import trong DaVinci; hai DBC có cùng tên bus (thuộc tính `DBName`) là lỗi (converter báo
+`CAN cluster … already exists`; tool báo trước khi chạy converter): một file DBC cho mỗi bus.
 
 ### Port và địa chỉ (như tool gateway)
 

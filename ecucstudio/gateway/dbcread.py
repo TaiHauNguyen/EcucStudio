@@ -195,6 +195,15 @@ def sanitize(text: str) -> str:
     return "".join(out)
 
 
+_DBNAME = re.compile(r'^[ \t]*BA_[ \t]+"DBName"[ \t]+"([^"]*)"[ \t]*;', re.M)
+
+
+def bus_name(path: str) -> str:
+    """Bus name of a DBC file (attribute DBName, else the file name) without reading the whole database."""
+    m = _DBNAME.search(read_text(path))
+    return (m.group(1).strip() if m else "") or os.path.splitext(os.path.basename(path))[0]
+
+
 def load(path: str) -> Database:
     try:
         import cantools

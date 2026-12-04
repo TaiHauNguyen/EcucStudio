@@ -140,6 +140,18 @@ class ConverterView:
             yield self._map_names[signal_path]
 
 
+def same_bus(paths: list[str], names: list[str]):
+    """One DBC file per bus: two files with the same bus name (DBName, e.g. a file and its new version) make the
+    Vector converter fail ("CAN cluster ... already exists")."""
+    files = collections.defaultdict(list)
+    for p, n in zip(paths, names):
+        files[n].append(os.path.basename(p))
+    dup = {n: f for n, f in files.items() if len(f) > 1}
+    if dup:
+        raise ValueError("One DBC file per bus: " + "; ".join(f"{' and '.join(f)} are both the bus {n} (DBName)"
+                                                               for n, f in dup.items()) + ". Remove one of them.")
+
+
 class Source:
     """The DBC files of a network file and the Vector converter output for them (loaded once, planned often)."""
 
@@ -149,14 +161,11 @@ class Source:
             raise ValueError("No DBC files in the network file.")
         self.dbs = [dbcread.load(p) for p in self.paths]
         self.notes: list[str] = []
+        same_bus(self.paths, [db.name for db in self.dbs])   # before the converter: it fails on them
         if converter_output is None:
             exe = vlc.find(cfg.converter)
             converter_output, self.notes = vlc.convert(self.paths, exe, log)
         self.conv = ConverterView(converter_output)
-        names = collections.Counter(db.name for db in self.dbs)
-        dup = [n for n, c in names.items() if c > 1]
-        if dup:
-            raise ValueError("Two DBC files have the same bus name (DBName): " + ", ".join(dup))
         self.nodes = sorted({n for db in self.dbs for n in db.nodes})
         self.messages = self._messages()
 
@@ -628,6 +637,21 @@ def suggest_members(cfg: EthDbConfig, src: Source, overwrite: bool = False) -> i
                     n += 1
                 break
     return n
+
+
+def prune(cfg: EthDbConfig, src: Source) -> tuple[list[str], int]:
+    """Take out what is no longer in the DBC files: DBC nodes from their Ethernet ECUs, and the settings of
+    messages (on / off, header ids, sender / receivers, ETH send). Returns (DBC nodes, number of message settings)."""
+    gone = sorted(n for n in cfg.members if n not in src.nodes)
+    for n in gone:
+        del cfg.members[n]
+    msgs = src.messages
+    n = len(cfg.disabled) + len(cfg.header_ids) + len(cfg.routes) + len(cfg.eth_send)
+    cfg.disabled = [k for k in cfg.disabled if k.split("@", 1)[0] in msgs]
+    cfg.header_ids = {k: v for k, v in cfg.header_ids.items() if k in msgs}
+    cfg.routes = {k: v for k, v in cfg.routes.items() if k in msgs}
+    cfg.eth_send = {k: v for k, v in cfg.eth_send.items() if k in msgs}
+    return gone, n - (len(cfg.disabled) + len(cfg.header_ids) + len(cfg.routes) + len(cfg.eth_send))
 
 
 PORT_STEP = 100                     # port bases 50100, 50200, ... as in the gateway generator's node table

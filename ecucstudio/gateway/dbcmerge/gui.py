@@ -99,7 +99,8 @@ class DbcMergeWindow:
         w = self.win
         tb = ttk.Frame(w, padding=(8, 6))
         tb.pack(fill="x")
-        for text, cmd in (("Open…", self.open_dialog), ("Save", self.save), ("Options…", self.options)):
+        for text, cmd in (("New", self.new), ("Open…", self.open_dialog), ("Save", self.save),
+                          ("Options…", self.options)):
             ttk.Button(tb, text=text, command=cmd).pack(side="left", padx=(0, 4))
         self.file_label = ttk.Label(tb, text="", foreground="#555555")
         self.file_label.pack(side="left", padx=12)
@@ -195,12 +196,27 @@ class DbcMergeWindow:
         self.refresh()
 
     def ask_save(self) -> bool:
-        if not self.dirty or not self.cfg.dbcs:
+        if not self.dirty or not (self.cfg.dbcs or self.cfg.path):
             return True
         r = messagebox.askyesnocancel(TITLE, "Save the changes?", parent=self.win)
         if r is None:
             return False
         return self.save() if r else True
+
+    def new(self):
+        """Start again from nothing: no DBC files, no new nodes, default options."""
+        if not self.ask_save():
+            return
+        self.cfg = MergeConfig()
+        self.dirty = False
+        s = _settings()             # the window opens empty next time, until this one is saved
+        if s is not None and s.pop(SETTINGS_KEY, None):
+            try:
+                s.save()
+            except OSError:
+                pass
+        self.log("New: Add… the DBC files.")
+        self.refresh()
 
     def open_dialog(self):
         if not self.ask_save():

@@ -15,7 +15,9 @@ from lxml import etree
 from ecucstudio.gateway.base import Base
 from ecucstudio.gateway.ethdb import EthDbConfig, EthDbNode, generate, make_plan
 from ecucstudio.gateway.ethdb import vlc
-from ecucstudio.gateway.ethdb.planner import RX, TX, Source, collection_text, nodes_from_dbc, suggest_members
+from ecucstudio.gateway import dbcread
+from ecucstudio.gateway.ethdb.planner import (RX, TX, Source, collection_text, nodes_from_dbc, prune,
+                                              suggest_members)
 
 try:
     import cantools  # noqa: F401
@@ -190,6 +192,33 @@ class PlanTest(unittest.TestCase):
                          [("BrakeInfo", "Body"), ("BrakeInfo", "Chassis"), ("DoorStatus", "Body")])
         hits = search(self.src, "LampSt")                   # message name
         self.assertEqual([(h.message, h.signal) for h in hits], [("LampStatus", "")])
+
+    def test_one_file_per_bus(self):
+        # a new version of a DBC file has the same DBName: the converter would fail ("CAN cluster ... exists")
+        self.assertEqual(dbcread.bus_name(os.path.join(FX, "ethdb_body.dbc")), "Body")
+        with tempfile.TemporaryDirectory() as d:
+            new = os.path.join(d, "ethdb_body_merged.dbc")
+            shutil.copy(os.path.join(FX, "ethdb_body.dbc"), new)
+            cfg = _cfg()
+            cfg.dbcs = cfg.dbc_paths() + [new]
+            with self.assertRaises(ValueError) as e:
+                Source(cfg, VLC_OUT)
+            self.assertIn("ethdb_body.dbc and ethdb_body_merged.dbc are both the bus Body", str(e.exception))
+
+    def test_prune(self):
+        cfg = _cfg()
+        cfg.members["Gone"] = "BodyCtrl"
+        cfg.disabled = ["DoorStatus", "OldMsg", "OldMsg@SeatCtrl", "LightCmd@SeatCtrl"]
+        cfg.header_ids = {"DoorStatus": 7, "OldMsg": 8}
+        cfg.routes = {"OldMsg": {"from": "BodyCtrl", "to": ["SeatCtrl"]}}
+        cfg.eth_send = {"OldMsg": "immediate", "LightCmd": "collect"}
+        gone, n = prune(cfg, self.src)
+        self.assertEqual((gone, n), (["Gone"], 5))
+        self.assertNotIn("Gone", cfg.members)
+        self.assertIn("Door", cfg.members)
+        self.assertEqual(cfg.disabled, ["DoorStatus", "LightCmd@SeatCtrl"])
+        self.assertEqual((cfg.header_ids, cfg.routes, cfg.eth_send), ({"DoorStatus": 7}, {}, {"LightCmd": "collect"}))
+        self.assertEqual(prune(cfg, self.src), ([], 0))
 
     def test_suggestions(self):
         cfg = _cfg()

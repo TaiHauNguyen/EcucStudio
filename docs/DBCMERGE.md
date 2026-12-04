@@ -17,6 +17,8 @@ Mở: nút **DBC Merge…** của cửa sổ gateway, `run.bat dbcmerge [merge.j
 
 ## 1. Cửa sổ (một trang)
 
+Trên cùng: *New*, *Open…*, *Save*, *Options…*, **Write DBC files**. Cửa sổ mở lại file cài đặt đã lưu lần trước; **New** = bắt đầu lại từ trống (lần sau cửa sổ mở trống cho tới khi lưu file mới).
+
 1. **DBC files**: *Add…* các file DBC (một hay nhiều bus; nhóm node áp dụng cho mọi file).
 2. **Nodes**: mọi node của các file (TX / RX = số message gửi / nhận, cột DBC files = node có trong file nào).
    Chọn nhiều node (Ctrl+click) + **Merge** → đặt tên node mới. Node đã gộp hiện màu xanh, cột *New node*.
