@@ -66,7 +66,11 @@ def _key(exe: str, dbcs: list[str]) -> str:
 
 def convert(dbcs: list[str], exe: str, log=None) -> tuple[str, list[str]]:
     """Run the converter on all *dbcs* together (as DaVinci does). Returns (output .arxml, warning / error lines).
-    A cached result of the same DBC files is reused."""
+    A cached result of the same DBC files is reused.
+
+    The converter's checks of the DBC content ("[error] ECU X without CAN NM is receiving N NM messages", "ECU X is
+    sending 2 NM messages", ...) are errors in its log, but it still writes the whole output (exit code 0), as in a
+    DaVinci DBC import: they are returned with the warnings. Only no output at all is a failure."""
     if not exe or not os.path.isfile(exe):
         raise RuntimeError("The Vector DBC converter (LegacyDb2SystemDescrConverter.exe) was not found. Set its path "
                            "in the network file (Converter) or set DVCfgCmd.exe in EcucStudio's project settings: the "
@@ -95,7 +99,7 @@ def convert(dbcs: list[str], exe: str, log=None) -> tuple[str, list[str]]:
     notes = _messages(text)
     outs = [os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.lower().endswith(".arxml")]
     errors = [n for n in notes if n.startswith("[error]")]
-    if errors or not outs:
+    if not outs:
         raise RuntimeError("The Vector DBC converter failed:\n" + "\n".join(errors or notes[-15:] or [text[-1500:]]))
     with open(done, "w", encoding="utf-8") as fh:
         fh.write("\n".join([outs[0]] + notes) + "\n")

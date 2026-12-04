@@ -166,6 +166,10 @@ class Source:
             exe = vlc.find(cfg.converter)
             converter_output, self.notes = vlc.convert(self.paths, exe, log)
         self.conv = ConverterView(converter_output)
+        errors = [x for x in self.notes if x.startswith("[error]")]
+        if errors and len(self.conv.channels) < len(self.dbs):  # an error that cost a whole bus (unreadable file)
+            raise RuntimeError(f"The Vector DBC converter failed: {len(self.conv.channels)} CAN cluster(s) in its "
+                               f"output for {len(self.dbs)} DBC files:\n" + "\n".join(errors))
         self.nodes = sorted({n for db in self.dbs for n in db.nodes})
         self.messages = self._messages()
 

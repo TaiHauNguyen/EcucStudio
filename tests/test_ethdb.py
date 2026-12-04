@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from lxml import etree
 
@@ -579,6 +580,21 @@ class ConverterTest(unittest.TestCase):
         b, ref = Base(src.conv.path), Base(VLC_OUT)
         for tag in ("I-SIGNAL-I-PDU", "I-SIGNAL", "SYSTEM-SIGNAL", "PDU-TRIGGERING", "I-SIGNAL-PORT"):
             self.assertEqual(sorted(b.of_type(tag)), sorted(ref.of_type(tag)), tag)
+
+    def test_check_errors_are_not_fatal(self):
+        # a node without CAN NM receives NM messages: the converter logs an error but writes its whole output
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(vlc, "cache_dir", lambda: os.path.join(d, "c")):
+            with open(os.path.join(FX, "dbcmerge_ch1.dbc"), encoding="utf-8") as fh:
+                text = fh.read()
+            p = os.path.join(d, "nm.dbc")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(text.replace('BA_ "NmAsrNode" BU_ Seat 1;\n', ""))
+            out, notes = vlc.convert([p], vlc.find())
+            self.assertTrue(os.path.isfile(out))
+            self.assertIn("[error] ECU Seat without CAN NM is receiving 2 NM messages", notes)
+            src = Source(EthDbConfig(dbcs=[p]))
+            self.assertIn("LampToDoor", src.messages)
+            self.assertTrue(src.conv.channels)
 
 
 if __name__ == "__main__":

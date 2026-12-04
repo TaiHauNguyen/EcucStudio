@@ -769,9 +769,13 @@ class EthDbWindow:
                          + ", ".join(([f"DBC nodes {', '.join(gone)} (from their Ethernet ECUs)"] if gone else [])
                                      + ([f"{n} message setting(s)"] if n else [])) + ".")
                 self.changed(replan=False)
-            for n in src.notes:
-                if n.startswith("[error]"):
-                    self.log("  converter: " + n, "error")
+            errors = [x for x in src.notes if x.startswith("[error]")]
+            if errors:
+                self.log(f"The Vector DBC converter found {len(errors)} error(s) in the DBC files (DaVinci shows the "
+                         "same when it imports them). It still wrote its output; the ETH database uses it. Correct "
+                         "the DBC files if these ECUs matter:", "error")
+                for x in errors:
+                    self.log("  " + x, "error")
             warn = sum(n.startswith("[warning]") for n in src.notes)
             self.log(f"{len(src.dbs)} DBC file(s): {len(src.nodes)} nodes, {len(src.messages)} messages"
                      + (f" ({warn} converter warnings, as in a DaVinci DBC import)" if warn else "") + ".")
