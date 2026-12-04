@@ -1,18 +1,25 @@
-# Hướng dẫn sử dụng: Zonal Migration — bước 1, đường đi message của mạng cũ
+# Hướng dẫn sử dụng: Zonal Migration
 
 Tool chuyển một mạng **domain** (các bus CAN nối với nhau qua một gateway trung tâm) sang mạng **zonal**
-(ECU zonal và một HPC nối với nhau bằng Ethernet, zonal vẫn giữ một phần bus CAN). Tool làm 3 bước:
+(ECU zonal và một HPC nối với nhau bằng Ethernet, zonal vẫn giữ một phần bus CAN). Cửa sổ có 3 tab, theo thứ tự công
+việc:
 
-1. **Phân tích mạng cũ** (có ở bản này): với mỗi message, tìm node gửi gốc ở bus nào, gateway route nó qua bus nào,
-   và node nào nhận ở bus nào.
-2. Mô tả mạng zonal: ECU nào gộp vào zonal hoặc HPC, bus CAN nào thuộc zonal nào, node nào còn trên bus (sẽ làm).
-3. Từ đường đi cũ và vị trí mới của từng node, sinh DBC mới cho các bus CAN, file ETH network database và gateway
-   cho từng zonal, routing table mới (sẽ làm).
+1. **Old network:** với mỗi message của mạng cũ, tìm node gửi gốc ở bus nào, gateway route nó qua bus nào, và node
+   nào nhận ở bus nào.
+2. **Zonal network:** mô tả mạng mới: HPC và các zonal ECU, bus CAN nào thuộc ECU nào, mỗi node cũ đi đâu.
+3. **New paths:** mỗi cặp *node gửi → node nhận* của mạng cũ trở thành gì trong mạng mới, và mỗi ECU Ethernet phải
+   làm gì.
+
+Bản này chưa sinh file DaVinci (DBC mới, ETH network database, gateway). Việc đó là bước tiếp theo; sheet *New paths*
+của báo cáo Excel là input của nó.
 
 Mở: `run.bat migrate [migration.json]`, menu *Advanced → Zonal Migration…* của cửa sổ CAN Gateway, hoặc command
-line (mục 4).
+line (mục 6). Trên cùng cửa sổ: *New*, *Open…*, *Save*, **Excel report…** và dòng **Next step** (việc cần làm tiếp,
+*Show* mở đúng tab). Cửa sổ mở lại file đã lưu lần trước; *New* bắt đầu lại từ trống. Log ở dưới cùng.
 
-## 1. Input
+## 1. Tab 1 — Old network
+
+### Input
 
 | Input | Ghi chú |
 |---|---|
@@ -29,7 +36,7 @@ Network của routing table không có file DBC:
   có file LDF.
 - **CAN:** báo lỗi (thiếu DBC của bus đó).
 
-## 2. Tool tìm đường đi thế nào
+### Tool tìm đường đi thế nào
 
 Một *message instance* là một message trên một bus.
 
@@ -46,42 +53,98 @@ Thêm vài quy tắc:
 - Một message route tiếp từ bus đích sang bus khác (route nối tiếp) sẽ thành hop thứ hai của cùng đường đi.
 - Node nhận lấy từ **receiver của signal** trong DBC. Với route signal, chỉ tính receiver của các signal được route.
 - Gateway nằm trong danh sách receiver chỉ được tính là nơi nhận khi nó không route message đó đi đâu (*uses it*:
-  gateway tự dùng message). Điều này quan trọng khi gateway cũ được gộp vào HPC.
+  gateway tự dùng message).
 - **Type:** `NM` (attribute `NmAsrMessage`/`NmMessage` hoặc tên có `NM`), `Diag` (attribute `Diag…` hoặc tên có
   `Diag`/`UDS`/`OBD`), `XCP`, còn lại là `App`.
 
-## 3. Cửa sổ (một trang)
+### Trong tab
 
-Trên cùng: *New*, *Open…*, *Save*, **Excel report…**. Cửa sổ mở lại file đã lưu lần trước; *New* bắt đầu lại từ trống.
-
-- **Trái, 1 Old network:**
-  - danh sách DBC (*Add…*/*Remove*; cột Bus, Table column, Gateway, số message; dòng đỏ là bus chưa có cột);
-  - routing table (`…` để chọn, `×` để bỏ);
-  - tên node gateway;
-  - bảng *Networks of the routing table*: mỗi cột network thuộc bus nào, bao nhiêu dòng dùng nó làm S/D. Dòng đỏ là
-    network CAN chưa có DBC.
-- **Phải, Message flow:** mỗi dòng là một message: CAN ID, tên, Type, *From* (node @ bus), *Routed by the gateway*
-  (các hop: `gateway: bus nguồn -> bus đích [as tên mới] [(signals …)]`), *To* (node @ bus), lỗi/ghi chú.
-  - Mở dòng (▸) để xem từng nơi nhận: trực tiếp (*direct*) hay qua những hop nào, và tên message ở bus đó.
+- **Trái:** danh sách DBC (*Add…*/*Remove*; dòng đỏ là bus chưa có cột routing table), routing table (`…` để chọn,
+  `×` để bỏ), tên node gateway, và bảng *Networks of the routing table* (dòng đỏ là network CAN chưa có DBC).
+- **Phải, Message flow:** mỗi message một dòng: CAN ID, tên, Type, *From* (node @ bus), *Routed by the gateway*
+  (`gateway: bus nguồn -> bus đích [as tên mới] [(signals …)]`), *To* (node @ bus), lỗi/ghi chú.
+  - Mở dòng (▸) để xem từng nơi nhận: trực tiếp (*direct*) hay qua những hop nào.
   - Màu: xanh = gateway route; đỏ = có lỗi.
-  - Ô tìm kiếm (tên message, node, bus, CAN ID; nhiều từ = phải có tất cả) và ô chọn hiển thị: tất cả / gateway
-    route / chỉ trên bus của nó / message riêng của gateway / từ LIN/Ethernet / có lỗi.
-- **Log:** tóm tắt và mọi lỗi. Tool phân tích lại sau mỗi thay đổi; DBC đã đọc được giữ lại nên lần sau nhanh.
+  - Ô tìm kiếm và ô chọn hiển thị: tất cả / gateway route / chỉ trên bus của nó / message riêng của gateway / từ
+    LIN/Ethernet / có lỗi.
 
-**Excel report…** ghi file `.xlsx` gồm các sheet:
+## 2. Tab 2 — Zonal network
+
+| Bảng | Nội dung | Cách sửa |
+|---|---|---|
+| **Ethernet nodes** | HPC và các zonal ECU. Lần đầu tool lấy sẵn từ bảng node Ethernet của cửa sổ CAN Gateway (nếu có). | *Add…*/*Remove*. Double-click *Name* để đổi tên (mọi chỗ dùng tên đó đổi theo), double-click *Role* để chọn HPC / Zonal ECU (chỉ một HPC). HPC **không được sinh file**: nó chỉ là đầu bên kia trên Ethernet. |
+| **CAN buses of the new network** | Mặc định mỗi bus cũ thành một bus mới **cùng tên**, chưa thuộc ECU nào (đỏ). | Double-click *Ethernet node* để chọn zonal ECU (hoặc HPC, ví dụ bus chẩn đoán). *Add…* một bus chưa có (ví dụ một bus cũ bị tách đôi), *Remove* một bus cũ bị giải tán. Double-click *CAN bus* để đổi tên, *Made from old bus* để chọn bus cũ mà node của nó mặc định nằm trên bus này, *CAN FD* để chọn auto / CAN FD / classic. |
+| **Nodes of the old network** | Mọi node của các DBC cũ: bus cũ, số message gửi/nhận, **nơi mới**, Ethernet node. | Chọn một hay nhiều node (Ctrl/Shift+click), **right-click** (hoặc double-click): *Merged into* (phần mềm của node chạy trên Ethernet node đó), *On the CAN bus* (chuyển sang bus mới khác), *Ignore for now* (chưa chuyển đổi, chỉ liệt kê), *default*. |
+
+**Mặc định** (không đặt gì): node nằm trên bus mới được làm từ bus cũ của nó; node gateway cũ được gộp vào HPC.
+Màu trong bảng node: xanh = bạn đặt, xám = ignored, đỏ = chưa có chỗ.
+
+Ví dụ: bus cũ `Body` gán cho zonal `ZoneB`; node `DoorCtl` → *Merged into ZoneB*; bus cũ `Info` bị giải tán:
+*Remove* bus `Info`, `Radio` → *Merged into Central* (HPC), `Telematics` → *On the CAN bus* `ZoneB_Extra` (bus mới
+*Add…*, Ethernet node `ZoneB`).
+
+## 3. Tab 3 — New paths
+
+Mỗi nơi nhận của mỗi message mạng cũ là một cặp *node gửi → node nhận*. Theo nơi mới của hai node, tool xếp cặp đó
+vào một trường hợp:
+
+| Node gửi (mới) | Node nhận (mới) | Trường hợp | Ethernet node làm gì |
+|---|---|---|---|
+| trên bus CAN B | cùng bus B, cùng frame | **direct** | không gì |
+| trên bus CAN của Z | bus CAN khác của Z (hoặc cùng bus nhưng gateway cũ đổi message) | **CAN->CAN** | Z: CAN->CAN |
+| trên CAN của Z | gộp vào Z | **Com (same ECU)** | Z: Com RX (CAN) |
+| gộp vào Z | trên CAN của Z | **Com (same ECU)** | Z: Com TX (CAN), giữ CAN ID và layout |
+| trên CAN của Z1 / gộp vào Z1 | trên CAN của Z2 / gộp vào Z2 | **Ethernet** | Z1: CAN->ETH hoặc Com TX (ETH); Z2: ETH->CAN hoặc Com RX (ETH) |
+| gộp vào E | gộp vào E | **internal** | không qua mạng (RTE) |
+
+Ngoài ra:
+- **Signal gateway:** gateway cũ đã ghép message M2 từ các signal được route. Nếu ECU mới phải gửi M2 lên bus CAN
+  bằng route (CAN->CAN, ETH->CAN), ECU đó có thêm bước *signal gateway* để ghép M2 từ message nguồn. Ghép tại zonal
+  của bus đích, sau khi message nguồn được gửi nguyên qua Ethernet. Nếu chính phần mềm của ECU gửi M2 (Com TX) thì
+  không cần bước này.
+- **not converted:** NM, Diag, XCP (mỗi zonal tự làm NM trên bus của nó; chẩn đoán chưa làm).
+- **later:** nguồn hoặc đích là LIN / network không có DBC.
+- **ignored:** node gửi hoặc nhận đang *Ignore for now*.
+- **no place** (lỗi): node chưa có chỗ, bus chưa thuộc Ethernet node nào, message nguồn không có trong DBC …
+
+Trong tab:
+- **What each Ethernet node does:** mỗi Ethernet node có những bus nào, node cũ nào gộp vào, và số message của từng
+  việc (CAN->CAN, CAN->ETH, ETH->CAN, Com RX/TX trên CAN/ETH, signal gateway, internal). CAN->ETH và Com TX (ETH)
+  đếm một PDU cho mỗi message, dù gửi tới nhiều nơi.
+- **CAN buses of the new network: checks** — mỗi bus mới:
+  - **lỗi:** hai message khác nhau cùng CAN ID trên bus (thường gặp khi node từ nhiều bus cũ dồn về một bus); frame
+    CAN FD (hoặc dài hơn 8 byte) trên bus classic;
+  - **cảnh báo:** node từ bus classic lên bus CAN FD (phải chịu được frame FD); node từ bus có baud rate khác; bus
+    rỗng.
+- **New paths:** mỗi message một dòng, mở ra là từng nơi nhận: *From (new)*, *To (new)*, *Case*, *New path* (ví dụ
+  `ZoneA: CAN->ETH from Power -> ZoneB: ETH->CAN on Body`), *Old path*. Có ô tìm kiếm và ô chọn theo trường hợp.
+
+## 4. Báo cáo Excel
+
+**Excel report…** ghi file `.xlsx`. Có thể lọc bằng autofilter; dòng có lỗi màu đỏ.
 
 | Sheet | Nội dung |
 |---|---|
 | Summary | Số liệu tổng và input |
-| Message flow | Mỗi message một dòng, như bảng trong cửa sổ |
-| Paths | Mỗi nơi nhận một dòng: From node/bus, Via, To node/bus, tên message ở bus đó, signals, cách route (`direct`, `message`, `signal`, `same CAN id`, `the gateway uses it`). Sheet này là input cho bước 3. |
-| Problems | Mọi lỗi |
-| Buses | Bus, file DBC, cột routing table, node gateway, số node/message |
+| Message flow | Mạng cũ: mỗi message một dòng |
+| Paths | Mạng cũ: mỗi nơi nhận một dòng (From, Via, To, tên message ở bus đó, signals, cách route) |
+| Problems | Mọi lỗi và cảnh báo (cả mạng mới) |
+| Buses | Bus cũ, file DBC, cột routing table, node gateway |
 | Table networks | Các cột network của routing table |
+| New paths | Mạng mới: mỗi cặp gửi → nhận một dòng: nơi cũ, nơi mới, trường hợp, đường đi mới, đường đi cũ. Đây là input của bước sinh file. |
+| Ethernet nodes | Mỗi Ethernet node làm gì (như bảng trong tab 3) |
+| New CAN buses | Bus mới, Ethernet node, node trên bus, số message, lỗi, cảnh báo |
+| Node places | Nơi mới của mỗi node cũ, bạn đặt hay mặc định |
 
-Có thể lọc bằng autofilter. Dòng có lỗi màu đỏ.
+4 sheet cuối chỉ có khi đã có Ethernet node (tab 2).
 
-## 4. Command line
+## 5. File cài đặt (`.json`)
+
+*Save* lưu: các DBC, routing table, tên gateway, cột chọn tay (`columns`), `ethernet` (tên, role `hpc`/`zonal`),
+`can_buses` (tên, `ecu`, `old`, `fd`), `dropped` (bus cũ đã bỏ), `places` (node → `merge:<ECU>` / `bus:<bus>` /
+`ignore`).
+
+## 6. Command line
 
 ```
 python -m ecucstudio gateway migrate flow power.dbc chassis.dbc body.dbc -t routing.xlsx ^
@@ -90,9 +153,10 @@ python -m ecucstudio gateway migrate flow migration.json          (report: migra
 python -m ecucstudio gateway migrate gui [migration.json]
 ```
 
-`-g NODE` để nhập tên gateway (lặp lại hoặc liệt kê bằng dấu phẩy). `-v` in từng message và nơi nhận.
+`-g NODE` để nhập tên gateway (lặp lại hoặc liệt kê bằng dấu phẩy). `-v` in từng message và nơi nhận. Khi file có
+Ethernet node, lệnh in thêm phần mạng mới (mỗi Ethernet node làm gì, lỗi) và báo cáo có thêm các sheet mạng mới.
 
-## 5. Lỗi thường gặp
+## 7. Lỗi thường gặp
 
 | Thông báo | Cách xử lý |
 |---|---|
@@ -101,4 +165,7 @@ python -m ecucstudio gateway migrate gui [migration.json]
 | `routing table row N: message M is not in the DBC file of bus B` | Tên message hoặc CAN ID trong routing table không khớp DBC. Tool tìm theo tên, rồi theo CAN ID nếu ID đó chỉ có một message. |
 | `the gateway sends M (0x…) on B but the routing table has no row for it` | Routing table thiếu dòng. Tool coi như route từ bus có cùng CAN ID; kiểm tra lại routing table. |
 | `No gateway node` / `… is in none of the DBC files` | Nhập đúng tên node gateway trong DBC. |
-| `no transmitter in the DBC file` | Message không có node gửi (`Vector__XXX`). |
+| `CAN bus X: choose the Ethernet node it belongs to` | Tab 2: double-click *Ethernet node* của bus X (hoặc *Remove* bus nếu bus cũ bị giải tán). |
+| `… has no place` | Node chưa có chỗ (bus cũ của nó đã bị bỏ, hoặc chưa có HPC cho gateway cũ): right-click node trong tab 2. |
+| `CAN id 0x… twice on X` | Hai message cùng CAN ID trên bus mới X: chuyển một node sang bus khác, hoặc đổi CAN ID trong DBC. |
+| `… comes from the classic CAN bus …: on the CAN FD bus … it must tolerate CAN FD frames` | Kiểm tra phần cứng của node đó (CAN FD tolerant), hoặc để node trên bus classic. |

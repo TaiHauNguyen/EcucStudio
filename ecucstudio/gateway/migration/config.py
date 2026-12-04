@@ -1,16 +1,39 @@
-"""Settings of a zonal migration (JSON). Step 1, the old network: its DBC files (one per bus), the routing table of
-the old gateway, the gateway node name(s) (empty = guessed) and the routing table column of a bus when its name
-differs from the bus name."""
+"""Settings of a zonal migration (JSON).
+
+Step 1, the old network: its DBC files (one per bus), the routing table of the old gateway, the gateway node name(s)
+(empty = guessed) and the routing table column of a bus when its name differs from the bus name.
+
+Step 2, the zonal network: the Ethernet nodes (one HPC, the zonal ECUs), the CAN buses of the new network (each owned
+by one Ethernet node, by default made from one old bus with the same name) and where every node of the old network
+goes (places): merged into an Ethernet node, on a CAN bus of the new network, or ignored for now. A node without a
+place stays on the new bus made from its old bus; an old gateway node is merged into the HPC.
+"""
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from ..dbcmerge.config import _rel
 from . import asis
 
 KIND = "ecucstudio-migration"
+HPC, ZONAL = "hpc", "zonal"
+MERGE, BUS, IGNORE = "merge:", "bus:", "ignore"
+
+
+@dataclass
+class EthNode:
+    name: str
+    role: str = ZONAL               # HPC | ZONAL
+
+
+@dataclass
+class NewBus:
+    name: str
+    ecu: str = ""                   # Ethernet node that owns the bus ('' = not chosen yet)
+    old: str = ""                   # old bus whose nodes are on this bus unless placed elsewhere
+    fd: bool | None = None          # CAN FD bus; None = like its old bus
 
 
 @dataclass
@@ -19,6 +42,10 @@ class MigrationConfig:
     table: str = ""                                         # routing table of the old gateway (.xlsx / .csv)
     gateways: list[str] = field(default_factory=list)       # gateway node(s) in the DBC files, [] = guessed
     columns: dict = field(default_factory=dict)             # bus -> routing table column, when not found by name
+    ethernet: list[EthNode] = field(default_factory=list)   # step 2: HPC + zonal ECUs
+    can_buses: list[NewBus] = field(default_factory=list)   # step 2: CAN buses of the new network
+    dropped: list[str] = field(default_factory=list)        # old buses that get no new bus of the same name
+    places: dict = field(default_factory=dict)              # old node -> "merge:ECU" | "bus:BUS" | "ignore"
     path: str = field(default="", repr=False, compare=False)
 
     def _base(self) -> str:
@@ -36,21 +63,121 @@ class MigrationConfig:
     def analyze(self, cache: dict | None = None) -> asis.FlowReport:
         return asis.analyze(self.dbc_paths(), self.table_path(), self.gateways, self.columns, cache)
 
+    # ------------------------------------------------------------------ step 2 model
+    def eth(self, name: str) -> EthNode | None:
+        return next((e for e in self.ethernet if e.name == name), None)
+
+    def hpc(self) -> str:
+        return next((e.name for e in self.ethernet if e.role == HPC), "")
+
+    def bus(self, name: str, old_buses=()) -> NewBus | None:
+        return next((b for b in self.effective_buses(old_buses) if b.name == name), None)
+
+    def effective_buses(self, old_buses) -> list[NewBus]:
+        """The CAN buses of the new network: the ones set, plus one per old bus that no bus is made from yet (same
+        name, no owner) unless it was removed."""
+        out = list(self.can_buses)
+        used = {b.old for b in out} | {b.name for b in out} | set(self.dropped)
+        out += [NewBus(n, old=n) for n in old_buses if n not in used]
+        return out
+
+    def materialize(self, old_buses):
+        """Keep the automatic buses as set ones (before the user changes one of them)."""
+        self.can_buses = self.effective_buses(old_buses)
+
+    def set_place(self, nodes, place: str | None):
+        for n in nodes:
+            if place:
+                self.places[n] = place
+            else:
+                self.places.pop(n, None)
+
+    def add_eth(self, name: str, role: str = ZONAL):
+        if role == HPC:
+            for e in self.ethernet:
+                if e.role == HPC:
+                    e.role = ZONAL
+        self.ethernet.append(EthNode(name, role))
+
+    def set_role(self, name: str, role: str):
+        for e in self.ethernet:
+            if e.name == name:
+                e.role = role
+            elif role == HPC and e.role == HPC:
+                e.role = ZONAL
+
+    def rename_eth(self, old: str, new: str):
+        for e in self.ethernet:
+            if e.name == old:
+                e.name = new
+        for b in self.can_buses:
+            if b.ecu == old:
+                b.ecu = new
+        self.places = {k: (MERGE + new if v == MERGE + old else v) for k, v in self.places.items()}
+
+    def remove_eth(self, name: str):
+        self.ethernet = [e for e in self.ethernet if e.name != name]
+        for b in self.can_buses:
+            if b.ecu == name:
+                b.ecu = ""
+        self.places = {k: v for k, v in self.places.items() if v != MERGE + name}
+
+    def rename_bus(self, old: str, new: str, old_buses):
+        self.materialize(old_buses)
+        for b in self.can_buses:
+            if b.name == old:
+                b.name = new
+        self.places = {k: (BUS + new if v == BUS + old else v) for k, v in self.places.items()}
+
+    def remove_bus(self, name: str, old_buses):
+        self.materialize(old_buses)
+        gone = [b for b in self.can_buses if b.name == name]
+        self.can_buses = [b for b in self.can_buses if b.name != name]
+        for b in gone:
+            for n in (b.old, b.name):
+                if n in old_buses and n not in self.dropped:
+                    self.dropped.append(n)
+        self.places = {k: v for k, v in self.places.items() if v != BUS + name}
+
+    def add_bus(self, name: str, ecu: str = "", old: str = "", old_buses=()):
+        self.materialize(old_buses)
+        self.can_buses.append(NewBus(name, ecu, old))
+        if old in self.dropped:
+            self.dropped.remove(old)
+
     # ------------------------------------------------------------------ JSON
     def to_dict(self) -> dict:
         base = self._base() if self.path else None
         rel = (lambda p: _rel(p, base) if p else p) if base else (lambda p: p)
         return {"kind": KIND, "dbcs": [rel(p) for p in self.dbc_paths()], "table": rel(self.table_path()),
-                "gateways": list(self.gateways), "columns": dict(sorted(self.columns.items()))}
+                "gateways": list(self.gateways), "columns": dict(sorted(self.columns.items())),
+                "ethernet": [asdict(e) for e in self.ethernet], "can_buses": [asdict(b) for b in self.can_buses],
+                "dropped": list(self.dropped), "places": dict(sorted(self.places.items()))}
 
     @classmethod
     def from_dict(cls, d: dict, path: str = "") -> "MigrationConfig":
         gws = d.get("gateways") or []
         gws = [gws] if isinstance(gws, str) else gws
+        eth = [EthNode(str(e.get("name", "")).strip(), HPC if str(e.get("role", "")).lower() == HPC else ZONAL)
+               for e in d.get("ethernet") or [] if str(e.get("name", "")).strip()]
+        buses = []
+        for b in d.get("can_buses") or []:
+            name = str(b.get("name", "")).strip()
+            if name:
+                fd = b.get("fd")
+                buses.append(NewBus(name, str(b.get("ecu") or "").strip(), str(b.get("old") or "").strip(),
+                                    None if fd is None else bool(fd)))
+        places = {}
+        for k, v in (d.get("places") or {}).items():
+            v = str(v).strip()
+            if str(k).strip() and (v == IGNORE or v.startswith((MERGE, BUS)) and len(v.split(":", 1)[1]) > 0):
+                places[str(k).strip()] = v
         return cls(dbcs=[str(x) for x in d.get("dbcs") or []], table=str(d.get("table") or ""),
                    gateways=[str(g).strip() for g in gws if str(g).strip()],
                    columns={str(k).strip(): str(v).strip() for k, v in (d.get("columns") or {}).items()
-                            if str(k).strip() and str(v).strip()}, path=path)
+                            if str(k).strip() and str(v).strip()},
+                   ethernet=eth, can_buses=buses, dropped=[str(x) for x in d.get("dropped") or []],
+                   places=places, path=path)
 
     @classmethod
     def load(cls, path: str) -> "MigrationConfig":

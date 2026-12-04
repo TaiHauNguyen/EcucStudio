@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 
-from . import report
+from . import report, tobe
 from .config import MigrationConfig
 
 
@@ -52,13 +52,33 @@ def cmd_flow(a):
     if n:
         print(f"[PROBLEM] {n} message(s) with a problem (Problems column / sheet of the report)")
     print(rep.summary())
+    plan = tobe.plan(cfg, rep) if cfg.ethernet else None
+    if plan is not None:
+        _print_tobe(plan, a.verbose)
     out = a.output or (os.path.splitext(cfg.path)[0] + "_flow.xlsx" if cfg.path else "")
     if out:
-        print("report:", report.write_xlsx(rep, out, {"DBC files": len(rep.buses)}))
+        print("report:", report.write_xlsx(rep, out, {"DBC files": len(rep.buses)}, plan, cfg))
     if a.save:
         cfg.save(a.save)
         print("settings:", cfg.path)
     return 0 if rep.buses else 1
+
+
+def _print_tobe(plan, verbose: bool):
+    print()
+    print("== new (zonal) network")
+    if verbose:
+        for x in plan.legs:
+            print(f"{x.flow.id_text:>11} {x.flow.message:<28} {x.leg.node or '?'} @ {x.leg.bus:<14} {x.case:<14} "
+                  f"{x.text}")
+    for r in tobe.ecu_rows(plan):
+        counts = ", ".join(f"{a} {n}" for a, n in zip(tobe.ACTIONS + ("internal",), r[4:]) if n)
+        print(f"{r[0]} ({r[1]}): buses {r[2] or '-'}; merged {r[3] or '-'}; {counts or 'nothing'}")
+    for w in plan.warnings:
+        print("[WARNING]", w)
+    for p in plan.problems:
+        print("[PROBLEM]", p)
+    print(plan.summary())
 
 
 def cmd_gui(a):

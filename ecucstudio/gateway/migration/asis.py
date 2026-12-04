@@ -207,8 +207,8 @@ class FlowReport:
     def summary(self) -> str:
         c = self.counts()
         return (f"{c['messages']} messages: {c['routed']} routed by the gateway, {c['local']} only on their bus, "
-                f"{c['gateway']} from the gateway itself, {c['external']} from a network without DBC file (LIN, Ethernet); "
-                f"{c['problems']} problem(s)")
+                f"{c['gateway']} from the gateway itself, {c['external']} from a network without DBC file "
+                f"(LIN, Ethernet); {c['problems']} problem(s)")
 
 
 # ---------------------------------------------------------------------------- reading
