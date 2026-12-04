@@ -49,7 +49,7 @@ Một *message instance* là một message trên một bus.
 | Node khác gateway gửi | **Bắt đầu một đường đi** (node gửi gốc @ bus). |
 | Gateway gửi, có dòng **route message** trỏ tới | Bản copy: là một **bước route** (hop) của message nguồn, không phải message riêng. |
 | Gateway gửi, có dòng **route signal** trỏ tới | Signal đó là một hop của message nguồn. Signal không dòng nào route tới là **signal riêng của gateway**: thành một đường đi bắt đầu từ gateway. |
-| Gateway gửi, **không có dòng nào**, nhưng một node khác gửi **cùng CAN ID** trên bus khác | Coi như route từ bus đó (hop *same CAN id*) và **báo lỗi: routing table thiếu dòng**. Message chẩn đoán / XCP thì chỉ ghi chú, không báo lỗi: route chẩn đoán thường cấu hình riêng, không nằm trong routing table. Message NM không bao giờ được coi là route. |
+| Gateway gửi, **không có dòng nào**, nhưng nó là **bản copy** của message một node khác gửi trên bus khác: cùng CAN ID **và** cùng tên (hoặc đổi tên nhưng cùng các signal) | Coi như route từ bus đó (hop *same CAN id*) và **báo lỗi: routing table thiếu dòng**. Cùng CAN ID nhưng khác tên và khác signal thì không phải copy (CAN ID chỉ duy nhất trên một bus): đó là message riêng của gateway, không lỗi. Message chẩn đoán / XCP thì chỉ ghi chú, không báo lỗi: route chẩn đoán thường cấu hình riêng, không nằm trong routing table. Message NM không bao giờ được coi là route. |
 | Gateway gửi, không có dòng nào, không có CAN ID trùng | **Message riêng của gateway** (Type `… (gateway)`). |
 | Dòng routing table có nguồn là network không có DBC (LIN …) | Đường đi bắt đầu từ network đó. |
 

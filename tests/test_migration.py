@@ -172,14 +172,16 @@ class DiagBusTest(unittest.TestCase):
             (0x6A9, "Ecu2_DiagResp", "Ecu2", "GW_A"), (0x500, "NM_Ecu1", "Ecu1", "Ecu2")])
         d = _dbc(os.path.join(cls.tmp, "d.dbc"), "DiagBus", ["Tester", "GW_D"], [
             (0x6A0, "Ecu1_DiagReq", "Tester", "GW_D"), (0x6A8, "Ecu1_DiagResp", "GW_D", "Tester"),
-            (0x6A9, "Ecu2_DiagResp", "GW_D", "Tester"), (0x500, "NM_GwD", "GW_D", "Tester")])
+            (0x6A9, "Ecu2_DiagResp", "GW_D", "Tester"), (0x500, "NM_GwD", "GW_D", "Tester"),
+            (0x100, "GwOwnStatus", "GW_D", "Tester")])
         table = os.path.join(cls.tmp, "routing.csv")
         with open(table, "w", encoding="utf-8") as fh:
             fh.write(";Signal name;Src Message/PDU name;Src Protocol (CAN/Ethernet/LIN);Receive CAN Container PduID"
                      "(Hex)/ ETH Pdu ID (Hex);Routing Type (Signal = 1, Message = 0);HW-Accelerator (LLCE/PFE) "
                      "(Yes = 1, No = 0);Lin1;BusA;DiagBus;Dest Signal name;Dest Message/PDU name;Dest Protocol "
                      "(CAN/Ethernet/LIN);Transmit CAN Container PduID(Hex)/ ETH Pdu ID (Hex)\n"
-                     "1;SwPos;LinSwitch;LIN;0x21;1;0;S;D;;SwPos;GwInfo;CAN_HS;0x200\n")
+                     "1;SwPos;LinSwitch;LIN;0x21;1;0;S;D;;SwPos;GwInfo;CAN_HS;0x200\n"
+                     "2;;Ecu1Status;CAN_HS;0x100;0;0;D;S;;;Ecu1Status;LIN;0x10\n")
         cls.rep = asis.analyze([a, d], table)
         cls.f = flows(cls.rep)
 
@@ -201,6 +203,13 @@ class DiagBusTest(unittest.TestCase):
         f = self.f[("BusA", "Ecu1_DiagResp")]
         self.assertEqual((legs(f), f.problems), ([("Tester", "DiagBus")], []))
         self.assertNotIn(("DiagBus", "Ecu1_DiagResp"), self.f)
+
+    def test_same_id_other_message(self):
+        """A CAN id is unique per bus only: the gateway's message with the id of another message on another bus, but
+        another name and other signals, is the gateway's own (no copy, no problem)."""
+        f = self.f[("DiagBus", "GwOwnStatus")]
+        self.assertEqual((f.own, f.hops, f.problems), (True, [], []))
+        self.assertEqual([h.text for h in self.f[("BusA", "Ecu1Status")].hops], ["GW_A: BusA -> Lin1"])
 
     def test_nm_never_routed(self):
         """An NM message of the gateway with the CAN id of another node's NM message is the gateway's own."""
