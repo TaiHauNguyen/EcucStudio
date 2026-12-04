@@ -1,4 +1,5 @@
-"""Excel report of the message flow of the old network (asis.FlowReport).
+"""Excel reports of the zonal migration: the message flow of the old network (asis.FlowReport) and the files of the
+new network (generate.Generation).
 
 Sheets: Summary, Message flow (one row per message), Paths (one row per destination node), Problems, Buses,
 Table networks; with the zonal network of step 2 (tobe.ToBe) also New paths (one row per sender -> receiver pair),
@@ -20,10 +21,14 @@ _WIDTH = {"CAN ID": 11, "Message": 30, "Type": 12, "From node": 18, "From bus": 
           "Rows as destination": 18, "Where": 34, "Problem": 110, "Item": 34, "Value": 110, "Old bus": 14,
           "From (new)": 24, "Old to bus": 14, "To (new)": 24, "Case": 16, "New path": 70, "Old path": 50,
           "Ethernet node": 16, "Role": 18, "CAN buses": 30, "Merged nodes": 30, "Internal": 9, "CAN bus": 16,
-          "Made from old bus": 16, "Warnings": 60, "New place": 30, "Set by": 9, "Old bus(es)": 30, "TX": 6, "RX": 6}
+          "Made from old bus": 16, "Warnings": 60, "New place": 30, "Set by": 9, "Old bus(es)": 30, "TX": 6, "RX": 6,
+          "Sender": 18, "Receivers": 40, "Comes from": 50, "In the gateway": 34, "Old DBC (bus)": 16,
+          "Source bus": 16, "Signal": 26, "Destination bus(es)": 30, "Dest message": 30, "Dest signal": 26,
+          "Com": 14, "Peer(s)": 20, "Merged node(s)": 24}
 
 
-def write_xlsx(rep: asis.FlowReport, path: str, inputs: dict | None = None, tobe=None, cfg=None) -> str:
+def _book():
+    """(workbook, sheet(title, columns, rows, first=False, problem_col=None))."""
     try:
         from openpyxl import Workbook
         from openpyxl.styles import Alignment, Font, PatternFill
@@ -51,6 +56,17 @@ def write_xlsx(rep: asis.FlowReport, path: str, inputs: dict | None = None, tobe
         if rows:
             ws.auto_filter.ref = ws.dimensions
         return ws
+    return wb, sheet
+
+
+def _save(wb, path: str) -> str:
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    wb.save(path)
+    return os.path.abspath(path)
+
+
+def write_xlsx(rep: asis.FlowReport, path: str, inputs: dict | None = None, tobe=None, cfg=None) -> str:
+    wb, sheet = _book()
 
     c = rep.counts()
     info = [("Created", datetime.datetime.now().strftime("%Y-%m-%d %H:%M")),
@@ -84,6 +100,24 @@ def write_xlsx(rep: asis.FlowReport, path: str, inputs: dict | None = None, tobe
               problem_col=_tobe.BUS_COLUMNS.index("Problems"))
         if cfg is not None:
             sheet("Node places", _tobe.NODE_COLUMNS, _tobe.place_rows(cfg, rep))
-    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
-    wb.save(path)
-    return os.path.abspath(path)
+    return _save(wb, path)
+
+
+def write_generation(g, path: str) -> str:
+    """Excel report of the files of the new network (generate.Generation): Summary, New CAN messages (one row per
+    message and bus), Routing table, Ethernet Com (Com PDUs on Ethernet of merged nodes, for the ETH Database),
+    Problems."""
+    from . import generate as gen
+    wb, sheet = _book()
+    info = [("Created", datetime.datetime.now().strftime("%Y-%m-%d %H:%M")), ("Folder", g.folder),
+            ("New network", g.summary())]
+    info += [(f"DBC file {b}", p) for b, p in g.dbc_files.items()]
+    info += [("Routing table", g.table_path), ("Network file (CAN Gateway window)", g.network_path)]
+    info += [("Info", i) for i in g.infos]
+    sheet("Summary", ("Item", "Value"), info, first=True)
+    sheet("New CAN messages", gen.FRAME_COLUMNS, gen.frame_rows(g))
+    sheet("Routing table", gen.ROW_COLUMNS, gen.row_rows(g))
+    sheet("Ethernet Com", gen.ETHCOM_COLUMNS, gen.ethcom_rows(g))
+    sheet("Problems", ("Where", "Problem"), [("problem", p) for p in g.problems] +
+          [("warning", w) for w in g.warnings])
+    return _save(wb, path)

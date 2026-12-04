@@ -1,12 +1,14 @@
-"""Command line of the zonal migration: ``python -m ecucstudio gateway migrate flow|gui``.
+"""Command line of the zonal migration: ``python -m ecucstudio gateway migrate flow|generate|gui``.
 
 flow: message flow of the old network (DBC files + routing table of the old gateway) -> Excel report.
+generate: files of the new network (DBC per CAN bus of the zonal ECUs, routing table, network file of the CAN Gateway
+window, report) from a migration file.
 """
 from __future__ import annotations
 
 import os
 
-from . import report, tobe
+from . import generate, report, tobe
 from .config import MigrationConfig
 
 
@@ -81,6 +83,31 @@ def _print_tobe(plan, verbose: bool):
     print(plan.summary())
 
 
+def cmd_generate(a):
+    cfg = MigrationConfig.load(a.file)
+    rep = cfg.analyze()
+    plan = tobe.plan(cfg, rep)
+    g = generate.generate(cfg, rep, plan, a.output or "", force=a.force)
+    for w in g.warnings:
+        print("[WARNING]", w)
+    for p in g.problems:
+        print("[PROBLEM]", p)
+    if g.problems and not a.force and not g.dbc_files:
+        for p in plan.problems:
+            print("   ", p)
+        print("nothing written (--force writes the files anyway)")
+        return 1
+    for i in g.infos:
+        print("[INFO]", i)
+    for b, path in g.dbc_files.items():
+        print(f"DBC {b:<16} {path}")
+    print("routing table:", g.table_path)
+    print("network file: ", g.network_path, "(open it in the CAN Gateway window: run.bat gateway)")
+    print("report:       ", g.report_path)
+    print(g.summary())
+    return 1 if g.problems and not a.force else 0
+
+
 def cmd_gui(a):
     from ...__main__ import run_window
 
@@ -104,6 +131,12 @@ def add_parser(sub):
     q.add_argument("-v", "--verbose", action="store_true", help="print every message and its destinations")
     q.add_argument("--save", metavar="JSON", help="also save these settings")
     q.set_defaults(fn=cmd_flow)
+    q = msub.add_parser("generate", help="files of the new network: DBC per CAN bus of the zonal ECUs, routing "
+                                         "table, network file of the CAN Gateway window")
+    q.add_argument("file", help="migration file (.json) with the zonal network (step 2)")
+    q.add_argument("-o", "--output", help="folder (default: <migration file>_zonal)")
+    q.add_argument("--force", action="store_true", help="write the files although the new paths have problems")
+    q.set_defaults(fn=cmd_generate)
     q = msub.add_parser("gui", help="open the zonal migration window")
     q.add_argument("file", nargs="?")
     q.set_defaults(fn=cmd_gui)
