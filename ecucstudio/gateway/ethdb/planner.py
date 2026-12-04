@@ -560,6 +560,24 @@ def _plan_collection(plan: EthDbPlan):
                                  f"one datagram of {col.buffer} bytes: {per_window} datagrams per window.")
 
 
+def collection_text(plan: EthDbPlan) -> str:
+    """One line for the window: how the SoAd of the ECU packs the PDUs it sends (PDU collection), per receiving ECU."""
+    col = plan.cfg.collection
+    if not col.enabled:
+        return "SoAd PDU collection: off, one UDP datagram per PDU (Options… → PDU collection)."
+    head = f"SoAd PDU collection of {plan.target} (timeout {col.timeout_ms:g} ms, buffer {col.buffer} bytes)"
+    tx = [r for r in plan.enabled_rows if r.direction == TX]
+    if not tx:
+        return head + ": no TX message on Ethernet."
+    parts = [f"to {x.peer} {x.pdus - x.immediate} collected + {x.immediate} at once, ~{x.pkts_1to1:.0f} -> "
+             f"~{x.pkts_collected:.0f} datagrams/s" for x in plan.load]
+    if not parts:           # e.g. no timeout: the plan has an error
+        parts = [f"{sum(r.eth_send == 'collect' for r in tx)} TX collected"]
+    rx = " RX: packed by the sending ECU, unpacked here by header id." if any(
+        r.direction == RX for r in plan.enabled_rows) else ""
+    return f"{head}: {'; '.join(parts)}.{rx}"
+
+
 # ---------------------------------------------------------------------- search
 @dataclass
 class Hit:
