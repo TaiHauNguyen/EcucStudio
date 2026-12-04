@@ -22,6 +22,9 @@ BO_ 528 SteerAngle: 4 CGW
 BO_ 784 LampReq: 1 Radio
  SG_ LampOn : 0|1@1+ (1,0) [0|0] "" CGW
 
+BO_ 272 TeleStatus: 2 Telematics
+ SG_ TeleState : 0|8@1+ (1,0) [0|0] "" Radio
+
 BO_ 1024 GwBodyInfo: 2 CGW
  SG_ DoorOpen : 0|1@1+ (1,0) [0|0] "" Radio
  SG_ DoorLocked : 1|1@1+ (1,0) [0|0] "" Telematics
@@ -42,3 +45,4 @@ BA_ "GenMsgCycleTime" BO_ 256 100;
 BA_ "GenMsgCycleTime" BO_ 528 100;
 BA_ "GenMsgCycleTime" BO_ 784 100;
 BA_ "GenMsgCycleTime" BO_ 1024 100;
+BA_ "GenMsgCycleTime" BO_ 272 100;

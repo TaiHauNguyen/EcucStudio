@@ -1,9 +1,16 @@
-"""Window of the zonal migration, step 1: the old network. One page.
+"""Window of the zonal migration. One page per step:
 
-Left: the DBC files of the old network (one per bus; double-click Table column to choose the routing table column of
-a bus), the routing table of the old gateway and the gateway node name(s) (empty = guessed). Right: every message
-with where it starts, the gateway routes and where it ends (open a row: one line per destination). The analysis runs
-again after every change. Excel report…: the same as an .xlsx file (Message flow, Paths, Problems, Buses).
+    1 Old network     the DBC files of the old network (one per bus; double-click Table column to choose the routing
+                      table column of a bus), the routing table of the old gateway, the gateway node name(s) (empty =
+                      guessed) and every message: where it starts, the gateway routes, where it ends
+    2 Zonal network   the Ethernet nodes (HPC + zonal ECUs), the CAN buses of the new network (by default one per old
+                      bus, same name: choose its Ethernet node) and where every old node goes (right-click: merged
+                      into an Ethernet node, on another CAN bus, ignored)
+    3 New paths       what every sender -> receiver pair becomes (Ethernet, CAN->CAN, Com in the same ECU, direct,
+                      internal …), what each Ethernet node does, the checks of the new CAN buses
+
+The old network is read again after a change of step 1 (in the background); step 2 changes only plan the new paths
+again. Excel report…: every table as an .xlsx file.
 """
 from __future__ import annotations
 
@@ -12,19 +19,27 @@ import queue
 import threading
 import tkinter as tk
 import traceback
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from ...gui.theme import init_style
 from ...gui.widgets import FilterEntry
-from ..ethdb.gui import _error_lines, _settings, _tree
-from . import asis, report
-from .config import MigrationConfig
+from .. import nodes as eth_nodes
+from ..ethdb.gui import _edit_cell, _error_lines, _settings, _tree
+from . import asis, report, tobe
+from .config import BUS, HPC, IGNORE, MERGE, ZONAL, MigrationConfig
 
 TITLE = "Zonal Migration"
 SETTINGS_KEY = "migration_file"
-GRAY, RED, BLUE = "#888888", "#c62828", "#1f5fa8"
+GRAY, RED, BLUE, ORANGE = "#888888", "#c62828", "#1f5fa8", "#a15c00"
+_HINT_BG = "#e8f0fb"
 SHOW = ("All messages", "Routed by the gateway", "Only on their bus", "From the gateway itself",
         "From LIN / Ethernet (no DBC)", "With a problem")
+SHOW_NEW = ("All pairs", "Over Ethernet", "CAN->CAN in one ECU", "Com in the same ECU", "Direct on one bus",
+            "Internal (no network)", "Not converted (NM / Diag / XCP)", "Later (LIN / no DBC)", "Ignored",
+            "With a problem")
+_SHOW_CASE = {SHOW_NEW[1]: tobe.ETH, SHOW_NEW[2]: tobe.CAN_CAN, SHOW_NEW[3]: tobe.COM_CAN, SHOW_NEW[4]: tobe.DIRECT,
+              SHOW_NEW[5]: tobe.INTERNAL, SHOW_NEW[6]: tobe.NOT_CONVERTED, SHOW_NEW[7]: tobe.LATER,
+              SHOW_NEW[8]: tobe.SKIPPED}
 NO_COLUMN = "(none)"
 
 
@@ -37,11 +52,34 @@ def _choose_menu(widget, event, values, current, done):
     m.tk_popup(event.x_root, event.y_root)
 
 
+def _flow_tree(parent, cols, height):
+    f = ttk.Frame(parent)
+    tv = ttk.Treeview(f, columns=[c[0] for c in cols], show="tree headings", height=height)
+    tv.column("#0", width=28, stretch=False)
+    for cid, text, width, stretch in cols:
+        tv.heading(cid, text=text)
+        tv.column(cid, width=width, stretch=stretch, anchor="w")
+    ys = ttk.Scrollbar(f, orient="vertical", command=tv.yview)
+    xs = ttk.Scrollbar(f, orient="horizontal", command=tv.xview)
+    tv.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+    tv.grid(row=0, column=0, sticky="nsew")
+    ys.grid(row=0, column=1, sticky="ns")
+    xs.grid(row=1, column=0, sticky="ew")
+    f.rowconfigure(0, weight=1)
+    f.columnconfigure(0, weight=1)
+    tv.tag_configure("routed", foreground=BLUE)
+    tv.tag_configure("problem", foreground=RED)
+    tv.tag_configure("off", foreground=GRAY)
+    tv.tag_configure("leg", foreground="#444444")
+    return f, tv
+
+
 class MigrationWindow:
     def __init__(self, win, path: str | None = None):
         self.win = win
         self.cfg = MigrationConfig()
         self.rep: asis.FlowReport | None = None
+        self.plan: tobe.ToBe | None = None
         self.cache: dict = {}
         self.dirty = False
         self._busy = False
@@ -57,8 +95,6 @@ class MigrationWindow:
             self.open_file(path)
         else:
             self.refresh()
-            self.log("Add… the DBC files of the old network (one per bus) and choose the routing table of the old "
-                     "gateway.")
 
     # ------------------------------------------------------------------ layout
     def _build(self):
@@ -70,16 +106,42 @@ class MigrationWindow:
         self.file_label = ttk.Label(tb, text="", foreground="#555555")
         self.file_label.pack(side="left", padx=12)
         ttk.Button(tb, text="Excel report…", command=self.export).pack(side="right")
-
+        hint = tk.Frame(w, background=_HINT_BG)
+        hint.pack(fill="x", padx=8)
+        tk.Label(hint, text="Next step:", background=_HINT_BG, font=("Segoe UI", 9, "bold")).pack(
+            side="left", padx=(8, 4), pady=5)
+        self.hint_text = tk.Label(hint, text="", background=_HINT_BG, anchor="w")
+        self.hint_text.pack(side="left", fill="x", expand=True)
+        self._hint_tab = 0
+        ttk.Button(hint, text="Show", command=lambda: self.nb.select(self._hint_tab)).pack(side="right", padx=6,
+                                                                                          pady=3)
         outer = ttk.PanedWindow(w, orient="vertical")
-        outer.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        pw = ttk.PanedWindow(outer, orient="horizontal")
-        outer.add(pw, weight=6)
-        self.win.after(150, lambda: pw.sashpos(0, max(430, int(pw.winfo_width() * 0.32))))
+        outer.pack(fill="both", expand=True, padx=8, pady=(4, 8))
+        self.nb = ttk.Notebook(outer)
+        outer.add(self.nb, weight=6)
+        self._page_old()
+        self._page_zonal()
+        self._page_new()
+        lf = ttk.LabelFrame(outer, text="Log", padding=4)
+        outer.add(lf, weight=1)
+        self.log_text = tk.Text(lf, height=6, wrap="word")
+        sb = ttk.Scrollbar(lf, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=sb.set)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.log_text.tag_configure("error", foreground=RED)
+        self.log_text.tag_configure("warning", foreground=ORANGE)
 
+    # ---------------------------------------------------------------- page 1
+    def _page_old(self):
+        page = ttk.Frame(self.nb, padding=6)
+        self.nb.add(page, text="  1  Old network  ")
+        pw = ttk.PanedWindow(page, orient="horizontal")
+        pw.pack(fill="both", expand=True)
+        self.win.after(150, lambda: pw.sashpos(0, max(430, int(pw.winfo_width() * 0.32))))
         left = ttk.Frame(pw)
         pw.add(left, weight=2)
-        lf = ttk.LabelFrame(left, text="1  Old network (domain architecture)", padding=6)
+        lf = ttk.LabelFrame(left, text="Old network (domain architecture)", padding=6)
         lf.pack(fill="both", expand=True)
         ttk.Label(lf, text="DBC files, one per bus (bus name = DBName):").pack(anchor="w")
         bar = ttk.Frame(lf)
@@ -94,7 +156,6 @@ class MigrationWindow:
         self.bus_tv.bind("<Double-1>", self._bus_double)
         ttk.Label(lf, text="Double-click Table column: the routing table column of the bus, when the names differ.",
                   foreground=GRAY, wraplength=420).pack(fill="x", pady=(2, 6))
-
         ttk.Label(lf, text="Routing table of the old gateway (.xlsx / .csv):").pack(anchor="w")
         row = ttk.Frame(lf)
         row.pack(fill="x", pady=(2, 6))
@@ -102,7 +163,6 @@ class MigrationWindow:
         ttk.Entry(row, textvariable=self.table_var, state="readonly").pack(side="left", fill="x", expand=True)
         ttk.Button(row, text="…", width=3, command=self.choose_table).pack(side="left", padx=(4, 0))
         ttk.Button(row, text="×", width=3, command=self.clear_table).pack(side="left", padx=(2, 0))
-
         row = ttk.Frame(lf)
         row.pack(fill="x")
         ttk.Label(row, text="Gateway node(s) in the DBC files:").pack(side="left")
@@ -113,7 +173,6 @@ class MigrationWindow:
         e.bind("<FocusOut>", lambda _e: self.gateways_changed())
         self.gw_hint = ttk.Label(lf, text="", foreground=GRAY, wraplength=420)
         self.gw_hint.pack(fill="x", pady=(2, 6))
-
         ttk.Label(lf, text="Networks of the routing table:").pack(anchor="w")
         f, self.net_tv = _tree(lf, (("col", "Column", 105, False), ("kind", "Kind", 60, False),
                                     ("bus", "Bus (DBC)", 110, False), ("src", "As S", 45, False),
@@ -143,35 +202,118 @@ class MigrationWindow:
         cols = (("id", "CAN ID", 80, False), ("msg", "Message", 190, False), ("type", "Type", 90, False),
                 ("from", "From", 170, False), ("via", "Routed by the gateway", 330, False),
                 ("to", "To", 300, False), ("note", "Problem / note", 300, True))
-        f = ttk.Frame(mf)
+        f, self.flow_tv = _flow_tree(mf, cols, 24)
         f.pack(fill="both", expand=True)
-        tv = ttk.Treeview(f, columns=[c[0] for c in cols], show="tree headings", height=24)
-        tv.column("#0", width=28, stretch=False)
-        for cid, text, width, stretch in cols:
-            tv.heading(cid, text=text)
-            tv.column(cid, width=width, stretch=stretch, anchor="w")
-        ys = ttk.Scrollbar(f, orient="vertical", command=tv.yview)
-        xs = ttk.Scrollbar(f, orient="horizontal", command=tv.xview)
-        tv.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
-        tv.grid(row=0, column=0, sticky="nsew")
-        ys.grid(row=0, column=1, sticky="ns")
-        xs.grid(row=1, column=0, sticky="ew")
-        f.rowconfigure(0, weight=1)
-        f.columnconfigure(0, weight=1)
-        tv.tag_configure("routed", foreground=BLUE)
-        tv.tag_configure("problem", foreground=RED)
-        tv.tag_configure("leg", foreground="#444444")
-        self.flow_tv = tv
 
-        lf = ttk.LabelFrame(outer, text="Log", padding=4)
-        outer.add(lf, weight=1)
-        self.log_text = tk.Text(lf, height=6, wrap="word")
-        sb = ttk.Scrollbar(lf, orient="vertical", command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=sb.set)
-        self.log_text.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.log_text.tag_configure("error", foreground=RED)
-        self.log_text.tag_configure("warning", foreground="#a15c00")
+    # ---------------------------------------------------------------- page 2
+    def _page_zonal(self):
+        page = ttk.Frame(self.nb, padding=6)
+        self.nb.add(page, text="  2  Zonal network  ")
+        pw = ttk.PanedWindow(page, orient="horizontal")
+        pw.pack(fill="both", expand=True)
+        self.win.after(150, lambda: pw.sashpos(0, max(520, int(pw.winfo_width() * 0.42))))
+        left = ttk.Frame(pw)
+        pw.add(left, weight=2)
+        ef = ttk.LabelFrame(left, text="Ethernet nodes (the HPC and the zonal ECUs)", padding=6)
+        ef.pack(fill="x")
+        bar = ttk.Frame(ef)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Add…", command=self.add_eth).pack(side="left")
+        ttk.Button(bar, text="Remove", command=self.remove_eth).pack(side="left", padx=4)
+        ttk.Label(bar, text="Double-click: rename / HPC or zonal", foreground=GRAY).pack(side="left", padx=6)
+        f, self.eth_tv = _tree(ef, (("name", "Name", 100, False), ("role", "Role", 120, False),
+                                    ("buses", "CAN buses", 160, True), ("merged", "Merged nodes", 160, True)),
+                               height=5)
+        f.pack(fill="x", pady=(4, 0))
+        self.eth_tv.bind("<Double-1>", self._eth_double)
+        self.eth_tv.tag_configure("hpc", font=("Segoe UI", 9, "bold"))
+
+        cf = ttk.LabelFrame(left, text="CAN buses of the new network", padding=6)
+        cf.pack(fill="both", expand=True, pady=(8, 0))
+        bar = ttk.Frame(cf)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Add…", command=self.add_bus).pack(side="left")
+        ttk.Button(bar, text="Remove", command=self.remove_bus).pack(side="left", padx=4)
+        ttk.Label(cf, text="One bus per old bus (same name) until you change it: double-click Ethernet node to give "
+                           "each bus its zonal ECU (or the HPC). Add… a bus that does not exist yet (an old bus "
+                           "split in two). Double-click the other columns: rename, old bus, CAN FD.",
+                  foreground=GRAY, wraplength=500).pack(fill="x", pady=(4, 2))
+        f, self.can_tv = _tree(cf, (("bus", "CAN bus", 120, False), ("ecu", "Ethernet node", 100, False),
+                                    ("old", "Made from old bus", 115, False), ("fd", "CAN FD", 75, False),
+                                    ("nodes", "Nodes", 200, True)), height=10)
+        f.pack(fill="both", expand=True)
+        self.can_tv.bind("<Double-1>", self._can_double)
+        self.can_tv.tag_configure("bad", foreground=RED)
+
+        right = ttk.Frame(pw)
+        pw.add(right, weight=3)
+        nf = ttk.LabelFrame(right, text="Nodes of the old network: where they go", padding=6)
+        nf.pack(fill="both", expand=True)
+        bar = ttk.Frame(nf)
+        bar.pack(fill="x")
+        self.node_filter = FilterEntry(bar, on_change=lambda _t: self.show_nodes(), width=30,
+                                       placeholder="<Search node / bus>")
+        self.node_filter.pack(side="left")
+        ttk.Label(nf, text="Select nodes (Ctrl / Shift+click), right-click or double-click: merged into an Ethernet "
+                           "node, on another CAN bus, ignored for now, or back to the default. Default: the node "
+                           "stays on the new bus made from its old bus; the old gateway is merged into the HPC.  "
+                           "Blue = set by you, gray = ignored, red = no place.",
+                  foreground=GRAY, wraplength=760).pack(fill="x", pady=(4, 2))
+        f, self.node_tv = _tree(nf, (("node", "Node", 140, False), ("old", "Old bus(es)", 170, False),
+                                     ("tx", "TX", 40, False), ("rx", "RX", 40, False),
+                                     ("place", "New place", 240, True), ("ecu", "Ethernet node", 110, False)),
+                                height=24)
+        f.pack(fill="both", expand=True)
+        self.node_tv.configure(selectmode="extended")
+        self.node_tv.tag_configure("user", foreground=BLUE)
+        self.node_tv.tag_configure("off", foreground=GRAY)
+        self.node_tv.tag_configure("bad", foreground=RED)
+        self.node_tv.bind("<Button-3>", self._node_menu)
+        self.node_tv.bind("<Double-1>", self._node_menu)
+
+    # ---------------------------------------------------------------- page 3
+    def _page_new(self):
+        page = ttk.Frame(self.nb, padding=6)
+        self.nb.add(page, text="  3  New paths  ")
+        pv = ttk.PanedWindow(page, orient="vertical")
+        pv.pack(fill="both", expand=True)
+        top = ttk.PanedWindow(pv, orient="horizontal")
+        pv.add(top, weight=2)
+        ef = ttk.LabelFrame(top, text="What each Ethernet node does (number of messages)", padding=6)
+        top.add(ef, weight=3)
+        cols = [("name", "Ethernet node", 100, False), ("role", "Role", 120, False), ("buses", "CAN buses", 150, False),
+                ("merged", "Merged nodes", 150, False)]
+        cols += [(f"a{i}", a, 82, False) for i, a in enumerate(tobe.ACTIONS)] + [("int", "Internal", 60, False)]
+        f, self.ecu_tv = _tree(ef, cols, height=5)
+        f.pack(fill="both", expand=True)
+        bf = ttk.LabelFrame(top, text="CAN buses of the new network: checks", padding=6)
+        top.add(bf, weight=2)
+        f, self.check_tv = _tree(bf, (("bus", "CAN bus", 110, False), ("ecu", "Ethernet node", 90, False),
+                                      ("fd", "FD", 40, False), ("msgs", "Messages", 70, False),
+                                      ("note", "Problems / warnings", 320, True)), height=5)
+        f.pack(fill="both", expand=True)
+        self.check_tv.tag_configure("bad", foreground=RED)
+        self.check_tv.tag_configure("warn", foreground=ORANGE)
+
+        mf = ttk.LabelFrame(pv, text="New paths: every sender -> receiver pair of the old network in the zonal "
+                                     "network", padding=6)
+        pv.add(mf, weight=5)
+        bar = ttk.Frame(mf)
+        bar.pack(fill="x")
+        self.new_filter = FilterEntry(bar, on_change=lambda _t: self.show_new(), width=30,
+                                      placeholder="<Search message / node / bus / ECU>")
+        self.new_filter.pack(side="left")
+        self.new_show = tk.StringVar(value=SHOW_NEW[0])
+        cb = ttk.Combobox(bar, textvariable=self.new_show, values=SHOW_NEW, state="readonly", width=30)
+        cb.pack(side="left", padx=6)
+        cb.bind("<<ComboboxSelected>>", lambda _e: self.show_new())
+        self.new_summary = ttk.Label(bar, text="", foreground="#555555")
+        self.new_summary.pack(side="left", padx=6)
+        cols = (("id", "CAN ID", 80, False), ("msg", "Message", 170, False), ("from", "From (new)", 190, False),
+                ("to", "To (new)", 200, False), ("case", "Case", 110, False), ("path", "New path", 420, True),
+                ("old", "Old path", 280, False))
+        f, self.new_tv = _flow_tree(mf, cols, 16)
+        f.pack(fill="both", expand=True, pady=(4, 0))
 
     def log(self, text, tag=None):
         self.log_text.insert("end", text + "\n", tag or ())
@@ -184,8 +326,15 @@ class MigrationWindow:
         self.file_label.configure(text=self.cfg.path or "")
 
     def changed(self):
+        """Step 1 changed: read the old network again."""
         self.dirty = True
         self.refresh()
+
+    def zonal_changed(self):
+        """Step 2 changed: plan the new paths again."""
+        self.dirty = True
+        self._title()
+        self.replan()
 
     def ask_save(self) -> bool:
         if not self.dirty or not (self.cfg.dbcs or self.cfg.table or self.cfg.path):
@@ -199,7 +348,7 @@ class MigrationWindow:
         """Start again from nothing; the window opens empty next time until this one is saved."""
         if not self.ask_save():
             return
-        self.cfg, self.rep, self.dirty = MigrationConfig(), None, False
+        self.cfg, self.rep, self.plan, self.dirty = MigrationConfig(), None, None, False
         s = _settings()
         if s is not None and s.pop(SETTINGS_KEY, None):
             try:
@@ -238,23 +387,19 @@ class MigrationWindow:
                 pass
 
     def save(self) -> bool:
-        if not self.cfg.path:
-            p = filedialog.asksaveasfilename(parent=self.win, title="Save", defaultextension=".json",
-                                             initialfile="ZonalMigration.json",
-                                             filetypes=[("Zonal migration", "*.json")])
-            if not p:
-                return False
-            try:
+        try:
+            if not self.cfg.path:
+                p = filedialog.asksaveasfilename(parent=self.win, title="Save", defaultextension=".json",
+                                                 initialfile="ZonalMigration.json",
+                                                 filetypes=[("Zonal migration", "*.json")])
+                if not p:
+                    return False
                 self.cfg.save(p)
-            except (OSError, ValueError) as exc:
-                messagebox.showerror(TITLE, str(exc), parent=self.win)
-                return False
-        else:
-            try:
+            else:
                 self.cfg.save()
-            except (OSError, ValueError) as exc:
-                messagebox.showerror(TITLE, str(exc), parent=self.win)
-                return False
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(TITLE, str(exc), parent=self.win)
+            return False
         self.dirty = False
         self._remember()
         self._title()
@@ -265,7 +410,7 @@ class MigrationWindow:
         if self.ask_save():
             self.win.destroy()
 
-    # ------------------------------------------------------------------ inputs
+    # ------------------------------------------------------------------ step 1 inputs
     def add_dbc(self):
         ps = filedialog.askopenfilenames(parent=self.win, title="DBC files of the old network",
                                          filetypes=[("CAN database", "*.dbc"), ("All files", "*.*")])
@@ -323,6 +468,139 @@ class MigrationWindow:
             self.changed()
         _choose_menu(self.bus_tv, event, nets, current, done)
 
+    # ------------------------------------------------------------------ step 2 edits
+    def _olds(self) -> list[str]:
+        return tobe.old_bus_names(self.rep) if self.rep else []
+
+    def _name(self, title, prompt, initial="", taken=()) -> str:
+        name = simpledialog.askstring(TITLE, prompt, initialvalue=initial, parent=self.win)
+        name = (name or "").strip()
+        if not name:
+            return ""
+        if not all(c.isalnum() or c in "_-" for c in name):
+            messagebox.showerror(TITLE, f"'{name}': letters, digits, _ and - only.", parent=self.win)
+            return ""
+        if name in taken:
+            messagebox.showerror(TITLE, f"{title} {name} exists already.", parent=self.win)
+            return ""
+        return name
+
+    def add_eth(self):
+        name = self._name("Ethernet node", "Name of the Ethernet node (HPC or zonal ECU):",
+                          taken={e.name for e in self.cfg.ethernet})
+        if name:
+            self.cfg.add_eth(name, ZONAL if self.cfg.hpc() else HPC)
+            self.zonal_changed()
+
+    def remove_eth(self):
+        for i in self.eth_tv.selection():
+            self.cfg.remove_eth(self.eth_tv.set(i, "name"))
+        self.zonal_changed()
+
+    def _eth_double(self, event):
+        item = self.eth_tv.identify_row(event.y)
+        if not item:
+            return
+        name = self.eth_tv.set(item, "name")
+        if self.eth_tv.identify_column(event.x) == "#2":
+            cur = "HPC" if self.cfg.eth(name).role == HPC else "Zonal ECU"
+
+            def done(v):
+                self.cfg.set_role(name, HPC if v == "HPC" else ZONAL)
+                self.zonal_changed()
+            _choose_menu(self.eth_tv, event, ["HPC", "Zonal ECU"], cur, done)
+            return
+
+        def renamed(text):
+            if text and text != name and self.cfg.eth(text) is None:
+                self.cfg.rename_eth(name, text)
+                self.zonal_changed()
+        _edit_cell(self.eth_tv, item, "#1", name, renamed)
+
+    def add_bus(self):
+        olds = self._olds()
+        name = self._name("CAN bus", "Name of the new CAN bus:",
+                          taken={b.name for b in self.cfg.effective_buses(olds)})
+        if name:
+            self.cfg.add_bus(name, old_buses=olds)
+            self.zonal_changed()
+
+    def remove_bus(self):
+        olds = self._olds()
+        for i in self.can_tv.selection():
+            self.cfg.remove_bus(self.can_tv.set(i, "bus"), olds)
+        self.zonal_changed()
+
+    def _can_double(self, event):
+        item = self.can_tv.identify_row(event.y)
+        if not item:
+            return
+        olds = self._olds()
+        name = self.can_tv.set(item, "bus")
+        col = self.can_tv.identify_column(event.x)
+
+        def setter(fn):
+            def done(v):
+                self.cfg.materialize(olds)
+                b = next(x for x in self.cfg.can_buses if x.name == name)
+                fn(b, v)
+                self.zonal_changed()
+            return done
+        b = self.cfg.bus(name, olds)
+        if b is None:
+            return
+        if col == "#2":
+            eths = [e.name for e in self.cfg.ethernet]
+            if not eths:
+                self.log("Add the Ethernet nodes first.", "warning")
+                return
+            _choose_menu(self.can_tv, event, eths, b.ecu, setter(lambda x, v: setattr(x, "ecu", v)))
+        elif col == "#3":
+            _choose_menu(self.can_tv, event, [NO_COLUMN] + olds, b.old or NO_COLUMN,
+                         setter(lambda x, v: setattr(x, "old", "" if v == NO_COLUMN else v)))
+        elif col == "#4":
+            vals = ["automatic (like the old bus)", "CAN FD", "classic CAN"]
+            cur = vals[0] if b.fd is None else vals[1] if b.fd else vals[2]
+            _choose_menu(self.can_tv, event, vals, cur,
+                         setter(lambda x, v: setattr(x, "fd", None if v == vals[0] else v == vals[1])))
+        elif col == "#1":
+            def renamed(text):
+                if text and text != name and self.cfg.bus(text, olds) is None:
+                    self.cfg.rename_bus(name, text, olds)
+                    self.zonal_changed()
+            _edit_cell(self.can_tv, item, "#1", name, renamed)
+
+    def _node_menu(self, event):
+        item = self.node_tv.identify_row(event.y)
+        if not item:
+            return
+        if item not in self.node_tv.selection():
+            self.node_tv.selection_set(item)
+        names = [self.node_tv.set(i, "node") for i in self.node_tv.selection()]
+        olds = self._olds()
+
+        def put(place):
+            self.cfg.set_place(names, place)
+            self.zonal_changed()
+        m = tk.Menu(self.node_tv, tearoff=False)
+        what = names[0] if len(names) == 1 else f"{len(names)} nodes"
+        m.add_command(label=f"{what}: default (stays on the new bus of its old bus; old gateway: in the HPC)",
+                      command=lambda: put(None))
+        m.add_separator()
+        sub = tk.Menu(m, tearoff=False)
+        for e in self.cfg.ethernet:
+            sub.add_command(label=e.name + (" (HPC)" if e.role == HPC else ""),
+                            command=lambda e=e.name: put(MERGE + e))
+        m.add_cascade(label="Merged into (its software runs on)", menu=sub,
+                      state="normal" if self.cfg.ethernet else "disabled")
+        sub = tk.Menu(m, tearoff=False)
+        for b in self.cfg.effective_buses(olds):
+            sub.add_command(label=f"{b.name} ({b.ecu or 'no Ethernet node'})",
+                            command=lambda b=b.name: put(BUS + b))
+        m.add_cascade(label="On the CAN bus", menu=sub)
+        m.add_command(label="Ignore for now (not converted, listed)", command=lambda: put(IGNORE))
+        m.tk_popup(event.x_root, event.y_root)
+
     # ------------------------------------------------------------------ analysis
     def refresh(self):
         self._title()
@@ -330,8 +608,7 @@ class MigrationWindow:
         self.gw_var.set(", ".join(self.cfg.gateways))
         if not self.cfg.dbcs:
             self.rep = None
-            self.show_inputs()
-            self.show_flows()
+            self.replan()
             return
         if self._busy:
             self._again = True
@@ -369,8 +646,6 @@ class MigrationWindow:
                 self.log("        " + line, "error")
             return
         self.rep = rep
-        self.show_inputs()
-        self.show_flows()
         self.log(rep.summary())
         for i in rep.infos:
             self.log("[INFO] " + i)
@@ -378,23 +653,87 @@ class MigrationWindow:
             self.log("[PROBLEM] " + p, "error")
         n = sum(1 for f in rep.flows if f.problems)
         if n:
-            self.log(f"[PROBLEM] {n} message(s) with a problem: Show 'With a problem'", "error")
+            self.log(f"[PROBLEM] {n} message(s) of the old network with a problem: 1 Old network, Show 'With a "
+                     f"problem'", "error")
+        self._default_ethernet()
+        self.replan(log=True)
 
+    def _default_ethernet(self):
+        """No Ethernet node yet: take the HPC and the zonal ECUs of the gateway node table (user settings)."""
+        if self.cfg.ethernet or self.rep is None or not self.rep.buses:
+            return
+        try:
+            table = eth_nodes.load(_settings())
+        except Exception:           # no settings: nothing to take
+            table = []
+        if not table:
+            return
+        hpc = next((n for n in table if n.role == "hpc"), None)
+        for n in table:
+            self.cfg.add_eth(n.name, HPC if n is hpc else ZONAL)
+        self.dirty = True
+        self._title()
+        self.log(f"Ethernet nodes from the gateway node table: {', '.join(n.name for n in table)} (2 Zonal network: "
+                 f"change or remove them)")
+
+    def replan(self, log=False):
+        self.plan = tobe.plan(self.cfg, self.rep) if self.rep is not None else None
+        self.show_inputs()
+        self.show_flows()
+        self.show_zonal()
+        self.show_new()
+        self._hint()
+        if log and self.plan is not None and self.cfg.ethernet:
+            self.log("New network: " + self.plan.summary())
+            for tag, items in (("error", self.plan.problems), ("warning", self.plan.warnings)):
+                for p in items[:15]:
+                    self.log(f"[{'PROBLEM' if tag == 'error' else 'WARNING'}] {p}", tag)
+                if len(items) > 15:
+                    self.log(f"  (+{len(items) - 15} more: 3 New paths, Excel report… sheet Problems)", tag)
+
+    def _hint(self):
+        tab, text = 0, ""
+        rep, plan = self.rep, self.plan
+        if not self.cfg.dbcs:
+            text = "1 Old network: Add… the DBC files of the old network (one per bus)."
+        elif rep is None:
+            text = "Reading the DBC files …"
+        elif not self.cfg.table:
+            text = "1 Old network: choose the routing table of the old gateway (…)."
+        elif any(not b.column for b in rep.buses):
+            b = next(b for b in rep.buses if not b.column)
+            text = f"1 Old network: bus {b.name} has no routing table column: double-click its Table column."
+        elif not self.cfg.ethernet:
+            tab, text = 1, "2 Zonal network: Add… the HPC and the zonal ECUs."
+        elif plan is not None and any(not b.ecu for b in self.cfg.effective_buses(self._olds())):
+            b = next(b for b in self.cfg.effective_buses(self._olds()) if not b.ecu)
+            tab, text = 1, (f"2 Zonal network: CAN bus {b.name}: double-click Ethernet node to choose its zonal ECU "
+                            f"(or remove the bus); then right-click the nodes that are merged or move.")
+        elif plan is not None and plan.problems:
+            tab, text = 2, (f"3 New paths: {len(plan.problems)} problem(s): the bus checks and Show 'With a "
+                            f"problem' (or the sheet Problems of the Excel report).")
+        else:
+            tab, text = 2, ("3 New paths: check what each Ethernet node does and the new paths; Excel report… to "
+                            "keep it.")
+        self._hint_tab = tab
+        self.hint_text.configure(text=text)
+
+    # ------------------------------------------------------------------ views
     def show_inputs(self):
         tv = self.bus_tv
         tv.delete(*tv.get_children())
-        buses = {b.path.lower(): b for b in (self.rep.buses if self.rep else [])}
+        rep = self.rep
+        buses = {os.path.normcase(b.path): b for b in (rep.buses if rep else [])}
         for p in self.cfg.dbc_paths():
-            b = buses.get(os.path.abspath(p).lower())
+            b = buses.get(os.path.normcase(os.path.abspath(p)))
             if b is None:
                 tv.insert("", "end", values=("?", "", "", "", p), tags=("bad",))
                 continue
-            col = b.column or ("-" if self.rep.table is None else "? (choose)")
-            bad = self.rep.table is not None and not b.column
+            col = b.column or ("-" if rep.table is None else "? (choose)")
+            bad = rep.table is not None and not b.column
             tv.insert("", "end", values=(b.name, col + (" *" if b.column_by_user and b.column else ""),
                                          ", ".join(b.gateways), len(b.db.messages), b.path),
                       tags=("bad",) if bad else ())
-        rep = self.rep
         if rep is None or not rep.gateways:
             self.gw_hint.configure(text="Empty = guessed from the DBC files and the routing table.")
         elif rep.gateways_guessed:
@@ -449,6 +788,105 @@ class MigrationWindow:
                                                  to, ", ".join(leg.signals)), tags=("leg",))
         self.summary.configure(text=f"{shown} of {len(rep.flows)} shown.   " + rep.summary())
 
+    def show_zonal(self):
+        rep, plan = self.rep, self.plan
+        olds = self._olds()
+        buses = self.cfg.effective_buses(olds)
+        tv = self.eth_tv
+        tv.delete(*tv.get_children())
+        merged = {}
+        if plan is not None:
+            for s in plan.ecus:
+                merged[s.name] = s.merged
+        for e in self.cfg.ethernet:
+            tv.insert("", "end", values=(e.name, "HPC (not generated)" if e.role == HPC else "zonal ECU",
+                                         ", ".join(b.name for b in buses if b.ecu == e.name),
+                                         ", ".join(merged.get(e.name, []))), tags=("hpc",) if e.role == HPC else ())
+        tv = self.can_tv
+        tv.delete(*tv.get_children())
+        on_bus: dict[str, list] = {}
+        if plan is not None:
+            for (n, o), p in plan.places.items():
+                if p.kind == tobe.ON_CAN:
+                    on_bus.setdefault(p.bus, []).append(n if o == next((b.old for b in buses if b.name == p.bus),
+                                                                       None) else f"{n} (from {o})")
+        for b in buses:
+            fd = "auto" if b.fd is None else "CAN FD" if b.fd else "classic"
+            tv.insert("", "end", values=(b.name, b.ecu or "? (choose)", b.old or "-", fd,
+                                         ", ".join(dict.fromkeys(on_bus.get(b.name, [])))),
+                      tags=("bad",) if not b.ecu else ())
+        self.show_nodes()
+
+    def show_nodes(self):
+        tv = self.node_tv
+        keep = {tv.set(i, "node") for i in tv.selection()}
+        tv.delete(*tv.get_children())
+        if self.rep is None:
+            return
+        text = self.node_filter.get_text().strip().lower()
+        for row in tobe.node_rows(self.cfg, self.rep):
+            node, olds, tx, rx, place, ecu, user = row
+            if text and not all(w in f"{node} {olds} {place} {ecu}".lower() for w in text.split()):
+                continue
+            tag = "bad" if place.startswith("?") else "off" if place == "ignored" else "user" if user else ""
+            iid = tv.insert("", "end", values=(node, olds, tx, rx, place, ecu), tags=(tag,) if tag else ())
+            if node in keep:
+                tv.selection_add(iid)
+
+    def _new_visible(self, x: tobe.NewLeg) -> bool:
+        mode = self.new_show.get()
+        if mode == SHOW_NEW[-1]:
+            if not x.problem:
+                return False
+        elif mode in _SHOW_CASE and x.case != _SHOW_CASE[mode]:
+            return False
+        text = self.new_filter.get_text().strip().lower()
+        if not text:
+            return True
+        hay = " ".join([x.flow.id_text, x.flow.message, x.flow.from_text, x.leg.node, x.leg.bus, x.src.text,
+                        x.dst.text, x.text]).lower()
+        return all(w in hay for w in text.split())
+
+    def show_new(self):
+        for tv in (self.ecu_tv, self.check_tv, self.new_tv):
+            tv.delete(*tv.get_children())
+        plan = self.plan
+        if plan is None or self.rep is None:
+            self.new_summary.configure(text="")
+            return
+        for r in tobe.ecu_rows(plan):
+            self.ecu_tv.insert("", "end", values=r)
+        for c in plan.buses:
+            note = "; ".join(c.problems + c.warnings)
+            tag = "bad" if c.problems else "warn" if c.warnings else ""
+            self.check_tv.insert("", "end", values=(c.bus.name, c.bus.ecu or "?", "yes" if c.fd else "",
+                                                    len(c.messages), note), tags=(tag,) if tag else ())
+        by_flow: dict[int, list] = {}
+        for x in plan.legs:
+            if self._new_visible(x):
+                by_flow.setdefault(id(x.flow), []).append(x)
+        shown = 0
+        for f in self.rep.flows:
+            legs = by_flow.get(id(f))
+            if not legs:
+                continue
+            shown += len(legs)
+            cases = list(dict.fromkeys(x.case for x in legs))
+            bad = any(x.problem for x in legs)
+            off = all(x.case in (tobe.SKIPPED, tobe.NOT_CONVERTED, tobe.LATER) for x in legs)
+            tag = "problem" if bad else "off" if off else "routed" if tobe.ETH in cases else ""
+            who = ", ".join(f.origin_nodes) if f.origin_kind == asis.CAN else f.origin_kind
+            parent = self.new_tv.insert("", "end", values=(f.id_text, f.message, f"{who or '?'}: {legs[0].src.text}",
+                                                           f"{len(legs)} receiver(s)", ", ".join(cases), "",
+                                                           f.via_text or "direct"), tags=(tag,) if tag else ())
+            for x in legs:
+                t = "problem" if x.problem else "leg"
+                self.new_tv.insert(parent, "end",
+                                   values=("", f"   -> {x.leg.message}" if x.leg.message != f.message else "", "",
+                                           f"{x.leg.node or '?'}: {x.dst.text}", x.case, x.text,
+                                           x.leg.via or "direct"), tags=(t,))
+        self.new_summary.configure(text=f"{shown} of {len(plan.legs)} pairs shown.   {plan.summary()}")
+
     # ------------------------------------------------------------------ report
     def export(self):
         if self.rep is None or not self.rep.buses:
@@ -464,8 +902,9 @@ class MigrationWindow:
                                          filetypes=[("Excel", "*.xlsx")])
         if not p:
             return
+        plan = self.plan if self.cfg.ethernet else None
         try:
-            out = report.write_xlsx(self.rep, p, {"Migration file": self.cfg.path or "(not saved)"})
+            out = report.write_xlsx(self.rep, p, {"Migration file": self.cfg.path or "(not saved)"}, plan, self.cfg)
         except (OSError, RuntimeError) as exc:
             self.log("[ERROR] " + _error_lines(exc)[0], "error")
             return
@@ -483,10 +922,10 @@ def open_migration(master: tk.Misc | None = None, path: str | None = None):
         root = tk.Tk()
         init_style(root)
         root.migration = MigrationWindow(root, path)
-        show_main_window(root, TITLE, None, "1500x900")
+        show_main_window(root, TITLE, None, "1500x940")
         return root
     top = tk.Toplevel(master)
-    top.geometry("1500x900")
+    top.geometry("1500x940")
     top.migration = MigrationWindow(top, path)
     bring_to_front(top)
     return top

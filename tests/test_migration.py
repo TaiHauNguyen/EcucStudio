@@ -16,8 +16,8 @@ try:
 except ImportError:         # pragma: no cover
     HAVE_OPENPYXL = False
 
-from ecucstudio.gateway.migration import asis
-from ecucstudio.gateway.migration.config import MigrationConfig
+from ecucstudio.gateway.migration import asis, tobe
+from ecucstudio.gateway.migration.config import EthNode, MigrationConfig
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures", "migration")
 DBCS = [os.path.join(FIX, f) for f in ("power.dbc", "chassis.dbc", "info.dbc", "body.dbc")]
@@ -142,7 +142,7 @@ class FlowTest(unittest.TestCase):
         paths = asis.path_rows(self.rep)
         lamp = [r for r in paths if r[1] == "SteerAngle" and r[6] == "LampCtl"]
         self.assertEqual(lamp[0][10], "message")
-        self.assertIn("14 messages", self.rep.summary())
+        self.assertIn("15 messages", self.rep.summary())
 
 
 @unittest.skipUnless(HAVE_CANTOOLS, "cantools is not installed")
@@ -157,12 +157,13 @@ class ConfigTest(unittest.TestCase):
         cfg = MigrationConfig(dbcs=list(DBCS), table=TABLE, gateways=["CGW"], columns=dict(COLUMNS))
         p = os.path.join(self.tmp, "mig.json")
         cfg.save(p)
-        d = json.load(open(p, encoding="utf-8"))
+        with open(p, encoding="utf-8") as fh:
+            d = json.load(fh)
         self.assertEqual((d["kind"], d["gateways"], d["columns"]), ("ecucstudio-migration", ["CGW"], COLUMNS))
         back = MigrationConfig.load(p)
         self.assertEqual([os.path.normcase(x) for x in back.dbc_paths()], [os.path.normcase(x) for x in DBCS])
         self.assertEqual(os.path.normcase(back.table_path()), os.path.normcase(TABLE))
-        self.assertEqual(len(back.analyze().flows), 14)
+        self.assertEqual(len(back.analyze().flows), 15)
         with open(p, "w", encoding="utf-8") as fh:
             json.dump({"kind": "something-else"}, fh)
         with self.assertRaises(ValueError):
@@ -178,10 +179,157 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(wb.sheetnames, ["Summary", "Message flow", "Paths", "Problems", "Buses", "Table networks"])
         rows = list(wb["Message flow"].iter_rows(values_only=True))
         self.assertEqual(rows[0], asis.FLOW_COLUMNS)
-        self.assertEqual(len(rows), 15)
+        self.assertEqual(len(rows), 16)
         self.assertTrue(any(r[1] == "LampReq" and "no row" in (r[10] or "") for r in rows))
         wb.close()
         self.assertEqual(MigrationConfig.load(os.path.join(self.tmp, "m.json")).columns, COLUMNS)
+
+
+def zonal_config(**places):
+    """The synthetic old network as a zonal network: Central (HPC), ZoneA (power + chassis buses), ZoneB (body bus
+    and a new bus ZoneB_Extra, CAN FD); InfoCAN is dissolved: Radio merged into Central, Telematics on ZoneB_Extra;
+    DoorCtl merged into ZoneB, Inverter ignored."""
+    cfg = MigrationConfig(dbcs=list(DBCS), table=TABLE, columns=dict(COLUMNS),
+                          ethernet=[EthNode("Central", "hpc"), EthNode("ZoneA"), EthNode("ZoneB")])
+    rep = cfg.analyze()
+    olds = tobe.old_bus_names(rep)
+    cfg.materialize(olds)
+    owner = {"PowerCAN": "ZoneA", "Chassis_CAN": "ZoneA", "BodyCAN": "ZoneB", "InfoCAN": "ZoneB"}
+    for b in cfg.can_buses:
+        b.ecu = owner[b.name]
+    cfg.remove_bus("InfoCAN", olds)
+    cfg.add_bus("ZoneB_Extra", "ZoneB", "", olds)
+    cfg.bus("ZoneB_Extra", olds).fd = True
+    p = {"DoorCtl": "merge:ZoneB", "Radio": "merge:Central", "Telematics": "bus:ZoneB_Extra", "Inverter": "ignore"}
+    p.update(places)
+    for n, v in p.items():
+        cfg.set_place([n], v)
+    return cfg, rep
+
+
+@unittest.skipUnless(HAVE_CANTOOLS, "cantools is not installed")
+class ZonalTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cfg, cls.rep = zonal_config()
+        cls.plan = tobe.plan(cls.cfg, cls.rep)
+
+    def leg(self, msg, node, plan=None):
+        return next(x for x in (plan or self.plan).legs if x.flow.message == msg and x.leg.node == node)
+
+    def steps(self, x):
+        return [(s.ecu, s.action, s.message) for s in x.steps]
+
+    def test_places(self):
+        rows = {r[0]: r for r in tobe.node_rows(self.cfg, self.rep)}
+        self.assertEqual(rows["CGW"][4], "in Central  (old gateway)")     # the old gateway goes into the HPC
+        self.assertEqual(rows["Battery"][4:7], ("PowerCAN (ZoneA)", "ZoneA", False))
+        self.assertEqual(rows["Telematics"][4:7], ("ZoneB_Extra (ZoneB)", "ZoneB", True))
+        self.assertEqual(rows["Inverter"][4], "ignored")
+
+    def test_cases(self):
+        x = self.leg("DoorState", "LampCtl")        # merged into ZoneB -> CAN of ZoneB
+        self.assertEqual((x.case, x.text), (tobe.COM_CAN, "ZoneB: Com TX on BodyCAN"))
+        x = self.leg("DoorState", "Telematics")     # the old gateway built GwBodyInfo: ZoneB sends it itself
+        self.assertEqual((x.case, x.text), (tobe.COM_CAN, "ZoneB: Com TX on ZoneB_Extra as GwBodyInfo"))
+        x = self.leg("DoorState", "Radio")          # merged -> merged in another Ethernet node
+        self.assertEqual(self.steps(x), [("ZoneB", tobe.A_TX_ETH, "DoorState"),
+                                         ("Central", tobe.A_RX_ETH, "DoorState")])
+        x = self.leg("BrakeInfo", "Steering")
+        self.assertEqual(x.case, tobe.DIRECT)
+        x = self.leg("BrakeInfo", "Battery")        # two buses of ZoneA, signal routing into PwrToGw
+        self.assertEqual(self.steps(x), [("ZoneA", tobe.A_CAN_CAN, "PwrToGw"), ("ZoneA", tobe.A_SIG, "PwrToGw")])
+        x = self.leg("SteerAngle", "LampCtl")       # CAN of ZoneA -> CAN of ZoneB
+        self.assertEqual((x.case, self.steps(x)), (tobe.ETH, [("ZoneA", tobe.A_CAN_ETH, "SteerAngle"),
+                                                              ("ZoneB", tobe.A_ETH_CAN, "SteerAngle")]))
+        x = self.leg("GwOwnBody", "DoorCtl")        # own message of the old gateway: now from the HPC
+        self.assertEqual(self.steps(x), [("Central", tobe.A_TX_ETH, "GwOwnBody"), ("ZoneB", tobe.A_RX_ETH,
+                                                                                   "GwOwnBody")])
+        x = self.leg("LampReq", "LampCtl")          # same CAN id without table row: no signal gateway
+        self.assertEqual(self.steps(x), [("Central", tobe.A_TX_ETH, "LampReq"), ("ZoneB", tobe.A_ETH_CAN, "LampCmd")])
+        self.assertEqual(self.leg("BattState", "Inverter").case, tobe.SKIPPED)
+        self.assertEqual(self.leg("NM_Battery", "Inverter").case, tobe.NOT_CONVERTED)
+        self.assertEqual(self.leg("LinSwitch", "DoorCtl").case, tobe.LATER)
+        x = self.leg("GhostMsg", "")
+        self.assertEqual(x.case, tobe.PROBLEM)
+        self.assertTrue(any(p.startswith("GhostMsg -> ?") for p in self.plan.problems), self.plan.problems)
+
+    def test_internal(self):
+        cfg, rep = zonal_config(LampCtl="merge:ZoneB")
+        plan = tobe.plan(cfg, rep)
+        x = self.leg("DoorToLamp", "LampCtl", plan)
+        self.assertEqual((x.case, x.text), (tobe.INTERNAL, "inside ZoneB (no network)"))
+        self.assertEqual(next(s for s in plan.ecus if s.name == "ZoneB").internal, 2)    # DoorToLamp, DoorState
+
+    def test_ecu_summary(self):
+        s = {x.name: x for x in self.plan.ecus}
+        self.assertEqual(s["ZoneA"].counts, {tobe.A_CAN_CAN: 1, tobe.A_SIG: 1, tobe.A_CAN_ETH: 2})
+        self.assertEqual(s["ZoneA"].buses, ["PowerCAN", "Chassis_CAN"])
+        self.assertEqual(s["ZoneB"].counts, {tobe.A_TX_CAN: 3, tobe.A_TX_ETH: 1, tobe.A_RX_ETH: 2, tobe.A_ETH_CAN: 3,
+                                             tobe.A_CAN_ETH: 1})
+        self.assertEqual((s["Central"].merged, s["Central"].counts), (["CGW", "Radio"], {tobe.A_RX_ETH: 3,
+                                                                                         tobe.A_TX_ETH: 2}))
+        self.assertEqual(tobe.ecu_rows(self.plan)[0][1], "HPC (not generated)")
+
+    def test_bus_checks(self):
+        c = {x.bus.name: x for x in self.plan.buses}
+        self.assertEqual(sorted(n for n, _ in c["ZoneB_Extra"].nodes), ["Telematics"])
+        self.assertTrue(c["ZoneB_Extra"].fd)
+        self.assertTrue(any("Telematics comes from the classic CAN bus InfoCAN" in w
+                            for w in c["ZoneB_Extra"].warnings))
+        self.assertEqual(len(c["BodyCAN"].messages), 4)     # DoorState, DoorToLamp (Com), SteerAngle, LampCmd
+        self.assertEqual(self.plan.problems, ["GhostMsg -> ? @ InfoCAN: sender has no place (the source message is "
+                                              "not in the DBC files)"])
+        cfg, rep = zonal_config(Telematics="bus:PowerCAN", Inverter=None)   # 0x110 twice on PowerCAN
+        cfg.set_place(["Inverter"], None)
+        plan = tobe.plan(cfg, rep)
+        self.assertTrue(any(p.startswith("CAN bus PowerCAN: CAN id 0x110 twice on PowerCAN: InvStatus (from "
+                                         "Inverter), TeleStatus (from Telematics)") for p in plan.problems),
+                        plan.problems)
+
+    def test_missing_settings(self):
+        cfg = MigrationConfig(dbcs=list(DBCS), table=TABLE, columns=dict(COLUMNS))
+        rep = cfg.analyze()
+        plan = tobe.plan(cfg, rep)
+        self.assertTrue(plan.problems[0].startswith("No Ethernet node yet"), plan.problems)
+        self.assertTrue(any("CAN bus BodyCAN: choose the Ethernet node" in p for p in plan.problems))
+        x = next(x for x in plan.legs if x.flow.message == "SteerAngle" and x.leg.node == "Brake")
+        self.assertEqual(x.problem, "CAN bus Chassis_CAN of the sender has no Ethernet node")
+        cfg, rep = zonal_config(Battery="bus:Nowhere", Brake="merge:Nobody")
+        plan = tobe.plan(cfg, rep)
+        self.assertIn("node Battery: CAN bus Nowhere does not exist", plan.problems)
+        self.assertIn("node Brake: Ethernet node Nobody does not exist", plan.problems)
+
+    def test_config_round_trip(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            cfg, rep = zonal_config()
+            p = os.path.join(tmp, "z.json")
+            cfg.save(p)
+            back = MigrationConfig.load(p)
+            self.assertEqual((back.ethernet, back.can_buses, back.dropped, back.places),
+                             (cfg.ethernet, cfg.can_buses, cfg.dropped, cfg.places))
+            self.assertEqual(back.dropped, ["InfoCAN"])
+            olds = tobe.old_bus_names(rep)
+            self.assertNotIn("InfoCAN", [b.name for b in back.effective_buses(olds)])
+            back.rename_eth("ZoneB", "ZoneR")
+            back.rename_bus("ZoneB_Extra", "ZoneR_FD", olds)
+            self.assertEqual((back.places["DoorCtl"], back.places["Telematics"]), ("merge:ZoneR", "bus:ZoneR_FD"))
+            self.assertEqual(back.bus("BodyCAN", olds).ecu, "ZoneR")
+            back.remove_eth("ZoneR")
+            self.assertNotIn("DoorCtl", back.places)
+            self.assertEqual(back.bus("BodyCAN", olds).ecu, "")
+            back.set_role("ZoneA", "hpc")
+            self.assertEqual((back.hpc(), back.eth("Central").role), ("ZoneA", "zonal"))
+            if HAVE_OPENPYXL:
+                from ecucstudio.gateway.migration import report
+                out = report.write_xlsx(rep, os.path.join(tmp, "z.xlsx"), None, tobe.plan(cfg, rep), cfg)
+                wb = openpyxl.load_workbook(out, read_only=True)
+                self.assertEqual(wb.sheetnames[-4:], ["New paths", "Ethernet nodes", "New CAN buses", "Node places"])
+                self.assertEqual(next(wb["New paths"].iter_rows(values_only=True)), tobe.LEG_COLUMNS)
+                wb.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ nó khởi động GUI bằng đúng bản Python vừa kiểm tra (`pythonw.exe
 | `run.bat topology [topology.json]` | CAN Gateway Topology (nhiều ECU) |
 | `run.bat ethdb [network.json]` | ETH Database: message DBC của các node gộp thành ECU Ethernet, lên Com như import DBC |
 | `run.bat dbcmerge [merge.json]` | DBC Merge: gộp nhiều node DBC thành một node, bỏ message thành nội bộ |
-| `run.bat migrate [migration.json]` | Zonal Migration: đường đi message của mạng cũ (DBC + routing table của gateway cũ) |
+| `run.bat migrate [migration.json]` | Zonal Migration: đường đi message của mạng cũ, mô tả mạng zonal, đường đi mới |
 | `run.bat debug …` | như trên nhưng chạy ngay trong cửa sổ console: mọi thông báo / lỗi hiện tại đó |
 
 **Không thấy cửa sổ?**
@@ -188,7 +188,7 @@ team sinh ECU của mình vào lúc khác vẫn khớp. Mở: menu *Tools → CA
 
 **DBC Merge (gộp node trong file DBC)**: nhiều node gộp thành một node mới, tool ghi file DBC mới (file gốc giữ nguyên, các dòng khác giữ nguyên từng byte): đổi người gửi / nhận sang tên mới, message mà người gửi và mọi người nhận cùng nằm trong node mới **tự bỏ** (cùng `CM_` / `BA_` / `VAL_` … của nó), node mới chỉ giữ một message NM, attribute `ECU` theo tên mới khi gộp nhiều ECU; bật / tắt tay từng message, danh sách thay đổi `.csv`. Node chuyển sang CAN channel khác (*Moves to*): message node đó gửi / nhận được chép sang file DBC của channel mới (qua gateway), message không liên quan ở lại. Mở: nút *DBC Merge…* của cửa sổ gateway, `run.bat dbcmerge`, hoặc `gateway dbcmerge plan|write`. Chi tiết: [docs/DBCMERGE.md](docs/DBCMERGE.md).
 
-**Zonal Migration — bước 1 (đường đi message của mạng cũ)**: từ DBC của mạng domain (mỗi bus một file) và routing table của gateway cũ, tool tìm cho mỗi message node gửi gốc @ bus, các bước route của gateway (route message, route signal sang message khác, route nối tiếp, message gateway gửi mà routing table thiếu dòng nhưng có cùng CAN ID ở bus khác) và mọi node nhận @ bus; message riêng của gateway, nguồn LIN không có DBC, NM / Diag được đánh dấu. Xuất Excel (Message flow, Paths, Problems, Buses). Mở: `run.bat migrate`, menu *Advanced* của cửa sổ gateway, hoặc `gateway migrate flow`. Chi tiết: [docs/MIGRATION.md](docs/MIGRATION.md).
+**Zonal Migration (domain → zonal)**: 3 tab. *1 Old network*: từ DBC của mạng domain (mỗi bus một file) và routing table của gateway cũ, tool tìm cho mỗi message node gửi gốc @ bus, các bước route của gateway (route message, route signal sang message khác, route nối tiếp, routing table thiếu dòng nhưng có cùng CAN ID ở bus khác) và mọi node nhận @ bus. *2 Zonal network*: HPC + zonal ECU, bus CAN mới (mặc định mỗi bus cũ một bus cùng tên, chọn ECU), mỗi node cũ gộp vào ECU nào / sang bus nào / tạm bỏ qua. *3 New paths*: mỗi cặp gửi → nhận thành direct / CAN->CAN / Com trong cùng ECU / qua Ethernet / internal, việc của từng ECU (CAN->ETH, ETH->CAN, Com RX/TX, signal gateway), kiểm tra bus mới (trùng CAN ID, CAN FD). Xuất Excel. Chưa sinh file DaVinci. Mở: `run.bat migrate`, menu *Advanced* của cửa sổ gateway, hoặc `gateway migrate flow`. Chi tiết: [docs/MIGRATION.md](docs/MIGRATION.md).
 
 **Đã import file gateway vào DaVinci, giờ cần thêm/bớt DBC hoặc message?** Generator → **Open…** chính file
 gateway `.arxml` (cấu hình được nhúng trong file; file của bản cũ được dựng lại từ nội dung), thay đổi, Generate
