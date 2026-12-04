@@ -1,0 +1,83 @@
+VERSION ""
+
+
+NS_ :
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	BA_DEF_DEF_
+	BA_DEF_REL_
+	BA_REL_
+	BA_DEF_DEF_REL_
+	BU_SG_REL_
+	SIG_GROUP_
+
+BS_:
+
+BU_: Door Lamp Seat Gw
+
+BO_ 256 LampToDoor: 8 Lamp
+ SG_ LampCmd : 0|8@1+ (1,0) [0|255] "" Door,Seat
+ SG_ LampSeat : 8|8@1+ (1,0) [0|255] "" Seat
+
+BO_ 272 SeatToDoor: 2 Seat
+ SG_ SeatPos : 0|16@1+ (0.1,0) [0|6553.5] "mm" Door
+
+BO_ 288 LampToSeat: 1 Lamp
+ SG_ LampLevel : 0|8@1+ (1,0) [0|255] "" Seat
+
+BO_ 304 DoorStatus: 4 Door
+ SG_ DoorOpen : 0|1@1+ (1,0) [0|1] "" Lamp,Gw
+ SG_ DoorLock : 1|1@1+ (1,0) [0|1] "" Lamp
+ SG_ DoorSpare : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+
+BO_ 1281 NM_Door: 8 Door
+ SG_ NmDoor : 0|8@1+ (1,0) [0|255] "" Lamp,Seat
+
+BO_ 1282 NM_Lamp: 8 Lamp
+ SG_ NmLamp : 0|8@1+ (1,0) [0|255] "" Door,Seat
+
+BO_ 768 IdClash: 2 Lamp
+ SG_ Clash : 0|8@1+ (1,0) [0|255] "" Door
+
+BO_ 1024 GwRouted: 4 Gw
+ SG_ RoutedA : 0|8@1+ (1,0) [0|255] "" Door,Lamp
+ SG_ RoutedB : 8|8@1+ (1,0) [0|255] "" Lamp
+
+BO_ 1040 DoorToDash: 2 Door
+ SG_ DoorInfo : 0|8@1+ (1,0) [0|255] "" Gw
+
+
+CM_ "Synthetic channel 1 for the DBC merge test (node moved to another channel).";
+CM_ BU_ Door "Door unit.";
+CM_ BO_ 256 "Lamp command for the door.";
+CM_ SG_ 272 SeatPos "Seat position.";
+BA_DEF_ BU_  "NmStationAddress" HEX 0 255;
+BA_DEF_ BU_  "NmAsrNode" ENUM  "No","Yes";
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 65535;
+BA_DEF_ BO_  "NmAsrMessage" ENUM  "No","Yes";
+BA_DEF_ BO_  "GenMsgSendType" ENUM  "Cyclic","OnEvent","IfActive";
+BA_DEF_REL_ BU_SG_REL_  "GenSigTimeoutTime" INT 0 65535;
+BA_DEF_DEF_  "NmStationAddress" 0;
+BA_DEF_DEF_  "NmAsrNode" "No";
+BA_DEF_DEF_  "GenMsgCycleTime" 0;
+BA_DEF_DEF_  "NmAsrMessage" "No";
+BA_DEF_DEF_  "GenMsgSendType" "Cyclic";
+BA_DEF_DEF_REL_ "GenSigTimeoutTime" 0;
+BA_ "NmStationAddress" BU_ Door 33;
+BA_ "NmStationAddress" BU_ Lamp 34;
+BA_ "NmAsrNode" BU_ Door 1;
+BA_ "NmAsrNode" BU_ Lamp 1;
+BA_ "NmAsrNode" BU_ Seat 1;
+BA_ "GenMsgCycleTime" BO_ 256 100;
+BA_ "GenMsgCycleTime" BO_ 304 50;
+BA_ "GenMsgSendType" BO_ 304 1;
+BA_ "NmAsrMessage" BO_ 1281 1;
+BA_ "NmAsrMessage" BO_ 1282 1;
+BA_REL_ "GenSigTimeoutTime" BU_SG_REL_ Door SG_ 256 LampCmd 500;
+BA_REL_ "GenSigTimeoutTime" BU_SG_REL_ Seat SG_ 256 LampCmd 500;
+BA_REL_ "GenSigTimeoutTime" BU_SG_REL_ Door SG_ 1024 RoutedA 300;
+VAL_ 256 LampCmd 0 "Off" 1 "On" ;
+VAL_ 288 LampLevel 0 "Low" 1 "High" ;
+SIG_GROUP_ 304 DoorGroup 1 : DoorOpen DoorLock;

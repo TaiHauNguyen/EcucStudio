@@ -1,0 +1,45 @@
+VERSION ""
+
+
+NS_ :
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	BA_DEF_DEF_
+
+BS_:
+
+BU_: Dash Climate Gw
+
+BO_ 512 ClimateCmd: 2 Climate
+ SG_ ClimTemp : 0|8@1+ (0.5,0) [0|127.5] "degC" Dash
+
+BO_ 768 DashInfo: 2 Dash
+ SG_ DashSpeed : 0|16@1+ (0.01,0) [0|655.35] "km/h" Climate
+
+BO_ 1024 GwRouted: 4 Gw
+ SG_ RoutedA : 0|8@1+ (1,0) [0|255] "" Dash
+ SG_ RoutedB : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+
+BO_ 1040 DoorToDash: 2 Gw
+ SG_ DoorInfo : 0|8@1+ (1,0) [0|255] "" Dash
+
+BO_ 1283 NM_Dash: 8 Dash
+ SG_ NmDash : 0|8@1+ (1,0) [0|255] "" Climate
+
+
+CM_ "Synthetic channel 2 for the DBC merge test.";
+CM_ BU_ Dash "Dashboard.";
+BA_DEF_ BU_  "NmAsrNode" ENUM  "No","Yes";
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 65535;
+BA_DEF_ BO_  "NmAsrMessage" ENUM  "No","Yes";
+BA_DEF_ BO_  "GenMsgSendType" ENUM  "OnEvent","Cyclic","IfActive";
+BA_DEF_DEF_  "NmAsrNode" "No";
+BA_DEF_DEF_  "GenMsgCycleTime" 0;
+BA_DEF_DEF_  "NmAsrMessage" "No";
+BA_DEF_DEF_  "GenMsgSendType" "Cyclic";
+BA_ "NmAsrNode" BU_ Dash 1;
+BA_ "NmAsrNode" BU_ Climate 1;
+BA_ "GenMsgCycleTime" BO_ 512 200;
+BA_ "NmAsrMessage" BO_ 1283 1;

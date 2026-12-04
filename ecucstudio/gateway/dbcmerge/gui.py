@@ -1,9 +1,11 @@
 """Window of the DBC merge: one page.
 
 1 DBC files.  2 Nodes of the files: select several + Merge = one new node (double-click its name to rename it,
-Split = back to the old nodes).  3 Messages that change: a message whose transmitters and receivers are all in one
-new node is internal and is not written (click the box to write it anyway; any other message can be switched off).
-Write DBC files: <name>_merged.dbc next to each file (Options: folder, suffix) and a list of the changes (.csv).
+Split = back to the old nodes); double-click Moves to: the node goes to the CAN channel of another DBC file and takes
+its messages along.  3 Messages that change: a message whose transmitters and receivers are all in one new node is
+internal and is not written (click the box to write it anyway; any other message can be switched off; a moved
+message: moved or not).  Write DBC files: <name>_merged.dbc of each file that changes (Options: folder, suffix,
+gateway) and a list of the changes (.csv).
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from ...gui.widgets import FilterEntry
 from ..ethdb.gui import _edit_cell, _first_line, _settings, _tree
 from . import core
 from .config import MergeConfig
+from .move import ORIGINAL
 
 TITLE = "DBC Merge"
 SETTINGS_KEY = "dbcmerge_file"
@@ -40,8 +43,20 @@ class OptionsDialog(tk.Toplevel):
         ttk.Label(f, text="Name of the new file: <name> +").grid(row=1, column=0, sticky="w", pady=3)
         self.suffix = tk.StringVar(value=cfg.suffix)
         ttk.Entry(f, textvariable=self.suffix, width=20).grid(row=1, column=1, sticky="w", pady=3)
+        gf = ttk.LabelFrame(f, text="Node moved to another channel: its messages from / to the other nodes",
+                            padding=8)
+        gf.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        self.mode = tk.StringVar(value="orig" if cfg.gateway == ORIGINAL else "gw")
+        self.gw = tk.StringVar(value="" if cfg.gateway == ORIGINAL else cfg.gateway)
+        ttk.Radiobutton(gf, text="go through the gateway node:", variable=self.mode, value="gw").grid(
+            row=0, column=0, sticky="w")
+        ttk.Entry(gf, textvariable=self.gw, width=20).grid(row=0, column=1, sticky="w", padx=4)
+        ttk.Label(gf, text="(empty = the node that is in both files)", foreground=GRAY).grid(row=0, column=2,
+                                                                                             sticky="w")
+        ttk.Radiobutton(gf, text="keep the names of the other nodes (they are added to the new channel's nodes)",
+                        variable=self.mode, value="orig").grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
         bar = ttk.Frame(f)
-        bar.grid(row=2, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        bar.grid(row=3, column=0, columnspan=3, sticky="e", pady=(10, 0))
         ttk.Button(bar, text="OK", command=self.ok).pack(side="left", padx=4)
         ttk.Button(bar, text="Cancel", command=self.destroy).pack(side="left")
 
@@ -51,6 +66,11 @@ class OptionsDialog(tk.Toplevel):
             self.out.set(p)
 
     def ok(self):
+        gw = self.gw.get().strip()
+        if self.mode.get() == "gw" and gw and not NAME_RE.fullmatch(gw):
+            messagebox.showerror(TITLE, f"'{gw}' is not a node name.", parent=self)
+            return
+        self.cfg.gateway = ORIGINAL if self.mode.get() == "orig" else gw
         self.cfg.output_dir = self.out.get().strip()
         self.cfg.suffix = self.suffix.get().strip()
         self.ok_pressed = True
@@ -109,11 +129,12 @@ class DbcMergeWindow:
         ttk.Button(bar, text="Merge", command=self.merge).pack(side="left")
         ttk.Button(bar, text="Split", command=self.split).pack(side="left", padx=4)
         ttk.Label(nf, text="Select several nodes (Ctrl+click) + Merge = one new node.  Double-click New node: "
-                           "rename it.  Split: the new node becomes the old nodes again.",
+                           "rename it.  Split: the new node becomes the old nodes again.  Double-click Moves to: "
+                           "the node goes to the CAN channel of another DBC file with its messages.",
                   foreground=GRAY, wraplength=400).pack(fill="x", pady=(4, 2))
-        f, self.node_tv = _tree(nf, (("node", "Node", 110, False), ("new", "New node", 110, False),
-                                     ("tx", "TX", 40, False), ("rx", "RX", 40, False),
-                                     ("files", "DBC files", 160, True)), height=16)
+        f, self.node_tv = _tree(nf, (("node", "Node", 105, False), ("new", "New node", 95, False),
+                                     ("to", "Moves to", 120, False), ("tx", "TX", 36, False), ("rx", "RX", 36, False),
+                                     ("files", "DBC files", 140, True)), height=16)
         f.pack(fill="both", expand=True)
         self.node_tv.tag_configure("merged", foreground="#1f5fa8")
         self.node_tv.bind("<Double-1>", self._node_double)
@@ -130,9 +151,9 @@ class DbcMergeWindow:
         self.filter.pack(side="left")
         self.summary = ttk.Label(bar, text="", foreground="#555555")
         self.summary.pack(side="left", padx=10)
-        ttk.Label(mf, text="☐ = not written: internal (sender and every receiver are in the same new node).  Click "
-                           "the box: write it anyway / leave it out.  * = by hand.", foreground=GRAY).pack(
-            fill="x", pady=(4, 2))
+        ttk.Label(mf, text="☐ = not written: internal (sender and every receiver are in the same new node) or not "
+                           "moved (see Note).  Click the box: write / move it anyway or leave it out.  * = by hand.",
+                  foreground=GRAY).pack(fill="x", pady=(4, 2))
         self.errors = ttk.Label(mf, text="", foreground=RED)
         self.errors.bind("<Configure>", lambda e: self.errors.configure(wraplength=max(200, e.width - 10)))
         cols = (("on", "", 32, False), ("msg", "Message", 160, False), ("from", "From (new)", 110, False),
@@ -142,7 +163,10 @@ class DbcMergeWindow:
         f.pack(fill="both", expand=True)
         self.msg_frame_tree = f
         self.msg_tv.tag_configure("off", foreground=GRAY)
+        self.msg_tv.tag_configure("moved", foreground="#1f5fa8")
+        self.msg_tv.tag_configure("conflict", foreground=RED)
         self.msg_tv.bind("<Button-1>", self._msg_click)
+        self._rows: dict[str, tuple] = {}           # iid -> (DbcPlan, MsgPlan)
 
         lf = ttk.LabelFrame(outer, text="Log", padding=4)
         outer.add(lf, weight=1)
@@ -276,9 +300,13 @@ class DbcMergeWindow:
         info: dict[str, dict] = {}
         for d in (self.plan.dbcs if self.plan else []):
             for n in d.nodes:
+                if n in d.added_nodes:                  # came with moved messages
+                    continue
                 i = info.setdefault(n, {"files": [], "tx": 0, "rx": 0})
                 i["files"].append(d.name)
             for m in d.messages:
+                if m.moved_from or m.absent:
+                    continue
                 for n in m.senders:
                     info.setdefault(n, {"files": [d.name], "tx": 0, "rx": 0})["tx"] += 1
                 for n in m.receivers:
@@ -297,34 +325,49 @@ class DbcMergeWindow:
         for n in order:
             i = info.get(n, {"files": [], "tx": 0, "rx": 0})
             g = self.cfg.group_of(n)
-            tv.insert("", "end", iid=n, values=(n, g or "", i["tx"], i["rx"], ", ".join(dict.fromkeys(i["files"]))
-                                                or "(not in the files)"), tags=("merged",) if g else ())
+            to = self.cfg.target_of(n)
+            tv.insert("", "end", iid=n, values=(n, g or "", os.path.basename(to) if to else "", i["tx"], i["rx"],
+                                                ", ".join(dict.fromkeys(i["files"])) or "(not in the files)"),
+                      tags=("merged",) if g or to else ())
         tv.selection_set([n for n in sel if tv.exists(n)])
 
     def show_messages(self):
         tv = self.msg_tv
         tv.delete(*tv.get_children())
+        self._rows = {}
         flt = self.filter.get_text().strip().lower()
-        removed = changed = 0
-        for d in (self.plan.dbcs if self.plan else []):
-            for m in d.messages:
+        removed = changed = moved = stay = 0
+        for di, d in enumerate(self.plan.dbcs if self.plan else []):
+            for mi, m in enumerate(d.messages):
                 if m.action == core.SAME:
                     continue
-                if m.action == core.REMOVE:
+                if m.action == core.STAY:
+                    stay += 1
+                elif m.action == core.REMOVE:
                     removed += 1
+                elif m.action == core.MOVE:
+                    moved += 1
                 else:
                     changed += 1
-                text = " ".join([m.name, d.name] + m.senders + m.receivers + m.new_senders + m.new_receivers).lower()
+                senders, receivers = m.before
+                text = " ".join([m.name, d.name, m.moved_from, m.action] + senders + receivers + m.new_senders
+                                + m.new_receivers).lower()
                 if flt and flt not in text:
                     continue
-                on = OFF if m.action == core.REMOVE else ON
-                was = f"{', '.join(m.senders) or core.DUMMY} -> {', '.join(m.receivers) or core.DUMMY}"
-                to = "" if m.action == core.REMOVE else (", ".join(m.new_receivers) or core.DUMMY)
-                tv.insert("", "end", iid=f"{d.name}|{m.name}",
-                          values=(on + (" *" if m.by_hand else ""), m.name, ", ".join(m.new_senders) or core.DUMMY,
-                                  to, was, m.id_text, d.name, m.note),
-                          tags=("off",) if m.action == core.REMOVE else ())
-        self.summary.configure(text=f"{removed} not written, {changed} changed" if self.plan else "")
+                on = ON if m.written else OFF
+                was = f"{', '.join(senders) or core.DUMMY} -> {', '.join(receivers) or core.DUMMY}"
+                if m.moved_from:
+                    was += f"  ({m.moved_from})"
+                frm = "" if m.absent else ", ".join(m.new_senders) or core.DUMMY
+                to = ", ".join(m.new_receivers) or core.DUMMY if m.written else ""
+                tag = "conflict" if m.conflict else "off" if not m.written else "moved" if m.moved_from else ""
+                iid = f"{di}|{mi}"
+                self._rows[iid] = (d, m)
+                tv.insert("", "end", iid=iid, values=(on + (" *" if m.by_hand else ""), m.name, frm, to, was,
+                                                      m.id_text, d.name, m.note), tags=(tag,) if tag else ())
+        parts = ([f"{moved} moved"] if moved or stay else []) + ([f"{stay} not moved"] if stay else []) + [
+            f"{removed} not written", f"{changed} changed"]
+        self.summary.configure(text=", ".join(parts) if self.plan else "")
 
     # ------------------------------------------------------------------ nodes
     def _selected_nodes(self) -> list[str]:
@@ -379,8 +422,28 @@ class DbcMergeWindow:
                 self.cfg.rename(g, name.strip())
                 self.changed()
 
+    def _move_menu(self, node: str, event):
+        """Menu of the DBC files: the CAN channel *node* (with its new node) moves to."""
+        menu = tk.Menu(self.win, tearoff=0)
+        key = self.cfg.group_of(node) or node
+        now = self.cfg.target_of(node)
+        for p in self.cfg.dbc_paths():
+            mark = "● " if now and os.path.normcase(p) == os.path.normcase(now) else "   "
+            menu.add_command(label=f"{mark}{os.path.basename(p)}", command=lambda p=p: self._set_move(key, p))
+        menu.add_separator()
+        menu.add_command(label="(stays on its channel)", command=lambda: self._set_move(key, ""))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _set_move(self, key: str, dbc: str):
+        self.cfg.move(key, dbc)
+        self.log(f"{key} moves to the channel of {os.path.basename(dbc)}" if dbc else f"{key} stays")
+        self.changed()
+
     def _node_double(self, event):
         row, col = self.node_tv.identify_row(event.y), self.node_tv.identify_column(event.x)
+        if row and col == "#3":
+            self._move_menu(row, event)
+            return "break"
         g = self.cfg.group_of(row) if row else None
         if col != "#2" or not g:
             return
@@ -396,12 +459,21 @@ class DbcMergeWindow:
         if self.msg_tv.identify_column(event.x) != "#1":
             return
         row = self.msg_tv.identify_row(event.y)
-        if not row or not self.plan:
+        if not row or not self.plan or row not in self._rows:
             return
-        dbc, name = row.split("|", 1)
-        d = next(x for x in self.plan.dbcs if x.name == dbc)
-        m = d.message(name)
-        self.cfg.set_kept(name, m.internal or m.extra_nm, written=m.action == core.REMOVE)
+        _d, m = self._rows[row]
+        if m.conflict:
+            self.log(f"{m.name} cannot be moved: {m.note}", "warning")
+            return "break"
+        if m.absent:                                # not moved: move it
+            self.cfg.set_move(m.name, True, m.move_default)
+        elif m.moved_from and not (m.internal or m.extra_nm):
+            if m.action == core.REMOVE and m.name in self.cfg.remove:
+                self.cfg.set_kept(m.name, False, written=True)
+            else:                                   # moved: leave it where it is
+                self.cfg.set_move(m.name, False, m.move_default)
+        else:
+            self.cfg.set_kept(m.name, m.internal or m.extra_nm, written=m.action == core.REMOVE)
         self.changed()
         return "break"
 
@@ -413,8 +485,8 @@ class DbcMergeWindow:
         if not self.plan.ok:
             messagebox.showerror(TITLE, "Fix the errors first (red text above the messages).", parent=self.win)
             return
-        if not self.cfg.groups:
-            messagebox.showinfo(TITLE, "Merge nodes first.", parent=self.win)
+        if not self.cfg.groups and not self.cfg.moves:
+            messagebox.showinfo(TITLE, "Merge nodes or move a node to another channel first.", parent=self.win)
             return
         try:
             results = core.write_all(self.plan)
@@ -422,7 +494,11 @@ class DbcMergeWindow:
             self.log("[ERROR] " + _first_line(exc), "error")
             return
         for r in results:
-            self.log(f"{r.output}  ({len(r.removed)} messages not written, {r.changed} changed; list: "
+            if r.skipped:
+                self.log(f"{os.path.basename(r.dbc)}: nothing changes, not written")
+                continue
+            moved = f"{len(r.moved)} moved in, " if r.moved else ""
+            self.log(f"{r.output}  ({moved}{len(r.removed)} messages not written, {r.changed} changed; list: "
                      f"{os.path.basename(r.changes)})")
             for i in r.infos:
                 self.log(f"  {i}")

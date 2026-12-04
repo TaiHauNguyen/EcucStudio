@@ -33,6 +33,7 @@ DUMMIES = {"Vector__XXX", "VECTOR__XXX"}
 NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 REMOVE, KEEP, CHANGE, SAME = "remove", "keep", "change", ""
+MOVE, STAY = "move", "stay"          # moved to the channel of the file / not moved (not in the file)
 
 # statements that end with ';' (a ';' inside a string does not count)
 _STMT = re.compile(r"(CM_|BA_DEF_DEF_REL_|BA_DEF_REL_|BA_DEF_DEF_|BA_DEF_SGTYPE_|BA_DEF_|BA_SGTYPE_|BA_REL_|BA_|"
@@ -188,13 +189,30 @@ class MsgPlan:
     internal: bool = False              # every transmitter and receiver in the same group
     nm: bool = False                    # NM message (NmAsrMessage / NmMessage = Yes)
     extra_nm: bool = False              # a second NM message of a new node (the node sends one)
-    action: str = SAME                  # remove | keep (internal or extra NM, kept by hand) | change | ''
+    action: str = SAME                  # remove | keep (internal or extra NM, kept by hand) | change | move | stay | ''
     by_hand: bool = False
     note: str = ""
+    moved_from: str = ""                # DBC file the message comes from (moved node)
+    was_senders: list | None = None     # in that file
+    was_receivers: list | None = None
+    absent: bool = False                # not moved: a row of the table only, not in the file
+    conflict: bool = False              # cannot be moved (name / CAN id used in the file)
+    move_default: bool = True           # moved unless set by hand
 
     @property
     def id_text(self) -> str:
         return id_text(self.raw_id)
+
+    @property
+    def before(self) -> tuple[list[str], list[str]]:
+        """(senders, receivers) before: in the file the message comes from when it is moved."""
+        if self.was_senders is not None:
+            return self.was_senders, self.was_receivers or []
+        return self.senders, self.receivers
+
+    @property
+    def written(self) -> bool:
+        return self.action not in (REMOVE, STAY)
 
     @property
     def lost(self) -> list[str]:
@@ -215,6 +233,9 @@ class DbcPlan:
     errors: list[str] = field(default_factory=list)
     infos: list[str] = field(default_factory=list)
     ecu_values: dict = field(default_factory=dict)     # new node -> its "ECU" attribute when the members differ
+    groups: dict | None = None                          # groups merged in this file (None: those of the plan)
+    added_nodes: list = field(default_factory=list)     # nodes that came with moved messages
+    moved: list = field(default_factory=list)           # names of the messages moved into the file
 
     @property
     def name(self) -> str:
@@ -226,6 +247,12 @@ class DbcPlan:
     @property
     def removed(self) -> list[MsgPlan]:
         return [m for m in self.messages if m.action == REMOVE]
+
+    @property
+    def changed(self) -> bool:
+        """Something to write: merged nodes, moved or changed messages."""
+        return bool(self.moved) or self.new_nodes != self.nodes or any(
+            m.action not in (SAME, STAY) for m in self.messages)
 
 
 def _bu_nodes(segs) -> list[str]:
@@ -272,14 +299,15 @@ def _message_flags(segs, names=NM_ATTRIBUTES) -> set[int]:
     return {i for i in ids if any(yes(a, value.get((a, i), default.get(a))) for a in names)}
 
 
-def plan_dbc(path: str, groups: dict, keep=(), remove=(), output: str | None = None) -> DbcPlan:
-    """What merging *groups* ({new node: [members]}) changes in the DBC file *path*."""
-    src = read(path)
+def plan_dbc(path: str, groups: dict, keep=(), remove=(), output: str | None = None,
+             src: DbcText | None = None) -> DbcPlan:
+    """What merging *groups* ({new node: [members]}) changes in the DBC file *path* (its text *src*)."""
+    src = src or read(path)
     segs = segments(src.text)
     mapping = {m: g for g, members in groups.items() for m in members}
     nodes = _bu_nodes(segs)
     p = DbcPlan(path=src.path, output=output or output_path(path), src=src, segs=segs, nodes=nodes,
-                new_nodes=_uniq(mapping.get(x, x) for x in nodes))
+                new_nodes=_uniq(mapping.get(x, x) for x in nodes), groups=groups)
     for g in groups:
         if g in nodes and g not in mapping:
             p.errors.append(f"{p.name}: the new node {g} is already a node of the file (not merged)")
@@ -403,9 +431,25 @@ def check_groups(groups: dict) -> list[str]:
     return errs
 
 
-def make_plan(dbcs, groups: dict, keep=(), remove=(), output_dir: str = "", suffix: str = "_merged") -> MergePlan:
+def _same_file(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def make_plan(dbcs, groups: dict, keep=(), remove=(), output_dir: str = "", suffix: str = "_merged",
+              moves: dict | None = None, gateway: str = "", move_msgs: dict | None = None) -> MergePlan:
+    """*moves*: {node or new node: DBC file of its new channel}; *gateway*: node that sends / receives the moved
+    messages for the other nodes there ('' = the node in both files, '*' = the original nodes); *move_msgs*:
+    {message: moved or not} by hand."""
+    from .move import move_into
     groups = {g: list(m) for g, m in groups.items() if m}
+    moves = {k: v for k, v in (moves or {}).items() if v}
     mp = MergePlan(dbcs=[], groups=groups, errors=check_groups(groups))
+    for key, target in moves.items():
+        if not any(_same_file(target, p) for p in dbcs):
+            mp.errors.append(f"{key} moves to {os.path.basename(target)}, which is not in the list of DBC files")
+    texts = {}
+    for path in dbcs:
+        texts[os.path.normcase(os.path.abspath(path))] = read(path)
     outs = {}
     for path in dbcs:
         out = output_path(path, output_dir, suffix)
@@ -415,7 +459,19 @@ def make_plan(dbcs, groups: dict, keep=(), remove=(), output_dir: str = "", suff
         if os.path.normcase(out) in outs:
             mp.errors.append(f"{os.path.basename(path)} and {outs[os.path.normcase(out)]} have the same output {out}")
         outs[os.path.normcase(out)] = os.path.basename(path)
-        mp.dbcs.append(plan_dbc(path, groups, keep, remove, out))
+        src = texts[os.path.normcase(os.path.abspath(path))]
+        # a node moved to another file is not merged here; nodes moved here bring their messages along
+        here = {g: m for g, m in groups.items() if g not in moves or _same_file(moves[g], path)}
+        nodes = [n for key, t in moves.items() if _same_file(t, path) for n in groups.get(key, [key])]
+        res = None
+        if nodes:
+            others = [t for k, t in texts.items() if k != os.path.normcase(os.path.abspath(path))]
+            res = move_into(src, others, nodes, gateway, move_msgs)
+            src = DbcText(src.path, res.text, src.encoding, src.bom)
+        d = plan_dbc(path, here, keep, remove, out, src=src)
+        if res is not None:
+            _moved_rows(d, res)
+        mp.dbcs.append(d)
     present = {n for d in mp.dbcs for n in d.nodes}
     for g, members in groups.items():
         missing = [m for m in members if m not in present]
@@ -426,6 +482,29 @@ def make_plan(dbcs, groups: dict, keep=(), remove=(), output_dir: str = "", suff
         if n not in names:
             mp.warnings.append(f"message {n} (kept / removed by hand) is not in the DBC files")
     return mp
+
+
+def _moved_rows(d: DbcPlan, res):
+    """Messages moved into the file of *d*: where they come from; rows for those not moved."""
+    d.added_nodes = list(res.added_nodes)
+    d.warnings += res.warnings
+    d.infos += res.notes
+    for m in d.messages:
+        info = res.infos.get(m.name)
+        if info is None or not info.written or info.raw_id != m.raw_id:
+            continue
+        d.moved.append(m.name)
+        m.moved_from, m.was_senders, m.was_receivers = info.source, info.senders, info.receivers
+        m.move_default, m.by_hand = info.default, m.by_hand or info.by_hand
+        if m.action in (SAME, CHANGE):
+            m.action = MOVE
+        m.note = info.note + ("; " + m.note if m.note else "")
+    for info in res.infos.values():
+        if not info.written:
+            d.messages.append(MsgPlan(name=info.name, raw_id=info.raw_id, senders=info.senders,
+                                      receivers=info.receivers, action=STAY, by_hand=info.by_hand, note=info.note,
+                                      moved_from=info.source, absent=True, conflict=info.conflict,
+                                      move_default=info.default))
 
 
 # ----------------------------------------------------------------------------------------------- writing
@@ -445,8 +524,8 @@ def _node_stmt_key(s: Seg):
 def render(p: DbcPlan, groups: dict) -> str:
     """New text of the DBC file of *p*."""
     mapping = {m: g for g, members in groups.items() for m in members}
-    gone = {m.raw_id for m in p.messages if m.action == REMOVE}
-    plans = {m.raw_id: m for m in p.messages}
+    gone = {m.raw_id for m in p.messages if m.action == REMOVE and not m.absent}
+    plans = {m.raw_id: m for m in p.messages if not m.absent}
     out: list[str] = []
     seen_attr: set = set()                          # (attribute, group) already written
     comments: dict[str, list[tuple[str, str]]] = {}
@@ -549,11 +628,11 @@ def _statement(s: Seg, mapping, p: DbcPlan, seen_attr, comments, comment_at, see
     return s.text
 
 
-def write(p: DbcPlan, groups: dict, output: str | None = None) -> str:
+def write(p: DbcPlan, groups: dict | None = None, output: str | None = None) -> str:
     out = os.path.abspath(output or p.output)
     if os.path.normcase(out) == os.path.normcase(p.path):
         raise MergeError(f"{p.name}: the new file must not overwrite the DBC file")
-    text = render(p, groups)
+    text = render(p, p.groups if groups is None else groups)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "wb") as fh:
         fh.write(p.src.bom + text.encode(p.src.encoding, errors="replace"))
@@ -569,9 +648,10 @@ def change_rows(p: DbcPlan) -> list[tuple]:
     for m in p.messages:
         if m.action == SAME:
             continue
-        rows.append((p.name, m.name, m.id_text, m.action, ", ".join(m.senders) or DUMMY,
-                     ", ".join(m.new_senders) or DUMMY, ", ".join(m.receivers) or DUMMY,
-                     "" if m.action == REMOVE else (", ".join(m.new_receivers) or DUMMY), m.note))
+        senders, receivers = m.before
+        rows.append((p.name, m.name, m.id_text, m.action, ", ".join(senders) or DUMMY,
+                     "" if m.absent else ", ".join(m.new_senders) or DUMMY, ", ".join(receivers) or DUMMY,
+                     "" if not m.written else (", ".join(m.new_receivers) or DUMMY), m.note))
     return rows
 
 
@@ -594,6 +674,8 @@ class WriteResult:
     warnings: list[str]
     infos: list[str] = field(default_factory=list)
     check: str = ""             # problem found when the new file is read back ('' = none)
+    moved: list[str] = field(default_factory=list)
+    skipped: bool = False       # nothing changes in the file: not written
 
 
 def check_file(path: str, expect_removed=(), expect_nodes=()) -> str:
@@ -623,12 +705,17 @@ def write_all(plan: MergePlan, check: bool = True) -> list[WriteResult]:
         raise MergeError("\n".join(plan.errors + [e for d in plan.dbcs for e in d.errors]))
     res = []
     for d in plan.dbcs:
-        out = write(d, plan.groups)
+        groups = plan.groups if d.groups is None else d.groups
+        if not d.changed:
+            res.append(WriteResult(dbc=d.path, output="", changes="", removed=[], changed=0,
+                                   warnings=list(d.warnings), infos=list(d.infos), skipped=True))
+            continue
+        out = write(d, groups)
         r = WriteResult(dbc=d.path, output=out, changes=write_changes(d, out), removed=[m.name for m in d.removed],
                         changed=sum(1 for m in d.messages if m.action in (CHANGE, KEEP)), warnings=list(d.warnings),
-                        infos=list(d.infos))
+                        infos=list(d.infos), moved=list(d.moved))
         if check:
-            present = [g for g in plan.groups if g in d.new_nodes]
+            present = [g for g in groups if g in d.new_nodes]
             r.check = check_file(out, r.removed, present)
         res.append(r)
     return res
