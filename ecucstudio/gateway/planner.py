@@ -4,8 +4,8 @@ The plan only reads the base file; :mod:`writer` applies it. Rules:
 
 * messages the selected DBC node receives are routed CAN -> ETH, messages it sends ETH -> CAN (1:1)
 * the SoAd header id is the CAN id, zero-padded to 32 bit. It must be unique per link (sending socket ->
-  receiving socket): the same CAN id to / from another node is fine, twice on one link is an error (no flag
-  bit is added)
+  receiving socket): the same CAN id to / from another node is fine, twice on one link is an error; with
+  header.collision_flag the later PDU gets a flag k << 29 instead (see flagged_ids)
 * ETH -> CAN: the same CAN id from the same Ethernet node on several buses is one message: one Ethernet PDU
   forwarded to every bus (1:N)
 * a CAN bus that already exists in the base file is reused (frames are matched by CAN id), otherwise a
@@ -1982,14 +1982,15 @@ class Planner:
     def _assign_header_ids(self):
         """Header id = CAN id (zero padded; bit 31 for extended ids with header.extended_flag), unique per link
         (sending socket -> receiving socket): the same CAN id to / from another node is fine, twice on one link is an
-        error (no flag is added). A header id set by the user is only checked; one kept from the previous file is
-        assigned again when it is taken now or carries a collision flag of an older version."""
+        error, or with header.collision_flag the later PDU gets a flag (flagged_ids). A header id set by the user is
+        only checked; one kept from the previous file is assigned again when it is taken now or carries a collision
+        flag while the option is off."""
         plan, hcfg = self.plan, self.cfg.header
         used = self._scopes()
         own = [r for r in plan.enabled_routes if r.fanout_of is None and not r.header_clash]
         routes = [r for r in own if r.header_id >= 0] + \
                  [r for r in own if r.header_id < 0]     # fixed ids (user / kept) first
-        unflagged = []
+        unflagged, flagged = [], []
         for r in routes:
             sps = [plan.sides[(r.direction, p)] for p in r.peers if (r.direction, p) in plan.sides]
             if not sps:
@@ -2010,7 +2011,7 @@ class Planner:
                         return owners[0], where
                 return None
             base_id = header_base_id(r.message, hcfg)
-            if r.header_id >= 0 and r.locked and old_flag(r.header_id, base_id, hcfg):
+            if r.header_id >= 0 and r.locked and not hcfg.collision_flag and old_flag(r.header_id, base_id, hcfg):
                 unflagged.append(f"{r.key} {r.header_text} -> 0x{base_id:08X}")
                 r.header_id, r.locked, r.header_note = -1, False, ""
             if r.header_id >= 0 and r.locked and clash(r.header_id):
@@ -2021,13 +2022,20 @@ class Planner:
             user = r.header_id >= 0                 # set by the user / kept: never changed, only checked
             hid = r.header_id if user else base_id
             hit = clash(hid)
+            if hit and not user and hcfg.collision_flag:
+                k, cand = next(((k, c) for k, c in flagged_ids(base_id, hcfg) if not clash(c)), (0, -1))
+                if cand >= 0:
+                    owner, where = hit
+                    r.header_note = f"flag {k}: 0x{base_id:08X} is used by {owner}"
+                    flagged.append(f"{r.key} 0x{cand:08X} ({where})")
+                    hid, hit = cand, None
             if hit:
                 owner, where = hit
                 why = f" ({r.fanout_reason})" if r.fanout_reason else ""
                 r.header_clash = (f"{r.direction} {r.key}: header id 0x{hid:08X}"
                                   + ("" if user else f" (CAN id {r.message.id_text})")
                                   + f" is already used by {owner} from {where}{why}: two PDUs with one header id on "
-                                    f"one link. Disable one of them or enter another header id.")
+                                    f"one link. {CLASH_HELP}")
                 r.header_note = f"conflict: 0x{hid:08X} used by {owner}"
                 self.err(r.header_clash)
                 continue
@@ -2041,6 +2049,8 @@ class Planner:
             self.warn(f"{len(unflagged)} header id(s) of the previous file had a collision flag (bits "
                       f"{hcfg.flag_shift}..31); they are the CAN id again: {', '.join(unflagged[:6])}"
                       f"{' ...' if len(unflagged) > 6 else ''}. Tell the other Ethernet nodes.")
+        if flagged:
+            self.warn(flag_warning(flagged, hcfg))
         copy_fanout_ids(plan)
 
     def _resolve_gateway(self):
@@ -2068,6 +2078,29 @@ def _without_suffix(name: str, pattern: str, fields: dict) -> str:
 def header_base_id(m: dbcread.Message, hcfg) -> int:
     """Header id of a CAN message: the CAN id zero padded to 32 bit (+ bit 31 for extended ids with extended_flag)."""
     return m.can_id | (0x80000000 if hcfg.extended_flag and m.extended else 0)
+
+
+COLLISION_FLAG_HELP = ("Off: the second PDU with the same header id on one link is an error (red row). On: it gets "
+                       "the CAN id with a flag in bits 29..31 (0x20000000, 0x40000000, ...; bits a 29-bit CAN id "
+                       "never uses). The PDU that comes first, or kept from the previous file, keeps the CAN id. "
+                       "The other Ethernet node must use the same header id: see the Header ID column / Message "
+                       "report.")
+CLASH_HELP = ("Disable one of them, enter another header id, or switch on the collision flag (header id + a flag "
+              "bit when the CAN id is twice on one link).")
+
+
+def flagged_ids(base_id: int, hcfg):
+    """(k, header id) with a collision flag k << flag_shift, k = 1, 2, ...: bits a 29-bit CAN id never uses (bit 31
+    stays for extended ids when extended_flag is on: k = 1..3, else 1..7)."""
+    top = (0x7FFFFFFF if hcfg.extended_flag else 0xFFFFFFFF) >> hcfg.flag_shift
+    for k in range(1, top + 1):
+        yield k, base_id | (k << hcfg.flag_shift)
+
+
+def flag_warning(flagged: list[str], hcfg) -> str:
+    return (f"{len(flagged)} header id(s) got a collision flag (bits {hcfg.flag_shift}..31: the CAN id is twice on "
+            f"the link): {', '.join(flagged[:6])}{' ...' if len(flagged) > 6 else ''}. The other Ethernet node must "
+            f"use the same header id (Message report).")
 
 
 def old_flag(hid: int, base_id: int, hcfg) -> bool:

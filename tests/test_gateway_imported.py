@@ -9,7 +9,7 @@ import unittest
 from ecucstudio.gateway import imported
 from ecucstudio.gateway.base import Base
 from ecucstudio.gateway.config import BusInput, GatewayConfig, SocketSide
-from ecucstudio.gateway.planner import make_plan
+from ecucstudio.gateway.planner import CLASH_HELP, make_plan
 from ecucstudio.gateway.writer import generate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -228,7 +228,7 @@ class ImportedTest(unittest.TestCase):
         self.assertEqual(plan.errors, [
             "ETH->CAN BusC/LenCmd: header id 0x0000012F (CAN id 0x12F) is already used by BusA/LenCmd from 10.0.20.2 "
             "to GwInst (not 1:N with BusA/LenCmd: length differs (BusA 8, BusC 12)): two PDUs with one header id on "
-            "one link. Disable one of them or enter another header id."])
+            "one link. " + CLASH_HELP])
         r = {x.key: x for x in plan.routes}
         ln = r["BusC/LenCmd"]
         self.assertIsNone(ln.fanout_of)

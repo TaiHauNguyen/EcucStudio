@@ -184,6 +184,27 @@ class TopologyTest(unittest.TestCase):
         self.assertTrue(any("collision flag" in w and "ZoneB/Chassis/VehSpeed 0x20000150 -> 0x00000150" in w
                             for w in tp.warnings), tp.warnings)
 
+    def test_collision_flag_option(self):
+        """ZoneB sends PowerState (lock file: 0x150) and VehSpeed (CAN id 0x150) to Central: an error, or with the
+        collision flag option VehSpeed gets 0x20000150."""
+        t = self.topology()
+        with open(t.lock_path, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "header_ids": {"ZoneB/Power/PowerState": "0x00000150"}}, fh)
+        tp = make_topology_plan(TopologyConfig.load(t.path))
+        self.assertTrue(any(e.startswith("ZoneB/Chassis/VehSpeed: header id 0x00000150") and "collision flag" in e
+                            for e in tp.errors), tp.errors)
+        t = TopologyConfig.load(t.path)
+        for e in t.ecus:
+            e.gateway.header.collision_flag = True
+        tp = make_topology_plan(t)
+        self.assertEqual(tp.errors, [])
+        self.assertEqual(tp.header_ids["ZoneB/Power/PowerState"], 0x150)
+        self.assertEqual(tp.header_ids["ZoneB/Chassis/VehSpeed"], 0x20000150)
+        r = {x.message.name: x for x in tp.plans["ZoneB"].routes if x.direction == "CAN->ETH"}
+        self.assertTrue(r["VehSpeed"].header_note.startswith("flag 1: 0x00000150 is used by"), r["VehSpeed"].header_note)
+        self.assertTrue(any("collision flag" in w and "ZoneB/Chassis/VehSpeed 0x20000150" in w for w in tp.warnings),
+                        tp.warnings)
+
     def test_links_and_options(self):
         t = self.topology()
         t.links.append({"src": "ZoneB/Chassis/VehSpeed", "dst": "ZoneC/Body/VehSpeed"})

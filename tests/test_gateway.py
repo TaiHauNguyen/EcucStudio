@@ -16,7 +16,7 @@ from ecucstudio.arxml import local, q
 from ecucstudio.gateway import dbcread, xmlorder
 from ecucstudio.gateway.base import Base
 from ecucstudio.gateway.config import BusInput, EthPeer, GatewayConfig, SocketSide
-from ecucstudio.gateway.planner import CAN_TO_ETH, ETH_TO_CAN, make_plan
+from ecucstudio.gateway.planner import CAN_TO_ETH, ETH_TO_CAN, flagged_ids, make_plan
 from ecucstudio.gateway.writer import generate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -169,6 +169,34 @@ class GatewayTest(unittest.TestCase):
         cfg.buses[0].messages = {"EngineData": {"header_id": "0x100"}}
         plan = make_plan(cfg)
         self.assertTrue(any("0x00000100" in e for e in plan.errors), plan.errors)
+
+    def test_collision_flag_option(self):
+        """Option on: the same CAN id twice on one link gets a flag (k << 29) instead of an error; the first PDU keeps
+        the CAN id. A header id set by the user is still only checked."""
+        cfg = config(self.out)
+        cfg.buses[0].messages = {}
+        cfg.header.collision_flag = True
+        plan = make_plan(cfg)
+        self.assertEqual(plan.errors, [])
+        r = {x.message.name: x for x in plan.routes}
+        self.assertEqual((r["EngineData"].header_id, r["ExtSameId"].header_id), (0x20000100, 0x40000100))
+        self.assertEqual(r["EngineData"].header_note, "flag 1: 0x00000100 is used by LampCmd_Eth_PT")
+        self.assertEqual(r["DoorStatus"].header_id, 0x200)
+        self.assertTrue(any(w.startswith("2 header id(s) got a collision flag") and "Body/EngineData 0x20000100" in w
+                            for w in plan.warnings), plan.warnings)
+        generate(plan)
+        ids = [el.text for el in index(self.out)[0].iter(q("HEADER-ID"))]
+        self.assertIn(str(0x20000100), ids)
+        self.assertIn(str(0x40000100), ids)
+        # with bit 31 for extended ids the flags are bits 29..30
+        cfg.header.extended_flag = True
+        self.assertEqual(max(k for k, _ in flagged_ids(0x100, cfg.header)), 3)
+        # a header id entered by the user is never changed
+        cfg = config(self.out)
+        cfg.buses[0].messages = {"EngineData": {"header_id": "0x100"}}
+        cfg.header.collision_flag = True
+        errors = make_plan(cfg).errors
+        self.assertTrue(any("EngineData: header id 0x00000100 is already used" in e for e in errors), errors)
 
     def test_extended_flag_option(self):
         cfg = config(self.out)
@@ -779,6 +807,14 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual((r["ExtSameId"].header_id, r["ExtSameId"].header_note), (0x1001, "set by user"))
         self.assertTrue(any("collision flag" in w and "Body/DoorStatus 0x20000200 -> 0x00000200" in w
                             for w in plan.warnings), plan.warnings)
+        # with the collision flag option the flagged header id of the previous file is kept
+        cfg, _ = config_from_file(self.out)
+        cfg.header.collision_flag = True
+        plan = make_plan(cfg)
+        r = {x.message.name: x for x in plan.routes}
+        self.assertEqual((r["DoorStatus"].header_id, r["DoorStatus"].header_note),
+                         (0x20000200, "kept from the previous file"))
+        self.assertFalse(any("collision flag" in w for w in plan.warnings), plan.warnings)
 
     def _imported(self, gen_cfg: GatewayConfig, dpa: str):
         """Simulate the DaVinci import of the gateway file generated with *gen_cfg*: the project's communication

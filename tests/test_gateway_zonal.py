@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from ecucstudio.gateway.config import BusInput, GatewayConfig
+from ecucstudio.gateway.planner import CLASH_HELP
 from ecucstudio.gateway.topology import TopologyConfig, generate_topology, make_topology_plan
 from ecucstudio.gateway.topology.config import EcuNode, PeerNode
 
@@ -319,7 +320,7 @@ class ZonalTest(unittest.TestCase):
         tp = make_topology_plan(cfg)
         self.assertEqual(tp.errors, [
             "ZoneC/BusY/Twice: header id 0x00000190 (CAN id 0x190) is already used by ZoneC/BusX/Twice from ZoneC to "
-            "Central: two PDUs with one header id on one link. Disable one of them or enter another header id."])
+            "Central: two PDUs with one header id on one link. " + CLASH_HELP])
         r = {x.key: x for x in tp.plans["ZoneC"].routes if x.direction == "ETH->CAN"}
         x, y, z = r["BusX/SeatCmd"], r["BusY/SeatCmd"], r["BusZ/SeatCmd"]
         self.assertTrue(y.message.fd and not x.message.fd)
