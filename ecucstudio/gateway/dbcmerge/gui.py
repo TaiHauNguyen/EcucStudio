@@ -129,8 +129,9 @@ class DbcMergeWindow:
         ttk.Button(bar, text="Merge", command=self.merge).pack(side="left")
         ttk.Button(bar, text="Split", command=self.split).pack(side="left", padx=4)
         ttk.Label(nf, text="Select several nodes (Ctrl+click) + Merge = one new node.  Double-click New node: "
-                           "rename it.  Split: the new node becomes the old nodes again.  Double-click Moves to: "
-                           "the node goes to the CAN channel of another DBC file with its messages.",
+                           "rename it.  Split: the new node becomes the old nodes again.  Right-click a node (or "
+                           "double-click Moves to): move it to the CAN channel of another DBC file with its "
+                           "messages.",
                   foreground=GRAY, wraplength=400).pack(fill="x", pady=(4, 2))
         f, self.node_tv = _tree(nf, (("node", "Node", 105, False), ("new", "New node", 95, False),
                                      ("to", "Moves to", 120, False), ("tx", "TX", 36, False), ("rx", "RX", 36, False),
@@ -139,6 +140,7 @@ class DbcMergeWindow:
         self.node_tv.tag_configure("merged", foreground="#1f5fa8")
         self.node_tv.bind("<Double-1>", self._node_double)
         self.node_tv.bind("<F2>", lambda e: self.rename_selected())
+        self.node_tv.bind("<Button-3>", self._node_menu)
 
         right = ttk.Frame(pw)
         pw.add(right, weight=3)
@@ -257,6 +259,7 @@ class DbcMergeWindow:
         self.win.wait_window(d)
         if d.ok_pressed:
             self.changed()
+            self._log_moves()
 
     # ------------------------------------------------------------------ DBC files
     def add_dbc(self):
@@ -422,9 +425,9 @@ class DbcMergeWindow:
                 self.cfg.rename(g, name.strip())
                 self.changed()
 
-    def _move_menu(self, node: str, event):
+    def _files_menu(self, parent, node: str) -> tk.Menu:
         """Menu of the DBC files: the CAN channel *node* (with its new node) moves to."""
-        menu = tk.Menu(self.win, tearoff=0)
+        menu = tk.Menu(parent, tearoff=0)
         key = self.cfg.group_of(node) or node
         now = self.cfg.target_of(node)
         for p in self.cfg.dbc_paths():
@@ -432,12 +435,42 @@ class DbcMergeWindow:
             menu.add_command(label=f"{mark}{os.path.basename(p)}", command=lambda p=p: self._set_move(key, p))
         menu.add_separator()
         menu.add_command(label="(stays on its channel)", command=lambda: self._set_move(key, ""))
+        return menu
+
+    def _move_menu(self, node: str, event):
+        self._files_menu(self.win, node).tk_popup(event.x_root, event.y_root)
+
+    def _node_menu(self, event):
+        """Right-click on a node: move it to another channel, merge, split."""
+        row = self.node_tv.identify_row(event.y)
+        if not row:
+            return
+        if row not in self.node_tv.selection():
+            self.node_tv.selection_set(row)
+        sel = self._selected_nodes()
+        key = self.cfg.group_of(row) or row
+        menu = tk.Menu(self.win, tearoff=0)
+        menu.add_cascade(label=f"Move {key} to the CAN channel of", menu=self._files_menu(menu, row))
+        menu.add_separator()
+        menu.add_command(label="Merge the selected nodes…", command=self.merge,
+                         state="normal" if len(sel) > 1 else "disabled")
+        menu.add_command(label="Split", command=self.split,
+                         state="normal" if any(self.cfg.group_of(n) for n in sel) else "disabled")
         menu.tk_popup(event.x_root, event.y_root)
+        return "break"
 
     def _set_move(self, key: str, dbc: str):
         self.cfg.move(key, dbc)
         self.log(f"{key} moves to the channel of {os.path.basename(dbc)}" if dbc else f"{key} stays")
         self.changed()
+        self._log_moves()
+
+    def _log_moves(self):
+        """What the moves do: messages moved, the gateway used on the new channel (see Options)."""
+        for d in (self.plan.dbcs if self.plan else []):
+            for i in d.infos:
+                if " messages moved" in i:
+                    self.log("  " + i)
 
     def _node_double(self, event):
         row, col = self.node_tv.identify_row(event.y), self.node_tv.identify_column(event.x)

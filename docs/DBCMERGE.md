@@ -88,8 +88,8 @@ python -m ecucstudio gateway dbcmerge gui [merge.json]
 ## 5. Chuyển node sang CAN channel khác
 
 Ví dụ: kiến trúc cũ node **Door** nằm trên channel 1 (`ch1.dbc`, cùng Lamp, Seat), nhận message do Lamp và Seat gửi.
-Kiến trúc mới Door nối vào channel 2 (`ch2.dbc`). Thêm cả hai file, **double-click ô *Moves to*** của Door → chọn
-`ch2.dbc`. Kết quả là **một file** `ch2_merged.dbc` = channel 2 + Door + các message của Door; `ch1.dbc` không đổi
+Kiến trúc mới Door nối vào channel 2 (`ch2.dbc`). Thêm cả hai file, **chuột phải Door** trong bảng Nodes → *Move Door
+to the CAN channel of* → `ch2.dbc` (hoặc double-click ô *Moves to*). Log ghi số message chuyển và gateway được dùng. Kết quả là **một file** `ch2_merged.dbc` = channel 2 + Door + các message của Door; `ch1.dbc` không đổi
 (không ghi).
 
 | Message ở channel 1 | Kết quả trên channel 2 |
@@ -105,9 +105,12 @@ Kiến trúc mới Door nối vào channel 2 (`ch2.dbc`). Thêm cả hai file, *
 sách của channel 2), `VAL_`, `SIG_GROUP_`, `SIG_VALTYPE_`, `SG_MUL_VAL_`, `BA_REL_` của Door; comment và attribute của
 node Door (`NmStationAddress`, `NmAsrNode` …). Door thêm vào cuối `BU_` của channel 2.
 
-- **Options… → Node moved to another channel**: *go through the gateway node* (trống = tự tìm node có trong cả hai
-  file; nhiều node như vậy thì log báo, nhập tên) hoặc *keep the names of the other nodes* (Lamp, Seat giữ tên làm
-  người gửi / nhận và được thêm vào `BU_` của channel 2).
+- **Gateway** (Options… → *Node moved to another channel*): trống = tự tìm, theo thứ tự: node có trong cả hai file
+  (bỏ qua node dummy, ví dụ `DummyNode`); node cùng attribute `ECU` ở hai file; node cùng tên trước dấu `_` cuối
+  (`Hub_L` trên channel cũ / `Hub_B` trên channel mới = một gateway đặt tên theo bus). Tìm được nhiều thì log báo,
+  nhập tên (tên ở channel nào cũng được, tool tự ghép tên ở channel kia). Node gateway của channel mới đã gộp vào node
+  mới (ví dụ `Hub_B` → `Zone`) thì message chuyển sang do node mới gửi / nhận.
+- *keep the names of the other nodes*: Lamp, Seat giữ tên làm người gửi / nhận và được thêm vào `BU_` của channel 2.
 - Bảng message: dòng xanh = chuyển sang (*Before* ghi người gửi → nhận ở file cũ); ☐ = không chuyển. Click ô để chuyển /
   không chuyển bằng tay (`*`). Message trùng (đỏ) không chuyển được: sửa CAN id trong DBC trước.
 - Kết hợp với gộp node: chọn Door (channel 1) + Dash (channel 2) → Merge → `Zone`, *Moves to* `ch2.dbc`: message của
