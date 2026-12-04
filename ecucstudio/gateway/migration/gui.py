@@ -43,6 +43,25 @@ _SHOW_CASE = {SHOW_NEW[1]: tobe.ETH, SHOW_NEW[2]: tobe.CAN_CAN, SHOW_NEW[3]: tob
 NO_COLUMN = "(none)"
 
 
+def _sash_when_shown(pw, frac: float, least: int = 0):
+    """Put the first sash of *pw* at *frac* of its size the first time it is on the screen. Set earlier (a notebook
+    tab not shown yet has no size) the sash stays at 0 and the first pane is hidden."""
+    done = []
+    vertical = str(pw.cget("orient")) == "vertical"
+
+    def place():
+        size = pw.winfo_height() if vertical else pw.winfo_width()
+        if size > 100:
+            pw.sashpos(0, max(least, int(size * frac)))
+
+    def configured(_e):
+        size = pw.winfo_height() if vertical else pw.winfo_width()
+        if not done and size > 100:
+            done.append(1)
+            pw.after_idle(place)
+    pw.bind("<Configure>", configured, add="+")
+
+
 def _choose_menu(widget, event, values, current, done):
     """Pop-up menu of *values* at the mouse; *done(value)* when another value is chosen."""
     m = tk.Menu(widget, tearoff=False)
@@ -138,7 +157,7 @@ class MigrationWindow:
         self.nb.add(page, text="  1  Old network  ")
         pw = ttk.PanedWindow(page, orient="horizontal")
         pw.pack(fill="both", expand=True)
-        self.win.after(150, lambda: pw.sashpos(0, max(430, int(pw.winfo_width() * 0.32))))
+        _sash_when_shown(pw, 0.32, 430)
         left = ttk.Frame(pw)
         pw.add(left, weight=2)
         lf = ttk.LabelFrame(left, text="Old network (domain architecture)", padding=6)
@@ -219,7 +238,7 @@ class MigrationWindow:
         self.nb.add(page, text="  2  Zonal network  ")
         pw = ttk.PanedWindow(page, orient="horizontal")
         pw.pack(fill="both", expand=True)
-        self.win.after(150, lambda: pw.sashpos(0, max(520, int(pw.winfo_width() * 0.42))))
+        _sash_when_shown(pw, 0.42, 520)
         left = ttk.Frame(pw)
         pw.add(left, weight=2)
         ef = ttk.LabelFrame(left, text="Ethernet nodes (the HPC and the zonal ECUs)", padding=6)
@@ -287,6 +306,8 @@ class MigrationWindow:
         pv.pack(fill="both", expand=True)
         top = ttk.PanedWindow(pv, orient="horizontal")
         pv.add(top, weight=2)
+        _sash_when_shown(pv, 0.3, 160)
+        _sash_when_shown(top, 0.6, 400)
         ef = ttk.LabelFrame(top, text="What each Ethernet node does (number of messages)", padding=6)
         top.add(ef, weight=3)
         cols = [("name", "Ethernet node", 100, False), ("role", "Role", 120, False), ("buses", "CAN buses", 150, False),
