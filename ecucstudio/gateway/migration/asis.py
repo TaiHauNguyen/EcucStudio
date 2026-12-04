@@ -11,7 +11,8 @@ A message *instance* is one message on one bus.
   - a copy made by a message routing row (not a flow of its own: a hop of the source's flow),
   - built from signals of other messages by signal routing rows (hops too; signals no row covers are the gateway's
     own signals, a flow of the gateway),
-  - routed without a table row when another node sends the same CAN id on another bus (a hop "same CAN id", and a
+  - routed without a table row when it is a copy (the same CAN id and the same name, or the same signals) of a
+    message another node sends on another bus (a hop "same CAN id", and a
     problem: the row is missing; only a note for a diagnostic / XCP message, whose routing is usually configured
     apart from the table; an NM message is never taken as routed),
   - else the gateway's own message (a flow whose origin is the gateway).
@@ -290,17 +291,17 @@ def guess_gateways(buses: list[Bus], table, columns: dict) -> list[str]:
 def _copy_sender(bus: Bus, buses: list[Bus], gws: set) -> str:
     """The node of `bus` that sends the most messages (at least two) whose CAN id another node, not a known gateway,
     sends on another bus: the gateway of a bus the routing table does not route to. '' when there is none."""
-    origin: dict[tuple, set] = {}
+    origin: dict[tuple, list] = {}
     for b in buses:
         if b is bus:
             continue
         for m in b.db.messages:
-            origin.setdefault((m.can_id, m.extended), set()).update(s for s in m.senders if s not in gws)
+            origin.setdefault((m.can_id, m.extended), []).append(m)
     count: dict[str, int] = {}
     for m in bus.db.messages:
         if message_kind(m) == NM:
             continue
-        src = origin.get((m.can_id, m.extended), set())
+        src = {s for x in origin.get((m.can_id, m.extended), []) if _is_copy(m, x) for s in x.senders if s not in gws}
         for s in m.senders:
             if s not in gws and src - {s}:
                 count[s] = count.get(s, 0) + 1
@@ -508,10 +509,12 @@ def _flows(rep: FlowReport, routes: list[_Route], gwset: set):
             f.problems.append("source not found in the DBC files")
         return f, -1
 
-    def gateway_of(dst_key) -> str:
+    def gateway_of(dst_key, src_bus: str = "") -> str:
+        """The gateway node that sends on the destination bus; for a network without DBC file (LIN …) the one of the
+        source bus."""
         m = inst.get(dst_key)
         tx = [s for s in (m.senders if m else []) if s in gwset]
-        b = rep.bus(dst_key[0])
+        b = rep.bus(dst_key[0]) or rep.bus(src_bus)
         return ", ".join(tx or (b.gateways if b else []) or sorted(gwset))
 
     def add_hop(rt: _Route, depth=0) -> tuple[Flow, int]:
@@ -532,7 +535,7 @@ def _flows(rep: FlowReport, routes: list[_Route], gwset: set):
                 h.rows.append(rt.row.label)
             return f, i
         m = inst.get(rt.dst)
-        h = Hop(gateway_of(rt.dst), rt.src[0], rt.src[1], rt.dst[0], rt.dst[1],
+        h = Hop(gateway_of(rt.dst, rt.src[0]), rt.src[0], rt.src[1], rt.dst[0], rt.dst[1],
                 dst_id=(m.id_text if m else (f"0x{rt.row.dst_id:X}" if rt.row.dst_id is not None else "")),
                 kind=rt.kind, rows=[rt.row.label], external=rt.external, parent=parent,
                 signals=[rt.signal] if rt.kind == routing_table.SIGNAL else [])
@@ -595,15 +598,26 @@ def _receivers(m: dbcread.Message, signals: list[str] | None = None) -> list[str
     return sorted({r for s in m.signals if s.name in want for r in s.receivers})
 
 
+def _is_copy(m: dbcread.Message, x: dbcread.Message) -> bool:
+    """*m* on one bus looks like a copy of *x* on another: the same CAN id and the same name, or renamed with the same
+    signals. A CAN id is unique per bus only: another message with that id on another bus is no copy."""
+    if m.can_id != x.can_id or m.extended != x.extended:
+        return False
+    if m.name.lower() == x.name.lower():
+        return True
+    sigs = {s.name for s in m.signals}
+    return bool(sigs) and sigs == {s.name for s in x.signals}
+
+
 def _same_id(rep: FlowReport, bus: Bus, m: dbcread.Message, gwset: set) -> tuple | None:
-    """Source of a gateway message without a table row: the message with the same CAN id that a node other than the
-    gateway sends on another bus (the same name first); None when there is none."""
+    """Source of a gateway message without a table row: the message a node other than the gateway sends on another
+    bus that this one is a copy of (the same name first); None when there is none."""
     hits = []
     for b in rep.buses:
         if b is bus:
             continue
         for x in b.db.messages:
-            if x.can_id == m.can_id and x.extended == m.extended and any(s not in gwset for s in x.senders):
+            if _is_copy(m, x) and any(s not in gwset for s in x.senders):
                 hits.append((x.name != m.name, b.name, x.name))
     if not hits:
         return None
