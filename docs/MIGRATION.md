@@ -25,7 +25,7 @@ line (mục 6). Trên cùng cửa sổ: *New*, *Open…*, *Save*, **Excel report
 |---|---|
 | **DBC của mạng cũ**, mỗi bus một file | Tên bus = attribute `DBName` của file (không có thì lấy tên file). Hai file cùng một bus: chỉ dùng file đầu, báo lỗi. |
 | **Routing table của gateway cũ** (`.xlsx` / `.csv`) | Cùng format với routing table của tool gateway: mỗi dòng route một message (Routing Type 0) hoặc một signal (1) từ network đánh dấu `S` sang các network đánh dấu `D`. |
-| **Tên node gateway** trong DBC | Để trống thì tool tự đoán: ở mỗi bus, node gửi nhiều message đích của routing table nhất; không có routing table thì lấy node có trong nhiều file DBC nhất. Nhập tay nếu đoán sai. Nhiều tên thì ngăn bằng dấu phẩy. |
+| **Tên node gateway** trong DBC | Để trống thì tool tự đoán: ở mỗi bus, node gửi nhiều message đích của routing table nhất. Bus mà routing table không route gì tới (thường là bus chẩn đoán): node gửi trên bus đó nhiều bản copy nhất (cùng CAN ID) của message mà node khác gửi trên bus khác. Không có routing table thì lấy node có trong nhiều file DBC nhất. Gateway có thể mang tên khác nhau ở mỗi DBC: cột *Gateway* của danh sách DBC cho thấy tên ở từng bus. Nhập tay nếu đoán sai. Nhiều tên thì ngăn bằng dấu phẩy. |
 
 **Cột network của routing table ↔ bus:** tool ghép theo tên (bỏ qua hoa/thường, `_`, `-`). Ví dụ bus `Chassis_CAN` tự
 ghép với cột `ChassisCAN`. Tên khác hẳn (bus `PowerCAN`, cột `PwrCAN`) thì **double-click cột *Table column*** của
@@ -45,7 +45,7 @@ Một *message instance* là một message trên một bus.
 | Node khác gateway gửi | **Bắt đầu một đường đi** (node gửi gốc @ bus). |
 | Gateway gửi, có dòng **route message** trỏ tới | Bản copy: là một **bước route** (hop) của message nguồn, không phải message riêng. |
 | Gateway gửi, có dòng **route signal** trỏ tới | Signal đó là một hop của message nguồn. Signal không dòng nào route tới là **signal riêng của gateway**: thành một đường đi bắt đầu từ gateway. |
-| Gateway gửi, **không có dòng nào**, nhưng một node khác gửi **cùng CAN ID** trên bus khác | Coi như route từ bus đó (hop *same CAN id*) và **báo lỗi: routing table thiếu dòng**. |
+| Gateway gửi, **không có dòng nào**, nhưng một node khác gửi **cùng CAN ID** trên bus khác | Coi như route từ bus đó (hop *same CAN id*) và **báo lỗi: routing table thiếu dòng**. Message chẩn đoán / XCP thì chỉ ghi chú, không báo lỗi: route chẩn đoán thường cấu hình riêng, không nằm trong routing table. Message NM không bao giờ được coi là route. |
 | Gateway gửi, không có dòng nào, không có CAN ID trùng | **Message riêng của gateway** (Type `… (gateway)`). |
 | Dòng routing table có nguồn là network không có DBC (LIN …) | Đường đi bắt đầu từ network đó. |
 
@@ -64,7 +64,8 @@ Thêm vài quy tắc:
 - **Phải, Message flow:** mỗi message một dòng: CAN ID, tên, Type, *From* (node @ bus), *Routed by the gateway*
   (`gateway: bus nguồn -> bus đích [as tên mới] [(signals …)]`), *To* (node @ bus), lỗi/ghi chú.
   - Mở dòng (▸) để xem từng nơi nhận: trực tiếp (*direct*) hay qua những hop nào.
-  - Màu: xanh = gateway route; đỏ = có lỗi.
+  - Màu: xanh = gateway route; đỏ = có lỗi. **Click một dòng**: lỗi và ghi chú của message đó hiện đầy đủ ở dưới
+    danh sách (cũng ở cột *Problem / note* bên phải và sheet *Problems* của báo cáo Excel).
   - Ô tìm kiếm và ô chọn hiển thị: tất cả / gateway route / chỉ trên bus của nó / message riêng của gateway / từ
     LIN/Ethernet / có lỗi.
 
@@ -163,7 +164,8 @@ Ethernet node, lệnh in thêm phần mạng mới (mỗi Ethernet node làm gì
 | `bus X: no network column of the routing table found` | Double-click *Table column* của bus X để chọn cột (hoặc `--column X=COL`). |
 | `network X: no DBC file (n row(s) use it)` | Thêm DBC của bus X, hoặc ghép cột X cho bus có tên khác. |
 | `routing table row N: message M is not in the DBC file of bus B` | Tên message hoặc CAN ID trong routing table không khớp DBC. Tool tìm theo tên, rồi theo CAN ID nếu ID đó chỉ có một message. |
-| `the gateway sends M (0x…) on B but the routing table has no row for it` | Routing table thiếu dòng. Tool coi như route từ bus có cùng CAN ID; kiểm tra lại routing table. |
+| `the gateway sends M (0x…) on B but the routing table has no row for it` | Routing table thiếu dòng. Tool coi như route từ bus có cùng CAN ID; kiểm tra lại routing table. Nếu B là bus của một node gateway chưa được nhận ra (ví dụ gateway mang tên khác ở bus đó), nhập tên đó vào ô gateway. |
+| Một node của gateway hiện như ECU thường (trong *To* hoặc *From*) | Gateway mang tên khác ở bus đó và tool không đoán ra: nhập đủ mọi tên của gateway vào ô gateway, ngăn bằng dấu phẩy. |
 | `No gateway node` / `… is in none of the DBC files` | Nhập đúng tên node gateway trong DBC. |
 | `CAN bus X: choose the Ethernet node it belongs to` | Tab 2: double-click *Ethernet node* của bus X (hoặc *Remove* bus nếu bus cũ bị giải tán). |
 | `… has no place` | Node chưa có chỗ (bus cũ của nó đã bị bỏ, hoặc chưa có HPC cho gateway cũ): right-click node trong tab 2. |
