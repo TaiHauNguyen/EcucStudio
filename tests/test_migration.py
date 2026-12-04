@@ -166,7 +166,7 @@ class DiagBusTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
-        a = _dbc(os.path.join(cls.tmp, "a.dbc"), "BusA", ["Ecu1", "Ecu2", "GW_A"], [
+        a = _dbc(os.path.join(cls.tmp, "a.dbc"), "BusA", ["Ecu1", "Ecu2", "GW_A", "Tester"], [
             (0x100, "Ecu1Status", "Ecu1", "Ecu2"), (0x200, "GwInfo", "GW_A", "Ecu1"),
             (0x6A0, "Ecu1_DiagReq", "GW_A", "Ecu1"), (0x6A8, "Ecu1_DiagResp", "Ecu1", "GW_A"),
             (0x6A9, "Ecu2_DiagResp", "Ecu2", "GW_A"), (0x500, "NM_Ecu1", "Ecu1", "Ecu2")])
@@ -210,6 +210,18 @@ class DiagBusTest(unittest.TestCase):
         f = self.f[("DiagBus", "GwOwnStatus")]
         self.assertEqual((f.own, f.hops, f.problems), (True, [], []))
         self.assertEqual([h.text for h in self.f[("BusA", "Ecu1Status")].hops], ["GW_A: BusA -> Lin1"])
+
+    def test_no_place_on_one_bus(self):
+        """A node on two old buses, one of them removed from the new network: its place text starts with the
+        problem, so the row is red."""
+        cfg = MigrationConfig(ethernet=[EthNode("Hpc", "hpc"), EthNode("Zone")])
+        olds = tobe.old_bus_names(self.rep)
+        cfg.materialize(olds)
+        for b in cfg.can_buses:
+            b.ecu = "Zone"
+        cfg.remove_bus("DiagBus", olds)
+        row = next(r for r in tobe.node_rows(cfg, self.rep) if r[0] == "Tester")
+        self.assertEqual(row[4], "? (no new bus is made from DiagBus) / BusA (Zone)")
 
     def test_nm_never_routed(self):
         """An NM message of the gateway with the CAN id of another node's NM message is the gateway's own."""

@@ -172,6 +172,6 @@ Ethernet node, lệnh in thêm phần mạng mới (mỗi Ethernet node làm gì
 | Một node của gateway hiện như ECU thường (trong *To* hoặc *From*) | Gateway mang tên khác ở bus đó và tool không đoán ra: nhập đủ mọi tên của gateway vào ô gateway, ngăn bằng dấu phẩy. |
 | `No gateway node` / `… is in none of the DBC files` | Nhập đúng tên node gateway trong DBC. |
 | `CAN bus X: choose the Ethernet node it belongs to` | Tab 2: double-click *Ethernet node* của bus X (hoặc *Remove* bus nếu bus cũ bị giải tán). |
-| `… has no place` | Node chưa có chỗ (bus cũ của nó đã bị bỏ, hoặc chưa có HPC cho gateway cũ): right-click node trong tab 2. |
+| `… has no place` | Node chưa có chỗ (bus cũ của nó đã bị bỏ, hoặc chưa có HPC cho gateway cũ): right-click node trong tab 2. Node nằm trên nhiều bus cũ (ví dụ node giữ chỗ có trong mọi DBC) chỉ cần một bus cũ bị bỏ là không có chỗ ở bus đó: *Ignore for now* nếu nó không phải ECU thật. |
 | `CAN id 0x… twice on X` | Hai message cùng CAN ID trên bus mới X: chuyển một node sang bus khác, hoặc đổi CAN ID trong DBC. |
 | `… comes from the classic CAN bus …: on the CAN FD bus … it must tolerate CAN FD frames` | Kiểm tra phần cứng của node đó (CAN FD tolerant), hoặc để node trên bus classic. |
