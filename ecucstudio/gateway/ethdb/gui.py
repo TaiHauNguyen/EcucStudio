@@ -24,8 +24,8 @@ from ...gui.widgets import FilterEntry
 from .. import nodes as eth_nodes
 from ..base import SCHEMAS
 from .config import EthDbConfig, EthDbNode
-from .planner import (RX, TX, Source, dbc_ecu, from_table, make_plan, next_address, nodes_from_dbc, search,
-                      suggest_members)
+from .planner import (RX, TX, Source, collection_text, dbc_ecu, from_table, make_plan, next_address,
+                      nodes_from_dbc, search, suggest_members)
 from .writer import generate
 
 TITLE = "ETH Database"
@@ -510,8 +510,13 @@ class EthDbWindow:
         self.filter.pack(side="left")
         self.summary = ttk.Label(bar, text="", foreground="#555555")
         self.summary.pack(side="left", padx=10)
+        # SoAd PDU collection (nPdu) of the PDUs the ECU sends, per receiving ECU
+        self.collect = ttk.Label(mf, text="", foreground="#2e7d32")
+        self.collect.bind("<Configure>", lambda e: self.collect.configure(wraplength=max(200, e.width - 10)))
+        self.collect.pack(fill="x", pady=(4, 0))
         self.hint = ttk.Label(mf, text="Click the box: on / off.  Double-click From ECU / To ECU: choose the sending / "
-                                       "receiving ECUs; Header id: change it; ETH send: collect / at once.  * = set by "
+                                       "receiving ECUs; Header id: change it; ETH send (TX): collect / at once.  "
+                                       "* = set by "
                                        "hand.  Gray: not possible or internal (see Note).", foreground=GRAY)
         self.hint.pack(fill="x", pady=(4, 2))
         self.errors = ttk.Label(mf, text="", foreground=RED)        # shown only when the plan has errors
@@ -1074,6 +1079,7 @@ class EthDbWindow:
             self._show_found([], target)
             self.summary.configure(text="Add the DBC files." if self.src is None else "Select an ECU.",
                                    foreground="#555555")
+            self.collect.configure(text="")
             return
         flt = self.filter.get_text().strip().lower()
         hits = search(self.src, flt) if flt and self.src is not None else []
@@ -1082,9 +1088,10 @@ class EthDbWindow:
             if h.signal and h.signal not in by_signal.setdefault(h.message, []):
                 by_signal[h.message].append(h.signal)
         shown = set()
+        collecting = self.cfg.collection.enabled
         for r in p.rows:
             m = r.message
-            if flt and flt not in f"{r.name} {r.bus} {m.id_text} {r.from_text} {r.to_text}".lower() \
+            if flt and flt not in f"{r.name} {r.bus} {m.id_text} {r.from_text} {r.to_text} {r.eth_send}".lower() \
                     and r.name not in by_signal:
                 continue
             shown.add(r.name)
@@ -1096,7 +1103,8 @@ class EthDbWindow:
             tag = "na" if r.blocked else "error" if r.clash else "" if r.enabled else "off"
             hid = "" if r.blocked else r.header_text + (" *" if r.name in self.cfg.header_ids else "")
             r_from, r_to = self.cfg.route(r.name)
-            send = r.eth_send + (" *" if r.name in self.cfg.eth_send else "") if r.eth_send else ""
+            send = r.eth_send + (" *" if r.name in self.cfg.eth_send else "") if r.eth_send else \
+                "by sender" if collecting and r.direction == RX and not r.blocked else ""
             tv.insert("", "end", iid=r.name, values=(on, r.direction, _with_signals(r.name, by_signal, flt),
                                                      r.from_text + (" *" if r_from else ""),
                                                      r.to_text + (" *" if r_to else ""), r.bus,
@@ -1125,7 +1133,10 @@ class EthDbWindow:
                f"{sum(bool(r.blocked) for r in p.rows)} not possible, {len(p.internal)} internal")
         if flt:
             txt = f"{len(shown)} shown; " + txt
+        if collecting:
+            txt += f", {sum(r.eth_send == 'collect' for r in on)} TX collected"
         self.summary.configure(text=txt, foreground="#555555")
+        self.collect.configure(text=collection_text(p), foreground="#2e7d32" if collecting else GRAY)
 
     def _signal_mark(self, r, signal: str) -> str:
         """*signal* of RX message r, marked when no DBC node of the ECU receives it (no Com signal, as in the DBC

@@ -60,8 +60,10 @@ Làm theo thứ tự:
    - **Double-click ô From ECU** để chọn ECU gửi, **ô To ECU** để chọn các ECU nhận, bằng tay — xem
      [Chọn ECU gửi / nhận](#chọn-ecu-gửi--nhận-bằng-tay).
    - **Double-click ô Header id** để đổi header id (để trống = CAN id).
-   - Cột **ETH send** (khi bật gom PDU): `collect` / `immediate`; double-click đổi qua lại, chuột phải
-     *ETH send: collect / at once / automatic* — xem [Gom PDU](#gom-nhiều-pdu-trong-một-gói-udp-pdu-collection).
+   - Cột **ETH send** (khi bật gom PDU): dòng TX `collect` / `immediate`; double-click đổi qua lại, chuột phải
+     *ETH send: collect / at once / automatic*. Dòng RX ghi `by sender`: ECU gửi gom, ECU này chỉ tách theo header id.
+     Dòng xanh dưới ô tìm kiếm tóm tắt việc gom của ECU đang chọn — xem
+     [Gom PDU](#gom-nhiều-pdu-trong-một-gói-udp-pdu-collection).
    - **Ô tìm kiếm** (trên bảng): gõ một phần tên **message hoặc signal** (không phân biệt hoa thường). Message chứa
      signal khớp hiện `Message ▸ Signal`; signal của dòng RX mà không node nào của ECU nhận thì cột Note ghi
      *not received by <ECU>: no Com signal*. Kết quả có trong DBC nhưng không phải message của ECU đang chọn hiện ở
@@ -176,7 +178,18 @@ UDP payload: [header ID 1][len 1][data 1][header ID 2][len 2][data 2] ...
 | collect every PDU / send at once … cycle ≤ ms | gom tất cả, hoặc gửi ngay message event và message có chu kỳ ≤ X ms | gom tất cả |
 
 Từng message: cột **ETH send** (double-click) hoặc chuột phải → *ETH send: collect / at once / automatic* (dấu `*` =
-chọn tay, lưu trong `eth_send`). Generate ghi vào log ước lượng số datagram / giây tới từng ECU (1:1 và khi gom).
+chọn tay, lưu trong `eth_send`). Gõ `collect` / `immediate` vào ô tìm kiếm để lọc theo cột này.
+
+Trên bảng message luôn có một dòng (xanh khi bật, xám khi tắt), ví dụ:
+
+```
+SoAd PDU collection of BodyCtrl (timeout 5 ms, buffer 1024 bytes): to SeatCtrl 5 collected + 0 at once,
+~40 -> ~40 datagrams/s; to ChassisCtrl ... RX: packed by the sending ECU, unpacked here by header id.
+```
+
+= với từng ECU nhận: số PDU gom / gửi ngay, ước lượng datagram / giây khi gửi 1:1 và khi gom (message có chu kỳ).
+Dòng tóm tắt bên cạnh ô tìm kiếm thêm `N TX collected`. Generate cũng ghi các dòng này vào log. Việc gom chỉ cấu hình
+ở **ECU gửi**: message RX được gom hay không là do file / project của ECU gửi.
 
 File được ghi thêm (như tool gateway, DaVinci tự sinh SoAd):
 

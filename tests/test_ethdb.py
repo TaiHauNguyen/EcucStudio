@@ -15,7 +15,7 @@ from lxml import etree
 from ecucstudio.gateway.base import Base
 from ecucstudio.gateway.ethdb import EthDbConfig, EthDbNode, generate, make_plan
 from ecucstudio.gateway.ethdb import vlc
-from ecucstudio.gateway.ethdb.planner import RX, TX, Source, nodes_from_dbc, suggest_members
+from ecucstudio.gateway.ethdb.planner import RX, TX, Source, collection_text, nodes_from_dbc, suggest_members
 
 try:
     import cantools  # noqa: F401
@@ -490,6 +490,15 @@ class FromToTest(unittest.TestCase):
         self.assertEqual(rows["LightFd"].eth_send, "immediate")                  # cycle 50 ms <= 50 ms
         self.assertEqual(rows["BrakeInfo"].eth_send, "")                         # RX: nothing to collect
         self.assertTrue(any(i.startswith("PDU collection to SeatCtrl") for i in plan.infos), plan.infos)
+        text = collection_text(plan)           # the line of the window
+        self.assertIn("SoAd PDU collection of BodyCtrl", text)
+        self.assertIn("to SeatCtrl", text)
+        self.assertIn("collected +", text)
+        self.assertIn("RX: packed by the sending ECU", text)
+        cfg.collection.enabled = False
+        plan, _rows = self.rows(cfg, "BodyCtrl")
+        self.assertTrue(collection_text(plan).startswith("SoAd PDU collection: off"))
+        cfg.collection.enabled = True
         cfg.collection.buffer = 10
         plan, _rows = self.rows(cfg, "BodyCtrl")
         self.assertTrue(any("smaller than the largest PDU" in e for e in plan.errors))
