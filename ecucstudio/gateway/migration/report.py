@@ -1,0 +1,71 @@
+"""Excel report of the message flow of the old network (asis.FlowReport).
+
+Sheets: Summary, Message flow (one row per message), Paths (one row per destination node), Problems, Buses,
+Table networks. Every sheet has a header row with a filter and frozen panes.
+"""
+from __future__ import annotations
+
+import datetime
+import os
+
+from . import asis
+
+_WIDTH = {"CAN ID": 11, "Message": 30, "Type": 12, "From node": 18, "From bus": 14, "Routed by the gateway": 60,
+          "To (node @ bus)": 60, "Cycle ms": 9, "Length": 8, "Table rows": 16, "Problems": 60, "Note": 50,
+          "Via": 60, "To node": 18, "To bus": 14, "Message on that bus": 30, "Signals": 30, "Routing": 16,
+          "Bus": 16, "DBC file": 60, "Routing table column": 20, "Gateway node": 16, "Nodes": 8, "Messages": 10,
+          "CAN FD": 8, "Baudrate": 10, "Network column": 18, "Kind": 10, "Bus (DBC file)": 16, "Rows as source": 14,
+          "Rows as destination": 18, "Where": 34, "Problem": 110, "Item": 34, "Value": 110}
+
+
+def write_xlsx(rep: asis.FlowReport, path: str, inputs: dict | None = None) -> str:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+    except ImportError as exc:      # pragma: no cover - depends on the installation
+        raise RuntimeError("Writing the Excel report needs the 'openpyxl' package: pip install openpyxl") from exc
+    wb = Workbook()
+    head_font, head_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F5FA8")
+    red = Font(color="C62828")
+
+    def sheet(title, columns, rows, first=False, problem_col=None):
+        ws = wb.active if first else wb.create_sheet()
+        ws.title = title
+        ws.append(list(columns))
+        for c in ws[1]:
+            c.font, c.fill = head_font, head_fill
+            c.alignment = Alignment(vertical="center")
+        for r in rows:
+            ws.append([("" if v is None else v) for v in r])
+            if problem_col is not None and r[problem_col]:
+                for c in ws[ws.max_row]:
+                    c.font = red
+        for i, name in enumerate(columns, start=1):
+            ws.column_dimensions[ws.cell(1, i).column_letter].width = _WIDTH.get(name, 16)
+        ws.freeze_panes = "A2"
+        if rows:
+            ws.auto_filter.ref = ws.dimensions
+        return ws
+
+    c = rep.counts()
+    info = [("Created", datetime.datetime.now().strftime("%Y-%m-%d %H:%M")),
+            ("Messages (flows)", c["messages"]), ("Routed by the gateway", c["routed"]),
+            ("Only on their bus", c["local"]), ("From the gateway itself", c["gateway"]),
+            ("From a network without DBC (LIN, Ethernet)", c["external"]), ("Problems", c["problems"]),
+            ("Gateway node(s)", ", ".join(rep.gateways) + (" (guessed)" if rep.gateways_guessed else ""))]
+    for k, v in (inputs or {}).items():
+        info.append((k, v))
+    if rep.table is not None:
+        info.append(("Routing table", f"{rep.table.path}" + (f" (sheet {rep.table.sheet})" if rep.table.sheet
+                                                               else "") + f", {len(rep.table.rows)} rows"))
+    info += [("Info", i) for i in rep.infos]
+    sheet("Summary", ("Item", "Value"), info, first=True)
+    sheet("Message flow", asis.FLOW_COLUMNS, asis.flow_rows(rep), problem_col=asis.FLOW_COLUMNS.index("Problems"))
+    sheet("Paths", asis.PATH_COLUMNS, asis.path_rows(rep))
+    sheet("Problems", ("Where", "Problem"), asis.problem_rows(rep))
+    sheet("Buses", asis.BUS_COLUMNS, asis.bus_rows(rep))
+    if rep.networks:
+        sheet("Table networks", asis.NETWORK_COLUMNS, asis.network_rows(rep))
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    wb.save(path)
+    return os.path.abspath(path)

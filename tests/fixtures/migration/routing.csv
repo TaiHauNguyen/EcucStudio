@@ -1,0 +1,9 @@
+;Signal name;Src Message/PDU name;Src Protocol (CAN/Ethernet/LIN);Receive CAN Container PduID(Hex)/ ETH Pdu ID (Hex);Routing Type (Signal = 1, Message = 0);HW-Accelerator (LLCE/PFE) (Yes = 1, No = 0);BodyLIN1;PwrCAN;BodyCAN;ChassisCAN;InfoCAN;Spare_ETH;Dest Signal name;Dest Message/PDU name;Dest Protocol (CAN/Ethernet/LIN);Transmit CAN Container PduID(Hex)/ ETH Pdu ID (Hex)
+1;;BattState;CAN_FD;0x100;0;1;;S;D;;D;;;BattState;CAN_FD;0x100
+2;BrakePressed;BrakeInfo;CAN_FD;0x200;1;0;;D;;S;;;BrakePressed;PwrToGw;CAN_FD;0x130
+3;;SteerAngle;CAN_FD;0x210;0;1;;;;S;D;;;SteerAngle;CAN_FD;0x210
+4;;SteerAngle;CAN_FD;0x210;0;1;;;D;;S;;;SteerAngle;CAN_HS;0x210
+5;DoorOpen;DoorState;CAN_HS;0x300;1;0;;;S;;D;;DoorOpen;GwBodyInfo;CAN_FD;0x400
+6;DoorLocked;DoorState;CAN_HS;0x300;1;0;;;S;;D;;DoorLocked;GwBodyInfo;CAN_FD;0x400
+7;SwPos;LinSwitch;LIN;0x21;1;0;S;;D;;;;SwPos;BodyLinInfo;CAN_HS;0x320
+8;;GhostMsg;CAN_FD;0x555;0;0;;;;S;D;;;GhostMsg;CAN_FD;0x555
