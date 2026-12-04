@@ -4,7 +4,7 @@ import shutil
 import tempfile
 import unittest
 
-from ecucstudio.gateway.dbcmerge import core
+from ecucstudio.gateway.dbcmerge import core, move
 from ecucstudio.gateway.dbcmerge.config import MergeConfig
 
 try:
@@ -337,6 +337,58 @@ class MoveTest(unittest.TestCase):
         self.assertNotIn("NM_Dash", text)
         self.assertIn('BA_ "NmAsrNode" BU_ Zone 1;', text)
         self.assertEqual(text.count('BU_ Zone 1;'), 1)
+
+    def _bus_files(self):
+        """The gateway is one ECU named per bus (Hub_L / Hub_B); a dummy node is in both files."""
+        old_bus, new_bus = os.path.join(self.tmp, "old_bus.dbc"), os.path.join(self.tmp, "new_bus.dbc")
+        sig = ' : 0|8@1+ (1,0) [0|255] "" '
+        with open(old_bus, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write('VERSION ""\n\nBS_:\n\nBU_: Audio Hub_L Mirror DummyNode\n\n'
+                     f'BO_ 100 HubToMirror: 1 Hub_L\n SG_ A{sig}Mirror,Audio\n\n'
+                     f'BO_ 101 AudioToMirror: 1 Audio\n SG_ B{sig}Mirror\n\n'
+                     f'BO_ 102 MirrorStatus: 1 Mirror\n SG_ C{sig}Hub_L\n\n'
+                     f'BO_ 103 MirrorToBody: 1 Mirror\n SG_ D{sig}Hub_L\n\n'
+                     f'BO_ 104 AudioToHub: 1 Audio\n SG_ E{sig}Hub_L\n\n'
+                     f'BO_ 105 FromDummy: 1 DummyNode\n SG_ F{sig}Mirror\n')
+        with open(new_bus, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write('VERSION ""\n\nBS_:\n\nBU_: Hub_B Body DummyNode\n\n'
+                     f'BO_ 200 BodyInfo: 1 Body\n SG_ G{sig}Hub_B\n\n'
+                     f'BO_ 103 MirrorToBody: 1 Hub_B\n SG_ D{sig}Body\n')
+        return old_bus, new_bus
+
+    def test_gateway_named_per_bus(self):
+        old_bus, new_bus = self._bus_files()
+        out = os.path.join(self.tmp, "out")
+        plan = core.make_plan([old_bus, new_bus], {}, output_dir=out, moves={"Mirror": new_bus})
+        b = plan.dbcs[1]
+        self.assertIn("replaced by the gateway Hub_B (Hub_L on the old channel)", b.infos[0])
+        self.assertNotIn("AudioToHub", b.moved)
+        res = core.write_all(plan)
+        with open(res[1].output, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("BU_: Hub_B Body DummyNode Mirror\n", text)
+        self.assertIn('BO_ 100 HubToMirror: 1 Hub_B\n SG_ A : 0|8@1+ (1,0) [0|255] "" Mirror\n', text)
+        self.assertIn("BO_ 101 AudioToMirror: 1 Hub_B\n", text)
+        self.assertIn("BO_ 105 FromDummy: 1 Hub_B\n", text)                # dummy node: not the gateway
+        self.assertIn('BO_ 102 MirrorStatus: 1 Mirror\n SG_ C : 0|8@1+ (1,0) [0|255] "" Hub_B\n', text)
+        # routed to the new channel by the gateway: now sent by Mirror, the gateway does not need it any more
+        self.assertIn('BO_ 103 MirrorToBody: 1 Mirror\n SG_ D : 0|8@1+ (1,0) [0|255] "" Body\n', text)
+        self.assertNotIn("Hub_L", text)
+        # the gateway chosen by hand (either name), or kept names
+        for setting in ("Hub_B", "Hub_L"):
+            p = core.make_plan([old_bus, new_bus], {}, output_dir=out, moves={"Mirror": new_bus}, gateway=setting)
+            self.assertIn("gateway Hub_B (Hub_L on the old channel) (Options)", p.dbcs[1].infos[0])
+        p = core.make_plan([old_bus, new_bus], {}, output_dir=out, moves={"Mirror": new_bus}, gateway="*")
+        self.assertEqual(p.dbcs[1].message("HubToMirror").new_senders, ["Hub_L"])
+
+    def test_gateway_pairs(self):
+        pairs = move.gateway_pairs
+        self.assertEqual(pairs(["A", "Gw"], ["Gw", "B"], {}, {}), ([("Gw", "Gw")], "the node in both files"))
+        self.assertEqual(pairs(["A", "DummyNode"], ["DummyNode"], {}, {})[0], [])
+        self.assertEqual(pairs(["Hub_L", "X"], ["Hub_B", "Y"], {"X": "Ctl"}, {"Y": "Ctl"}),
+                         ([("X", "Y")], "same ECU attribute"))
+        self.assertEqual(pairs(["Hub_L", "Mirror_R"], ["Hub_B", "Mirror_L"], {}, {}, moved={"Mirror_R"})[0],
+                         [("Hub_L", "Hub_B")])
 
     @unittest.skipUnless(HAVE_CANTOOLS, "cantools not installed")
     def test_cantools_reads_the_moved_file(self):

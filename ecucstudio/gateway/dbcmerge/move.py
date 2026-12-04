@@ -26,6 +26,7 @@ from . import core
 
 ORIGINAL = "*"                      # gateway setting: keep the original node names on the new channel
 GW_NAME = re.compile(r"(^|_)(gw|gtw|gwy|gateway)($|_)|^x?gw", re.I)
+DUMMY_NAME = re.compile(r"dummy|vector__xxx", re.I)
 ORDER = ("BO_", "BO_TX_BU_", "EV_", "CM_", "BA_DEF_", "BA_DEF_REL_", "BA_DEF_DEF_", "BA_DEF_DEF_REL_", "BA_",
          "BA_REL_", "VAL_", "SIG_GROUP_", "SIG_VALTYPE_", "SG_MUL_VAL_")
 _DEF = re.compile(r'BA_DEF_\s+(BU_|BO_|SG_|EV_)?\s*"(\w+)"\s+(\w+)\s*(.*?)\s*;', re.S)
@@ -132,22 +133,69 @@ def _messages(segs) -> dict:
     return out
 
 
-def _gateway(setting: str, s_nodes, t_nodes, moved) -> tuple[str, str]:
-    """(gateway node or '', why) between a source and the target."""
+def _ecu_attributes(segs) -> dict:
+    """node -> its "ECU" attribute."""
+    out = {}
+    for s in segs:
+        m = core._BA_BU.match(s.text) if s.kind == "STMT" and s.word == "BA_" else None
+        if m and m.group(2) == core.ECU_ATTRIBUTE and m.group(5).strip().strip('"'):
+            out[m.group(3)] = m.group(5).strip().strip('"')
+    return out
+
+
+def _stem(node: str) -> str:
+    """Name of a node without its last '_' part: an ECU named per bus (Hub_L, Hub_B -> Hub)."""
+    return node.rsplit("_", 1)[0] if "_" in node else node
+
+
+def gateway_pairs(s_nodes, t_nodes, s_ecu: dict, t_ecu: dict, moved=()) -> tuple[list[tuple[str, str]], str]:
+    """(node of the source, node of the target) that are one ECU on both channels, and how they were found: the
+    same node name, else the same "ECU" attribute, else the same name before the last '_'. Dummy nodes do not
+    count."""
+    def ok(n):
+        return n not in moved and n not in core.DUMMIES and not DUMMY_NAME.search(n)
+    s_ok, t_ok = [n for n in s_nodes if ok(n)], [n for n in t_nodes if ok(n)]
+    same = [(n, n) for n in s_ok if n in t_ok]
+    if same:
+        return same, "the node in both files"
+    by_ecu = [(a, b) for a in s_ok for b in t_ok if s_ecu.get(a) and s_ecu.get(a) == t_ecu.get(b)]
+    if by_ecu:
+        return by_ecu, f"same {core.ECU_ATTRIBUTE} attribute"
+    by_stem = [(a, b) for a in s_ok for b in t_ok if ("_" in a or "_" in b) and _stem(a) == _stem(b)]
+    return by_stem, "same name before the last _"
+
+
+def _gateway(setting: str, s_nodes, t_nodes, s_ecu, t_ecu, moved) -> tuple[str, str, str]:
+    """(gateway node in the source or '', gateway node in the target or '', why) between a source and the
+    target."""
     if setting == ORIGINAL:
-        return "", "the other nodes keep their names (Options)"
+        return "", "", "the other nodes keep their names (Options)"
+    pairs, how = gateway_pairs(s_nodes, t_nodes, s_ecu, t_ecu, moved)
     if setting:
-        return setting, f"the other nodes are replaced by the gateway {setting} (Options)"
-    both = [n for n in s_nodes if n in t_nodes and n not in moved and n not in core.DUMMIES]
-    if len(both) > 1:
-        named = [n for n in both if GW_NAME.search(n)]
-        both = named if len(named) == 1 else both
-    if len(both) == 1:
-        return both[0], f"the other nodes are replaced by the gateway {both[0]} (the node in both files)"
-    if both:
-        return "", (f"the other nodes keep their names ({', '.join(both)} are in both files: choose the gateway "
-                    "in Options)")
-    return "", "the other nodes keep their names (no node is in both files)"
+        def mate(nodes, ecu, other_ecu):          # the same ECU on the other channel
+            return next((n for n in nodes if n not in moved and n != setting and (
+                (ecu.get(n) and ecu.get(n) == other_ecu.get(setting)) or _stem(n) == _stem(setting))), "")
+        if setting in s_nodes and setting in t_nodes:
+            s_gw = t_gw = setting
+        elif setting in t_nodes:
+            s_gw, t_gw = mate(s_nodes, s_ecu, t_ecu), setting
+        elif setting in s_nodes:
+            s_gw, t_gw = setting, mate(t_nodes, t_ecu, s_ecu) or setting
+        else:
+            s_gw, t_gw = "", setting
+        return s_gw, t_gw, (f"the other nodes are replaced by the gateway {t_gw}"
+                            + (f" ({s_gw} on the old channel)" if s_gw and s_gw != t_gw else "") + " (Options)")
+    if len(pairs) > 1:
+        named = [p for p in pairs if GW_NAME.search(p[1]) or GW_NAME.search(p[0])]
+        pairs = named if len(named) == 1 else pairs
+    if len(pairs) == 1:
+        s_gw, t_gw = pairs[0]
+        return s_gw, t_gw, (f"the other nodes are replaced by the gateway {t_gw}"
+                            + (f" ({s_gw} on the old channel)" if s_gw != t_gw else "") + f" ({how})")
+    if pairs:
+        text = ", ".join(a if a == b else f"{a} / {b}" for a, b in pairs)
+        return "", "", f"the other nodes keep their names ({text}: several gateways, choose one in Options)"
+    return "", "", "the other nodes keep their names (no gateway found: choose one in Options)"
 
 
 def move_into(target: core.DbcText, sources: list[core.DbcText], nodes: list[str], gateway: str = "",
@@ -161,6 +209,7 @@ def move_into(target: core.DbcText, sources: list[core.DbcText], nodes: list[str
     t_msgs = _messages(tsegs)
     t_ids = {m.raw_id: m.name for m in t_msgs.values()}
     t_defs = _defs(tsegs)
+    t_ecu = _ecu_attributes(tsegs)
     # NM nodes of the target (senders and receivers of its NM messages): a moved NM message is received by them
     # (the Vector DBC converter refuses a node without CAN NM that receives an NM message)
     t_nm = [m for m in t_msgs.values() if m.raw_id in core._message_flags(tsegs)]
@@ -231,9 +280,9 @@ def move_into(target: core.DbcText, sources: list[core.DbcText], nodes: list[str
         here = [n for n in nodes if n in s_nodes]
         if not here:
             continue
-        gw, why = _gateway(gateway, s_nodes, t_nodes, moved)
-        if gateway and gateway != ORIGINAL and gateway not in s_nodes:
-            res.warnings.append(f"{sname}: the gateway {gateway} is not a node of the file")
+        sgw, gw, why = _gateway(gateway, s_nodes, t_nodes, _ecu_attributes(ssegs), t_ecu, moved)
+        if gateway and gateway != ORIGINAL and gateway not in s_nodes and gateway not in t_nodes:
+            res.warnings.append(f"the gateway {gateway} is a node of neither {sname} nor {tname}")
         s_defs = _defs(ssegs)
         nm_ids = core._message_flags(ssegs)
         n_moved = n_kept = 0
@@ -251,7 +300,7 @@ def move_into(target: core.DbcText, sources: list[core.DbcText], nodes: list[str
                 others = [r for r in rs if r not in moved]
                 if not gw:
                     out += others
-                elif any(r != gw for r in others) or (gw in others and not routed_by_gw):
+                elif any(r != sgw for r in others) or (sgw and sgw in others and not routed_by_gw):
                     out.append(gw)
             return core._uniq(out)
 
