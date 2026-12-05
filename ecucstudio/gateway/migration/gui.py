@@ -287,7 +287,7 @@ class MigrationWindow:
         bar = ttk.Frame(mf)
         bar.pack(fill="x")
         self.filter = FilterEntry(bar, on_change=lambda _t: self.show_flows(), width=30,
-                                  placeholder="<Search message / node / bus / id>")
+                                  placeholder="<Search message / signal / node / bus / id>")
         self.filter.pack(side="left")
         self.show_var = tk.StringVar(value=SHOW[0])
         cb = ttk.Combobox(bar, textvariable=self.show_var, values=SHOW, state="readonly", width=28)
@@ -410,7 +410,7 @@ class MigrationWindow:
         bar = ttk.Frame(mf)
         bar.pack(fill="x")
         self.new_filter = FilterEntry(bar, on_change=lambda _t: self.show_new(), width=30,
-                                      placeholder="<Search message / node / bus / ECU>")
+                                      placeholder="<Search message / signal / node / bus / ECU>")
         self.new_filter.pack(side="left")
         self.new_show = tk.StringVar(value=SHOW_NEW[0])
         cb = ttk.Combobox(bar, textvariable=self.new_show, values=SHOW_NEW, state="readonly", width=30)
@@ -873,8 +873,17 @@ class MigrationWindow:
         text = self.filter.get_text().strip().lower()
         if not text:
             return True
-        hay = " ".join([f.id_text, f.message, f.from_text, f.via_text, f.to_text]).lower()
+        hay = " ".join([f.id_text, f.message, f.from_text, f.via_text, f.to_text]).lower() + self._signal_text(f)
         return all(w in hay for w in text.split())
+
+    def _signal_text(self, f: asis.Flow) -> str:
+        """' ' + signal names of flow *f* in lower case (search by signal), kept per report."""
+        if getattr(self, "_sig_rep", None) is not self.rep:
+            self._sig_rep, self._sig_text = self.rep, {}
+        key = id(f)
+        if key not in self._sig_text:
+            self._sig_text[key] = " " + " ".join(asis.flow_signals(self.rep, f)).lower() if self.rep else ""
+        return self._sig_text[key]
 
     def show_flows(self):
         tv = self.flow_tv
@@ -980,7 +989,7 @@ class MigrationWindow:
         if not text:
             return True
         hay = " ".join([x.flow.id_text, x.flow.message, x.flow.from_text, x.leg.node, x.leg.bus, x.src.text,
-                        x.dst.text, x.text]).lower()
+                        x.dst.text, x.text]).lower() + self._signal_text(x.flow)
         return all(w in hay for w in text.split())
 
     def show_new(self):

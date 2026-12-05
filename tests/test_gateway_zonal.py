@@ -136,6 +136,38 @@ class ZonalTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "network_message_paths.html")))
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "network.lock.json")))
 
+    def test_every_ecu_and_signals_in_the_report(self):
+        """Page 4 '<All ECUs>' (target zonal.ALL): every ECU is generated, one report; signals can be searched."""
+        from ecucstudio.gateway import dbcread, paths, routing_table, zonal
+        t = self.cfg
+        t.target = zonal.ALL
+        self.assertEqual(zonal.generate_names(t), ["ZoneA", "ZoneB"])
+        self.assertEqual(zonal.missing(t), "")
+        p = zonal.planning_config(t, {})
+        self.assertEqual([(e.name, e.generate) for e in p.ecus], [("ZoneA", True), ("ZoneB", True)])
+        tplan = make_topology_plan(p, {}, {})
+        res = dict(generate_topology(tplan))
+        self.assertEqual(sorted(res), ["ZoneA", "ZoneB"])
+        self.assertTrue(all(os.path.isfile(r.output) for r in res.values()))
+        rep = paths.report_of_topology(tplan)
+        wheel = next(x for x in rep.paths if x.names == "Wheel")
+        self.assertEqual(wheel.signals, ["WheelSpeed"])
+        stem = os.path.join(self.tmp, "network")
+        with open(stem + "_message_paths.csv", encoding="utf-8-sig") as fh:
+            head = fh.readline()
+        self.assertTrue(head.rstrip().endswith("Signals"), head)
+        with open(stem + "_message_paths.html", encoding="utf-8") as fh:
+            self.assertIn("<span hidden> WheelSpeed</span>", fh.read())        # the filter finds the signal
+        # routing table overview: signal names of each row's messages
+        dbs = {os.path.abspath(b.dbc): dbcread.load(b.dbc) for e in t.ecus for b in e.gateway.buses}
+        ov = zonal.overview(t, routing_table.read(t.routing_table), dbs)
+        self.assertEqual(len(ov.search), len(ov.paths))
+        self.assertIn("EngTemp", ov.search[0])                  # row 0: EngineData (message row)
+        # one ECU again
+        t.target = "ZoneB"
+        self.assertEqual(zonal.generate_names(t), ["ZoneB"])
+        self.assertEqual([e.generate for e in zonal.planning_config(t, {}).ecus], [False, True])
+
     def test_canoe_test_module(self):
         """capl_test.py: one test case per route of the target ECU, CANoe plays the other nodes."""
         import re

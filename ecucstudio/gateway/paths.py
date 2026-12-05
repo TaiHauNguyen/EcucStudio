@@ -22,6 +22,9 @@ LOAD_COLUMNS = ("Gateway", "To Ethernet node", "Socket", "PDUs", "Collected", "I
 BURST_COLUMNS = ("Gateway", "CAN bus", "ETH -> CAN PDUs", "Frames / window", "Bus busy ms", "Window ms", "Busy %",
                  "Note")
 TABLE_COLUMNS = ("Row", "Type", "From", "Message / signal", "To", "Gateway", "Status", "Detail")
+COM_COLUMNS = ("ECU", "Enabled", "Direction", "Old bus", "Message", "CAN ID", "Length", "Cycle ms", "Ethernet PDU",
+               "Peer", "Header ID", "Header note", "Remark")
+_COM_FROM_ROW = (0, 2, 3, 4, 5, 7, 8, 10, 11, 13, 14, 15)   # report.COLUMNS indexes of the COM_COLUMNS after "ECU"
 _ARROW = " → "
 
 
@@ -37,6 +40,7 @@ class MessagePath:
     cycle_ms: int | None = None
     sort_key: tuple = ()
     eth_send: str = ""          # PDU collection of the CAN -> ETH hops ("collect <= 5 ms", "immediate")
+    signals: list[str] = field(default_factory=list)    # signal names of the message (every name of it)
 
     @property
     def header_ids(self) -> list[str]:
@@ -59,6 +63,7 @@ class PathReport:
     load: list[tuple] = field(default_factory=list)       # LOAD_COLUMNS rows (PDU collection)
     burst: list[tuple] = field(default_factory=list)      # BURST_COLUMNS rows
     table: list[tuple] = field(default_factory=list)      # TABLE_COLUMNS rows: every row of the routing table(s)
+    com: list[tuple] = field(default_factory=list)        # COM_COLUMNS rows: Com PDUs on Ethernet of merged nodes
 
     @property
     def messages(self) -> int:
@@ -94,6 +99,7 @@ def build_report(plans: dict, cross=(), title: str = "") -> PathReport:
     uf = _Union()
     edges = collections.defaultdict(set)      # message id -> {(from node, to node, label)}
     info = {}                                  # message id -> (names, length, cycle)
+    sigs = collections.defaultdict(dict)       # message id -> signal names (ordered)
     senders = collections.defaultdict(set)     # (bus, message id) -> nodes sending it there
     receivers = collections.defaultdict(set)   # (bus, message id) -> nodes receiving it there
     cross_to = {(c.src_ecu, c.src.key, c.dst_ecu): c for c in cross if c.enabled}
@@ -107,6 +113,7 @@ def build_report(plans: dict, cross=(), title: str = "") -> PathReport:
         names, length, cycle = info.get(mid, (set(), m.length, m.cycle_ms))
         names.add(m.name)
         info[mid] = (names, length or m.length, cycle or m.cycle_ms)
+        sigs[mid].update(dict.fromkeys(x.name for x in m.signals))
         return mid
 
     # every gateway ECU, as named in the topology / plans and in the DBC files: never an origin or a receiver
@@ -225,7 +232,8 @@ def build_report(plans: dict, cross=(), title: str = "") -> PathReport:
                 report.paths.append(MessagePath(ids, names, label_of(trail[0], "from"), via,
                                                 label_of(trail[-1], "to"), gws, length, cycle,
                                                 (mids[0], label_of(trail[0], "from"), label_of(trail[-1], "to")),
-                                                eth_send_of(trail)))
+                                                eth_send_of(trail),
+                                                list(dict.fromkeys(x for m in mids for x in sigs.get(m, {})))))
     report.paths.sort(key=lambda p: p.sort_key)
     report.not_routed = _not_routed(plans, cross, set(info))
     for ecu, plan in plans.items():
@@ -297,10 +305,17 @@ def report_of_plan(plan: Plan) -> PathReport:
     return rep
 
 
-def report_of_topology(tplan) -> PathReport:
+def report_of_topology(tplan, com_plans: dict | None = None) -> PathReport:
+    """Report of every ECU of topology plan *tplan*; *com_plans*: {ECU: ethcom.ComPlan} (Com PDUs on Ethernet of the
+    merged nodes, a section of their own)."""
     name = tplan.cfg.name or "topology"
     rep = build_report(dict(tplan.plans), tplan.cross, f"Message paths - {name}")
     rep.table = _table_rows(dict(tplan.plans))
+    if com_plans:
+        from .ethcom import row_values
+        for ecu, cp in com_plans.items():
+            if cp is not None:
+                rep.com += [(ecu,) + tuple(row[i] for i in _COM_FROM_ROW) for row in row_values(cp)]
     return rep
 
 
@@ -308,8 +323,8 @@ def report_of_topology(tplan) -> PathReport:
 def write_csv(rep: PathReport, path: str) -> str:
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh, delimiter=";")
-        w.writerow(COLUMNS)
-        w.writerows(p.row for p in rep.paths)
+        w.writerow(COLUMNS + ("Signals",))
+        w.writerows(p.row + (", ".join(p.signals),) for p in rep.paths)
         if rep.not_routed:
             w.writerow(())
             w.writerow(("Not routed",))
@@ -325,6 +340,11 @@ def write_csv(rep: PathReport, path: str) -> str:
             w.writerow(("ETH -> CAN bursts if the Ethernet node collects with the same timeout",))
             w.writerow(BURST_COLUMNS)
             w.writerows(rep.burst)
+        if rep.com:
+            w.writerow(())
+            w.writerow(("Com PDUs on Ethernet (software of the merged nodes, no gateway)",))
+            w.writerow(COM_COLUMNS)
+            w.writerows(rep.com)
         if rep.table:
             w.writerow(())
             w.writerow(("Routing table",))
@@ -363,8 +383,10 @@ input { padding:6px 8px; width:min(420px, 100%); border:1px solid var(--line); b
 _JS = """
 const f = document.getElementById('filter');
 f.addEventListener('input', () => { const q = f.value.toLowerCase();
-  document.querySelectorAll('#paths tbody tr, #rtable tbody tr').forEach(tr => {
-    tr.hidden = q && !tr.textContent.toLowerCase().includes(q); }); });
+  const words = q.split(/\s+/).filter(w => w);
+  document.querySelectorAll('#paths tbody tr, #rtable tbody tr, #com tbody tr').forEach(tr => {
+    const t = tr.textContent.toLowerCase();
+    tr.hidden = words.some(w => !t.includes(w)); }); });
 """
 
 
@@ -384,7 +406,10 @@ def write_html(rep: PathReport, path: str) -> str:
     for p in rep.paths:
         if (p.can_id, p.names) != last:
             band, last = 1 - band, (p.can_id, p.names)
-        rows.append(f'<tr class="g{band}"><td class="id">{html.escape(p.can_id)}</td><td>{html.escape(p.names)}</td>'
+        sig = ", ".join(p.signals)
+        sig_html = f'<span hidden> {html.escape(sig)}</span>' if sig else ""     # the filter finds signals too
+        rows.append(f'<tr class="g{band}"><td class="id">{html.escape(p.can_id)}</td>'
+                    f'<td title="{html.escape(sig)}">{html.escape(p.names)}{sig_html}</td>'
                     f'<td>{html.escape(p.origin)}</td><td class="via">{_via_html(p.via, gws)}</td>'
                     f'<td>{html.escape(p.destination)}</td><td>{html.escape(", ".join(p.gateways))}</td>'
                     f'<td class="id">{html.escape(", ".join(p.header_ids))}</td><td>{html.escape(p.eth_send)}</td>'
@@ -409,7 +434,14 @@ def write_html(rep: PathReport, path: str) -> str:
     burst = table(BURST_COLUMNS, rep.burst,
                   "ETH -> CAN: if the Ethernet node collects its PDUs with the same timeout, one datagram puts these "
                   "frames on the CAN bus at once (estimate with ~20 % bit stuffing).")
-    extra = (f"<h2>Ethernet load (PDU collection)</h2>{load}" if load else "") +         (f"<h2>ETH -> CAN bursts</h2>{burst}" if burst else "")
+    extra = ((f"<h2>Ethernet load (PDU collection)</h2>{load}" if load else "")
+             + (f"<h2>ETH -> CAN bursts</h2>{burst}" if burst else ""))
+    if rep.com:
+        body = "".join("<tr>" + "".join(f"<td>{html.escape(str(v))}</td>" for v in row) + "</tr>" for row in rep.com)
+        extra += ("<h2>Com PDUs on Ethernet (merged nodes)</h2><div class=\"meta\">Messages the software of the old "
+                  "nodes merged into a zonal ECU sends / receives over Ethernet (Com of that ECU, no gateway), with "
+                  "the names of the old DBC import.</div><div class=\"wrap\"><table id=\"com\"><thead><tr>" +
+                  "".join(f"<th>{c}</th>" for c in COM_COLUMNS) + f"</tr></thead><tbody>{body}</tbody></table></div>")
     if rep.table:
         def st_class(s):
             return "st-" + (s if s in ("routed", "off", "problem") else "other")
@@ -434,7 +466,7 @@ channels is one message. "From" is the node that sends it on its bus (or an Ethe
 and Ethernet hops (header id), "To" the bus and its receivers (or an Ethernet node).</div>
 <div class="cards"><div class="card"><b>{rep.messages}</b>message(s)</div><div class="card"><b>{len(rep.paths)}</b>path(s)</div>
 <div class="card"><b>{len(rep.gateways)}</b>gateway ECU(s)</div><div class="card"><b>{len(rep.not_routed)}</b>not routed</div></div>
-<input id="filter" type="search" placeholder="Filter: CAN id, message, bus, ECU ...">
+<input id="filter" type="search" placeholder="Filter: CAN id, message, signal, bus, ECU ...">
 <div class="wrap"><table id="paths"><thead><tr>{head}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>
 <h2>Not routed</h2>
 <div class="wrap"><table><thead><tr>{nr_head}</tr></thead><tbody>{nr or '<tr><td colspan="5">-</td></tr>'}</tbody></table></div>

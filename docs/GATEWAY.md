@@ -39,8 +39,17 @@ cần làm tiếp (nút **Show** mở đúng trang). Mọi thứ lưu trong mộ
 |---|---|
 | **1 Network** | các node Ethernet: một HPC và các ECU zonal (tên, MAC, IPv4, port base); VLAN, netmask. Mỗi node gửi **và** nhận trên port base của nó (một socket / node): A → B là `port A → port B`, ví dụ HPC 50100 → zone 50200 |
 | **2 CAN buses (DBC)** | *Add DBC files…* (chọn nhiều file một lần). Tool tìm node gateway và ECU của từng DBC (node trùng tên ECU, thuộc tính `ECU` của node, tên ECU là một từ của tên node, hoặc node đã gán ở DBC khác); double-click để sửa node / ECU / cột routing table. Dòng màu cam là chưa đủ |
-| **3 Routing table** | file Excel (hoặc CSV) của khách hàng. Bảng *Network columns*: cột mạng nào là bus nào của ECU nào; bảng *Rows*: mỗi dòng đi đường nào (CAN → CAN trong một ECU, ECU → ECU qua Ethernet, LIN, lỗi …), có ô lọc |
-| **4 Generate** | ECU cần sinh file, tên *ECU instance in DaVinci*, file ra, **PDU collection** của ECU đó (gom PDU CAN → ETH vào một gói UDP: timeout, buffer, gửi ngay message event / chu kỳ ngắn; mục 16), **cờ header ID khi trùng CAN ID** (*Same CAN id twice on one link …*, bảng header ID dưới đây); **Analyze**, **Generate**, **Message report**, **CANoe test** |
+| **3 Routing table** | file Excel (hoặc CSV) của khách hàng. Bảng *Network columns*: cột mạng nào là bus nào của ECU nào; bảng *Rows*: mỗi dòng đi đường nào (CAN → CAN trong một ECU, ECU → ECU qua Ethernet, LIN, lỗi …), có ô lọc (cả theo tên signal của message trong dòng) |
+| **4 Generate** | ECU cần sinh file (hoặc **`<All ECUs>`**: mọi ECU một lần, bên dưới), tên *ECU instance in DaVinci*, file ra, **PDU collection** của ECU đó (gom PDU CAN → ETH vào một gói UDP: timeout, buffer, gửi ngay message event / chu kỳ ngắn; mục 16), **cờ header ID khi trùng CAN ID** (*Same CAN id twice on one link …*, bảng header ID dưới đây); **Analyze**, **Generate**, **Message report**, **CANoe test** |
+
+**`<All ECUs>`** (ô *ECU to generate*, khi mạng có từ 2 ECU): *Analyze* / *Generate* / *Message report* / *CANoe
+test* làm cho mọi ECU có file DBC (hoặc Com PDU trên Ethernet) một lần: mỗi ECU một file gateway (+ `.vsde`) hoặc
+`<ECU>_EthCom.arxml`, rồi một message report của cả mạng. Cài đặt riêng của từng ECU (ECU instance, file ra, PDU
+collection, cờ header ID) bị ẩn: chọn từng ECU để sửa. Bảng kết quả có thêm cột *ECU*; Enable / Disable / 1:N ghi vào
+ECU của từng dòng. Lựa chọn được lưu trong file network (`"target": "*"`).
+
+**Ô lọc** của bảng route (trang 4) và của bảng *Rows* (trang 3) tìm cả theo **tên signal** của message: gõ tên signal để
+thấy mọi route / Com PDU / dòng routing table chở nó. Nhiều từ = phải có tất cả.
 
 **File network từ Zonal Migration** (*Generate files…*, xem [MIGRATION.md](MIGRATION.md) mục 4): mỗi zonal ECU có thể
 có thêm **Com PDU trên Ethernet** của node đã merge vào nó (phần mềm của node đó gửi / nhận message qua Ethernet, không
@@ -1066,7 +1075,7 @@ Cách tạo:
 | Topology: **Generate** (tự ghi), hoặc nút **Message Report** | `<topology>_message_paths.html` + `.csv` cạnh file topology: đường đi qua **mọi** ECU của mạng |
 | Command line | `python -m ecucstudio gateway report gateway.json` (hoặc file gateway `.arxml`, hoặc `topology.json`) `[-o tên]` |
 
-File HTML mở bằng trình duyệt, có ô lọc (CAN ID, tên message, bus, ECU). File CSV (dấu `;`) mở bằng Excel.
+File HTML mở bằng trình duyệt, có ô lọc (CAN ID, tên message, **tên signal**, bus, ECU; nhiều từ = phải có tất cả). File CSV (dấu `;`) mở bằng Excel, cột cuối *Signals*. Với file network từ Zonal Migration, report có thêm mục *Com PDUs on Ethernet (merged nodes)*.
 
 ## 15. CAPL test cho đường ETH → CAN (CANoe)
 

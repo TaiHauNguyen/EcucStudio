@@ -54,6 +54,22 @@ def hpc(t: TopologyConfig) -> PeerNode | None:
     return next((p for p in t.peers if p.name == t.default_peer), None)
 
 
+ALL = "*"                                     # TopologyConfig.target: every ECU
+
+
+def output_of(t: TopologyConfig, name: str) -> str:
+    """The output file of ECU *name* (its own, else the default one)."""
+    e = t.ecu(name)
+    return (e.gateway.output if e is not None else "") or default_output(t, name)
+
+
+def generate_names(t: TopologyConfig) -> list[str]:
+    """ECUs page 4 generates: the target, or (target ALL) every ECU with DBC files or Com PDUs on Ethernet."""
+    if t.target == ALL:
+        return [e.name for e in t.ecus if e.gateway.buses or e.com]
+    return [t.target] if t.target and t.ecu(t.target) is not None else []
+
+
 @dataclass
 class NodeRow:
     name: str
@@ -231,6 +247,7 @@ class TableOverview:
     problems: int = 0
     networks: list[NetUse] = field(default_factory=list)
     paths: list[tuple] = field(default_factory=list)     # (row, type, from, message / signal, to, path)
+    search: list[str] = field(default_factory=list)      # per row of paths: signal names of its messages (search)
     counts: dict = field(default_factory=dict)            # path kind -> rows
 
 
@@ -244,10 +261,19 @@ def overview(t: TopologyConfig, table, dbs: dict) -> TableOverview:
     (CAN -> CAN), goes from one ECU to another (Ethernet), or is not routed (LIN, Ethernet column, no DBC)."""
     ov = TableOverview(rows=len(table.rows))
     owner = {}
+    net_db = {}
     for ecu, b in dbc_rows(t):
-        net, _ = table_network(b, dbs.get(os.path.abspath(b.dbc)), table.networks)
+        db = dbs.get(os.path.abspath(b.dbc))
+        net, _ = table_network(b, db, table.networks)
+        if net and db is not None:
+            net_db.setdefault(net, db)
         if net and ecu:
-            owner.setdefault(net, (ecu, bus_name(b, dbs.get(os.path.abspath(b.dbc)))))
+            owner.setdefault(net, (ecu, bus_name(b, db)))
+
+    def signals_of(net, msg):
+        db = net_db.get(net)
+        m = next((x for x in db.messages if x.name == msg), None) if db is not None and msg else None
+        return [x.name for x in m.signals] if m is not None else []
     use = {n: NetUse(n, *owner.get(n, ("", "")), kind=_kind(n)) for n in table.networks}
     for r in table.rows:
         ov.messages += r.routing == "message"
@@ -272,6 +298,8 @@ def overview(t: TopologyConfig, table, dbs: dict) -> TableOverview:
             kind = category(p)
             ov.counts[kind] = ov.counts.get(kind, 0) + 1
         ov.paths.append((r.label, typ, r.source, what, ", ".join(r.dests), " | ".join(dict.fromkeys(paths))))
+        sigs = signals_of(r.source, r.src_msg) + [x for d in r.dests for x in signals_of(d, r.target_msg)]
+        ov.search.append(" ".join(dict.fromkeys(sigs)))
     ov.networks = list(use.values())
     return ov
 
@@ -336,7 +364,7 @@ def planning_config(t: TopologyConfig, dbs: dict | None = None) -> TopologyConfi
             p.ecus.remove(e)
             p.peers.append(PeerNode(name=e.name, ip=e.ip, tx_port=e.tx_port, mac=e.mac))
             continue
-        e.generate = e.name == t.target
+        e.generate = t.target in (ALL, e.name)
         g = e.gateway
         g.output = g.output or default_output(t, e.name)
         g.ecu = g.ecu or instance_name(e, dbs or {})
@@ -398,6 +426,8 @@ def missing(t: TopologyConfig) -> str:
         return "3. Routing table: select the routing table (Excel) of the network."
     if not os.path.isfile(t.routing_table):
         return f"3. Routing table: {t.routing_table} does not exist."
+    if t.target == ALL:
+        return "" if generate_names(t) else "4. Generate: no ECU has a DBC file."
     if not t.target or t.ecu(t.target) is None:
         return "4. Generate: choose the ECU to generate."
     if not t.ecu(t.target).gateway.buses and not t.ecu(t.target).com:

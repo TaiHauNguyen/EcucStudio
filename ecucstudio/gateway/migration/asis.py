@@ -185,6 +185,17 @@ class TableNetwork:
     as_dest: int = 0
 
 
+def flow_signals(rep: "FlowReport", f: Flow) -> list[str]:
+    """Signal names of the message of flow *f* on every bus it is on (origin bus and each hop), for the search."""
+    out = {}
+    for bus, msg in [(f.origin_bus, f.message)] + [(h.dst_bus, h.dst_msg) for h in f.hops]:
+        b = rep.bus(bus)
+        m = next((x for x in b.db.messages if x.name == msg), None) if b is not None and b.db is not None else None
+        if m is not None:
+            out.update(dict.fromkeys(x.name for x in m.signals))
+    return list(out)
+
+
 @dataclass
 class FlowReport:
     buses: list[Bus] = field(default_factory=list)
