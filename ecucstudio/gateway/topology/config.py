@@ -43,7 +43,8 @@ class EcuNode:
     # "note", "enabled"}; their DBC files are TopologyConfig.com_dbcs
     com: list = field(default_factory=list)
     # LIN buses of the ECU (it is their master): their frames go to / come from the HPC as Com PDUs on Ethernet
-    # (gateway/lineth.py): one dict per LDF file {"ldf", "name", "channel", "master", "disabled"}
+    # (gateway/lineth.py): one dict per LDF file / LIN cluster of an ARXML file {"ldf", "cluster", "name", "channel",
+    # "master", "disabled"}
     lin: list = field(default_factory=list)
 
 

@@ -26,7 +26,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from ..gui.theme import COLORS, init_style
 from ..gui.widgets import Tooltip, dialog_header
-from . import dbcread, ethcom, ldfread, lineth, nodes, report, routing_table, start, zonal
+from . import dbcread, ethcom, linarxml, lineth, nodes, report, routing_table, start, zonal
 from .ethdb.planner import MessagePlan
 from .planner import APP, CAN_TO_ETH, COLLISION_FLAG_HELP, ON_APP, ON_GATEWAY, CanRoute, Route, SignalRoute
 from .topology import TopologyConfig, generate_topology, make_topology_plan
@@ -157,7 +157,7 @@ class BusEditDialog(tk.Toplevel):
 
 
 class LinEditDialog(tk.Toplevel):
-    """ECU, bus name, LIN channel id and master node of one LDF file."""
+    """ECU, bus name, LIN channel id and master node of one LIN database (LDF file, LIN cluster of an ARXML file)."""
 
     def __init__(self, master, entry: dict, db, ecu: str, ecus: list[str]):
         super().__init__(master)
@@ -166,7 +166,7 @@ class LinEditDialog(tk.Toplevel):
         self.resizable(False, False)
         self.result = None
         inp = lineth.LinInput.from_dict(entry)
-        dialog_header(self, os.path.basename(inp.ldf), "The ECU is the LIN master of this bus: the frames a slave "
+        dialog_header(self, lineth.file_label(inp), "The ECU is the LIN master of this bus: the frames a slave "
                                                        "publishes go to the HPC on Ethernet (ETH TX), the frames the "
                                                        "master publishes come from it (ETH RX); a software component "
                                                        "of the ECU copies the signals.")
@@ -191,7 +191,7 @@ class LinEditDialog(tk.Toplevel):
         self.v_master = tk.StringVar(value=inp.master or (db.master if db is not None else ""))
         ttk.Combobox(f, textvariable=self.v_master, values=nodes_, width=24, state="readonly").grid(
             row=5, column=1, sticky="w")
-        ttk.Label(f, text="the master of the LDF file (normally)", foreground="#666666").grid(row=6, column=1,
+        ttk.Label(f, text="the master of the LIN database (normally)", foreground="#666666").grid(row=6, column=1,
                                                                                            sticky="w")
         self.default_master = db.master if db is not None else ""
         b = ttk.Frame(self, padding=(12, 0, 12, 12))
@@ -247,7 +247,7 @@ class GatewayApp:
         self.cfg: TopologyConfig = zonal.new_network()
         self.path = ""
         self.dbc_cache: dict = {}
-        self.ldf_cache: dict = {}           # LDF path -> ldfread.LinDatabase (None: unreadable)
+        self.ldf_cache: dict = {}           # (LDF / ARXML path, cluster) -> ldfread.LinDatabase (None: unreadable)
         self.bases: dict = {}
         self.table = None
         self._table_key = None
@@ -465,12 +465,12 @@ class GatewayApp:
         self.nb.add(f, text="  2  Buses (DBC / LDF)  ")
         top = ttk.Frame(f)
         top.pack(fill="x")
-        ttk.Button(top, text="Add DBC / LDF files…", command=self.add_dbcs).pack(side="left")
+        ttk.Button(top, text="Add DBC / LDF / ARXML files…", command=self.add_dbcs).pack(side="left")
         ttk.Button(top, text="Edit…", command=self.edit_dbc).pack(side="left", padx=4)
         ttk.Button(top, text="Remove", command=self.remove_dbcs).pack(side="left")
         ttk.Label(top, text="   Several files at once: hold Ctrl in the file dialog. Double-click a row to change its "
-                            "gateway node, ECU or routing table column (LIN: ECU, name, channel id). LDF: the ECU "
-                            "is the LIN master, its frames go to / come from the HPC on Ethernet (Com).",
+                            "gateway node, ECU or routing table column (LIN: ECU, name, channel id). LIN (LDF, ARXML "
+                            "cluster): the ECU is the LIN master, its frames go to / come from the HPC on Ethernet (Com).",
                   foreground="#666666").pack(side="left")
         holder, self.t_bus = self._tree(f, (("dbc", "DBC file"), ("bus", "Bus"), ("node", "Gateway node"),
                                             ("ecu", "ECU"), ("net", "Routing table column"), ("rx", "Receives"),
@@ -503,7 +503,7 @@ class GatewayApp:
             per_ecu.setdefault(ecu or "no ECU", []).append(zonal.bus_name(b, db))
         for ecu, k, entry in zonal.lin_rows(self.cfg):
             inp = lineth.LinInput.from_dict(entry)
-            db = self._ldf(inp.ldf)
+            db = self._ldf(inp)
             name = lineth.bus_name(inp, db)
             master = inp.master or (db.master if db is not None else "?")
             rx = tx = ""
@@ -512,7 +512,7 @@ class GatewayApp:
                 tx = sum(1 for x in frames if x.direction == lineth.RX)     # it publishes them on LIN
                 rx = len(frames) - tx
             iid = f"lin:{ecu}:{k}"
-            t.insert("", "end", iid=iid, values=(os.path.basename(inp.ldf), f"{name} (LIN)", f"{master} (master)",
+            t.insert("", "end", iid=iid, values=(lineth.file_label(inp), f"{name} (LIN)", f"{master or '?'} (master)",
                                                  ecu, f"LIN channel 0x{inp.channel:02X}", rx, tx),
                      tags=() if db is not None else ("todo",))
             self._bus_by_iid[iid] = (ecu, ("lin", k))
@@ -520,26 +520,28 @@ class GatewayApp:
         self.bus_summary.config(text="   ".join(f"{e}: {', '.join(v)}" for e, v in per_ecu.items()) or
                                 "No DBC file yet.")
 
-    def _ldf(self, path: str):
-        p = os.path.abspath(path) if path else ""
-        if p and p not in self.ldf_cache:
+    def _ldf(self, inp: "lineth.LinInput"):
+        """LIN database of a LIN row (cached; None: unreadable)."""
+        key = (os.path.abspath(inp.ldf) if inp.ldf else "", inp.cluster)
+        if key[0] and key not in self.ldf_cache:
             try:
-                self.ldf_cache[p] = ldfread.load(p)
+                self.ldf_cache[key] = lineth.load(lineth.LinInput(key[0], cluster=inp.cluster))
             except (OSError, ValueError, IndexError):
-                self.ldf_cache[p] = None
-        return self.ldf_cache.get(p)
+                self.ldf_cache[key] = None
+        return self.ldf_cache.get(key)
 
     def add_dbcs(self):
-        paths = filedialog.askopenfilenames(parent=self.win, title="DBC / LDF files of the network",
-                                            filetypes=[("CAN / LIN database", "*.dbc *.ldf"),
-                                                       ("CAN database", "*.dbc"), ("LIN database", "*.ldf"),
+        paths = filedialog.askopenfilenames(parent=self.win, title="DBC / LDF / ARXML files of the network",
+                                            filetypes=[("CAN / LIN database", "*.dbc *.ldf *.arxml"),
+                                                       ("CAN database", "*.dbc"),
+                                                       ("LIN database (LDF, ARXML)", "*.ldf *.arxml"),
                                                        ("All files", "*.*")])
         if not paths:
             return
-        ldfs = [p for p in paths if p.lower().endswith(".ldf")]
-        if ldfs:
-            self.add_ldfs(ldfs)
-        paths = [p for p in paths if not p.lower().endswith(".ldf")]
+        lin = [p for p in paths if p.lower().endswith(".ldf") or linarxml.is_arxml(p)]
+        if lin:
+            self.add_ldfs(lin)
+        paths = [p for p in paths if p not in lin]
         if not paths:
             return
         have = {os.path.normcase(os.path.abspath(b.dbc)) for _e, b in zonal.dbc_rows(self.cfg)}
@@ -568,39 +570,64 @@ class GatewayApp:
         self._run(f"Reading {len(todo)} DBC file(s)", work, done)
 
     def add_ldfs(self, paths):
-        """LDF files: the ECU named like the master (else asked); one entry per file and ECU."""
-        have = {os.path.normcase(os.path.abspath(x.get("ldf", ""))) for _e, _k, x in zonal.lin_rows(self.cfg)}
-        errors = []
-        for p in paths:
-            p = os.path.abspath(p)
-            if os.path.normcase(p) in have:
-                continue
-            db = self._ldf(p)
-            if db is None:
-                errors.append(f"{os.path.basename(p)}: not a readable LDF file")
-                continue
-            ecu = zonal.guess_lin_ecu(self.cfg, db.master)
-            entry = {"ldf": p}
-            if not ecu:
-                d = LinEditDialog(self.win, entry, db, "", [e.name for e in self.cfg.ecus])
-                self.win.wait_window(d)
-                if d.result is None or not d.result[0]:
+        """LIN databases: LDF files, ARXML files (one entry per LIN cluster). The ECU is the one named like the master
+        (else asked, once per file); one entry per file (cluster) and ECU."""
+        have = {(os.path.normcase(os.path.abspath(x.get("ldf", ""))), x.get("cluster", ""))
+                for _e, _k, x in zonal.lin_rows(self.cfg)}
+
+        def work():
+            out, errors = [], []
+            for p in dict.fromkeys(os.path.abspath(x) for x in paths):
+                try:
+                    if linarxml.is_arxml(p):
+                        cls = linarxml.clusters(p)
+                        if not cls:
+                            errors.append(f"{os.path.basename(p)}: no LIN cluster in this ARXML file")
+                        out += [(p, c.path) for c in cls]
+                    else:
+                        out.append((p, ""))
+                except Exception as exc:  # noqa: BLE001 - shown to the user
+                    errors.append(f"{os.path.basename(p)}: {exc}")
+            for p, c in out:            # read now (cache), not in the window's thread
+                self._ldf(lineth.LinInput(p, cluster=c))
+            return out, errors
+
+        def done(res):
+            found, errors = res
+            asked: dict[str, str] = {}      # file -> ECU chosen for its clusters
+            for p, c in found:
+                if (os.path.normcase(p), c) in have:
                     continue
-                ecu, name, ch, master = d.result
-                entry.update({k: v for k, v in (("name", name), ("channel", ch), ("master", master)) if v})
-            e = self.cfg.ecu(ecu)
-            if e is not None:
-                e.lin.append(entry)
-        if errors:
-            messagebox.showerror(TITLE, "\n".join(errors), parent=self.win)
-        self.changed()
+                inp = lineth.LinInput(p, cluster=c)
+                db = self._ldf(inp)
+                if db is None:
+                    errors.append(f"{lineth.file_label(inp)}: not a readable LIN database")
+                    continue
+                entry = {"ldf": p, "cluster": c} if c else {"ldf": p}
+                ecu = zonal.guess_lin_ecu(self.cfg, db.master) or asked.get(p, "")
+                if not ecu:
+                    d = LinEditDialog(self.win, entry, db, "", [e.name for e in self.cfg.ecus])
+                    self.win.wait_window(d)
+                    if d.result is None or not d.result[0]:
+                        continue
+                    ecu, name, ch, master = d.result
+                    entry.update({k: v for k, v in (("name", name), ("channel", ch), ("master", master)) if v})
+                    asked[p] = ecu
+                e = self.cfg.ecu(ecu)
+                if e is not None:
+                    e.lin.append(entry)
+            if errors:
+                messagebox.showerror(TITLE, "\n".join(errors), parent=self.win)
+            self.changed()
+        self._run(f"Reading {len(paths)} LIN database file(s)", work, done)
 
     def edit_ldf(self, ecu: str, k: int):
         e = self.cfg.ecu(ecu)
         if e is None or not 0 <= k < len(e.lin):
             return
         entry = e.lin[k]
-        d = LinEditDialog(self.win, entry, self._ldf(entry.get("ldf", "")), ecu, [x.name for x in self.cfg.ecus])
+        d = LinEditDialog(self.win, entry, self._ldf(lineth.LinInput.from_dict(entry)), ecu,
+                          [x.name for x in self.cfg.ecus])
         self.win.wait_window(d)
         if d.result is None:
             return

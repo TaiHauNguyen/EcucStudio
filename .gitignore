@@ -12,3 +12,4 @@ dist/
 # synthetic test data (no project content)
 !tests/fixtures/*.arxml
 !tests/fixtures/migration/*.arxml
+!tests/fixtures/lin/*.arxml
