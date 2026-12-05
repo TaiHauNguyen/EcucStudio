@@ -22,7 +22,14 @@ For every CAN bus of a zonal ECU (the HPC is not generated):
   software of a node merged into the ECU -> not routed (Com); from a node merged into another zonal ECU -> from that
   ECU; from a LIN network -> not routed yet.
 
-Not made here (listed): the Com PDUs on Ethernet of the nodes merged into a zonal ECU (ETH Database), LIN, the HPC.
+The network file also lists, per zonal ECU, the **Com PDUs on Ethernet** of the nodes merged into it (what their
+software sends to / receives from another Ethernet node), with the DBC files of the old network that define them: the
+CAN Gateway window writes them into the ECU's file next to its gateway (gateway/ethcom.py; a zonal ECU without CAN bus
+gets a file with only them). They match the gateway of the other zonal ECUs: a message a zonal ECU sends on CAN for a
+node merged into another one comes from that ECU's Com (same frame, header id = CAN id), a message it routes to a node
+merged into another one goes to that ECU's Com.
+
+Not made here: LIN, the HPC.
 """
 from __future__ import annotations
 
@@ -68,6 +75,9 @@ class Frame:
     later: str = ""                 # comes from a network without DBC file (LIN): not routed yet
     eth_to: list[str] = field(default_factory=list)     # zonal ECUs whose merged nodes receive it (Com RX on ETH)
     notes: list[str] = field(default_factory=list)
+    eth_from_nodes: list[str] = field(default_factory=list)   # merged nodes of eth_from that send it
+    eth_from_notes: list[str] = field(default_factory=list)   # about the Com TX at eth_from (built message ...)
+    eth_to_nodes: dict = field(default_factory=dict)           # zonal ECU of eth_to -> its merged receivers
 
     @property
     def raw_id(self) -> int:
@@ -105,14 +115,24 @@ class NewRow:
 
 @dataclass
 class EthCom:
-    """Com on Ethernet of a node merged into a zonal ECU: for the ETH Database step."""
+    """A Com PDU on Ethernet of nodes merged into a zonal ECU (its software sends / receives the message)."""
     ecu: str
     action: str                     # tobe.A_TX_ETH | tobe.A_RX_ETH
     message: str
     can_id: str
-    old_bus: str
-    peers: list[str] = field(default_factory=list)
+    old_bus: str                    # old bus whose DBC file defines it (converter names: <message>_o<old_bus>)
+    peers: list[str] = field(default_factory=list)       # TX: receiving Ethernet nodes; RX: the sending one
     nodes: list[str] = field(default_factory=list)       # merged nodes that send / receive it
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def direction(self) -> str:
+        return "TX" if self.action == tobe.A_TX_ETH else "RX"
+
+    def row(self) -> dict:
+        """The entry in EcuNode.com of the network file."""
+        return {"message": self.message, "direction": self.direction, "bus": self.old_bus, "peers": list(self.peers),
+                "nodes": list(self.nodes), "note": "; ".join(self.notes)}
 
 
 @dataclass
@@ -136,7 +156,7 @@ class Generation:
     def summary(self) -> str:
         n = sum(len(f) for f in self.frames.values())
         return (f"{len(self.frames)} CAN bus(es) of the zonal ECUs, {n} messages, {len(self.rows)} routing table "
-                f"row(s), {len(self.eth_com)} Com PDU(s) on Ethernet for the ETH Database; "
+                f"row(s), {len(self.eth_com)} Com PDU(s) on Ethernet of merged nodes; "
                 f"{len(self.problems)} problem(s), {len(self.warnings)} warning(s)")
 
 
@@ -243,9 +263,12 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
                 receive(fr, x.leg.node, x.leg.bus, x.leg.message)
                 continue
             receive(fr, z, f.origin_bus)
-            if x.dst.kind == tobe.MERGED and x.dst.ecu != z and roles.get(x.dst.ecu) == ZONAL and \
-                    x.dst.ecu not in fr.eth_to:
-                fr.eth_to.append(x.dst.ecu)
+            if x.dst.kind == tobe.MERGED and x.dst.ecu != z and roles.get(x.dst.ecu) == ZONAL:
+                if x.dst.ecu not in fr.eth_to:
+                    fr.eth_to.append(x.dst.ecu)
+                got = fr.eth_to_nodes.setdefault(x.dst.ecu, [])
+                if x.leg.node not in got:
+                    got.append(x.leg.node)
 
     # (b) what the zonal ECU sends on its bus
     for x in plan.legs:
@@ -278,6 +301,15 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
                                       f"{fr.eth_from} kept")
                 fr.eth_from = fr.eth_from or x.src.ecu
                 note(fr, f"Com of {who} in {x.src.ecu} (Ethernet)")
+                if fr.eth_from == x.src.ecu:
+                    for n in f.origin_nodes:
+                        if n not in fr.eth_from_nodes:
+                            fr.eth_from_nodes.append(n)
+                    if fr.name != f.message:
+                        t = (f"built by the old gateway from signals of {f.message}: the software of "
+                             f"{who} has to write its signals")
+                        if t not in fr.eth_from_notes:
+                            fr.eth_from_notes.append(t)
         elif x.src.kind == tobe.ON_CAN:
             if x.src.bus in zb:
                 how = "CAN->CAN" if x.src.ecu == z else f"Ethernet from {x.src.ecu}"
@@ -298,7 +330,7 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
              f"(merged node): add {', '.join(far)} by hand in the CAN Gateway window")
         if far and any(zb[d].ecu != zb[r.src_bus].ecu for d in r.dests) and w not in g.warnings:
             g.warnings.append(w)
-    _eth_com(g, plan, roles)
+    _eth_com(g, plan, roles, zb)
     for b in g.buses:
         g.base[b.name] = _base_bus(rep, b, g.frames[b.name])
         if not g.frames[b.name]:
@@ -385,22 +417,57 @@ def _table_rows(g: Generation, rep, plan, zb):
                                                   r.signal, r.dst_msg))
 
 
-def _eth_com(g: Generation, plan, roles):
+def _eth_com(g: Generation, plan, roles, zb):
+    """Com PDUs on Ethernet of the nodes merged into the zonal ECUs. Between a merged node and a node on a CAN bus of
+    a zonal ECU they follow the frames of that bus (what the network file tells its gateway: eth_from / eth_to); the
+    others (merged node <-> merged node of another Ethernet node, merged node <-> CAN bus of the HPC) follow the new
+    paths, defined by the frame of the bus the message starts on."""
     found: dict[tuple, EthCom] = {}
+
+    def add(ecu, action, name, id_text, old_bus, peer, nodes=(), notes=()):
+        if roles.get(ecu) != ZONAL or not peer or peer == ecu:
+            return
+        k = (ecu, action, name)
+        e = found.get(k)
+        if e is None:
+            e = found[k] = EthCom(ecu, action, name, id_text, old_bus)
+        elif e.can_id != id_text:
+            w = (f"{ecu}: {name} is {e.can_id} on {e.old_bus} and {id_text} on {old_bus}: the Com PDU on Ethernet is "
+                 f"the one of {e.old_bus}")
+            if w not in g.warnings:
+                g.warnings.append(w)
+        if action == tobe.A_RX_ETH and e.peers and peer not in e.peers:
+            w = f"{ecu}: the software receives {name} from {e.peers[0]} and from {peer}: {e.peers[0]} kept"
+            if w not in g.warnings:
+                g.warnings.append(w)
+            return
+        if peer not in e.peers:
+            e.peers.append(peer)
+        for n in nodes:
+            if n and n not in e.nodes:
+                e.nodes.append(n)
+        for t in notes:
+            if t not in e.notes:
+                e.notes.append(t)
+
+    for bus, frames in g.frames.items():
+        z = zb[bus].ecu
+        for fr in frames.values():
+            if z in fr.senders:
+                if fr.eth_from and not fr.com and not fr.later:
+                    add(fr.eth_from, tobe.A_TX_ETH, fr.name, fr.id_text, fr.source_bus, z, fr.eth_from_nodes,
+                        fr.eth_from_notes)
+            else:
+                for y in fr.eth_to:
+                    add(y, tobe.A_RX_ETH, fr.name, fr.id_text, fr.source_bus, z, fr.eth_to_nodes.get(y, ()))
     for x in plan.legs:
-        for st in x.steps:
-            if st.action not in (tobe.A_TX_ETH, tobe.A_RX_ETH) or roles.get(st.ecu) != ZONAL:
-                continue
-            node_place = x.src if st.action == tobe.A_TX_ETH else x.dst
-            node = ", ".join(x.flow.origin_nodes) if st.action == tobe.A_TX_ETH else x.leg.node
-            k = (st.ecu, st.action, st.message)
-            e = found.get(k)
-            if e is None:
-                e = found[k] = EthCom(st.ecu, st.action, st.message, x.flow.id_text, x.flow.origin_bus)
-            if st.detail and st.detail not in e.peers:
-                e.peers.append(st.detail)
-            if node and node_place.kind == tobe.MERGED and node not in e.nodes:
-                e.nodes.append(node)
+        if x.case != tobe.ETH:
+            continue
+        f, src, dst = x.flow, x.src, x.dst
+        if src.kind == tobe.MERGED and (dst.kind == tobe.MERGED or dst.bus not in zb):
+            add(src.ecu, tobe.A_TX_ETH, f.message, f.id_text, f.origin_bus, dst.ecu, f.origin_nodes)
+        if dst.kind == tobe.MERGED and (src.kind == tobe.MERGED or src.bus not in zb):
+            add(dst.ecu, tobe.A_RX_ETH, f.message, f.id_text, f.origin_bus, src.ecu, [x.leg.node])
     g.eth_com = sorted(found.values(), key=lambda e: (e.ecu, e.action, e.message))
 
 
@@ -667,6 +734,12 @@ def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None):
                 over[fr.name] = {"eth_peer": fr.eth_from}
         bi.messages = {k: dict(v, **{MARK: True}) for k, v in over.items()}
     t.routing_table = g.table_path
+    for e in g.eth_com:                         # Com PDUs on Ethernet of the merged nodes (gateway/ethcom.py)
+        node = t.ecu(e.ecu)
+        if node is not None:
+            node.com.append(e.row())
+    if g.eth_com:
+        t.com_dbcs = list(cfg.dbc_paths())
     first = next((b.ecu for b in g.buses if g.dbc_files.get(b.name)), "")
     t.target = first
     return t
@@ -724,8 +797,14 @@ def generate(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, folder
         g.infos.append(f"{n_eth} message(s) the zonal ECU sends on CAN come from a node merged into another zonal "
                        f"ECU (Com TX on Ethernet there)")
     if g.eth_com:
-        g.infos.append(f"{len(g.eth_com)} Com PDU(s) on Ethernet of merged nodes are not generated here: ETH "
-                       f"Database (sheet 'Ethernet Com' of the report)")
+        ecus = sorted({e.ecu for e in g.eth_com})
+        g.infos.append(f"{len(g.eth_com)} Com PDU(s) on Ethernet of merged nodes ({', '.join(ecus)}): written into "
+                       f"the file of each zonal ECU by the CAN Gateway window (4 Generate) next to its gateway; the "
+                       f"Vector DBC converter is needed (sheet 'Ethernet Com' of the report)")
+        alone = [x for x in ecus if not any(b.ecu == x for b in g.buses)]
+        if alone:
+            g.infos.append(f"{', '.join(alone)} ha{'s' if len(alone) == 1 else 've'} no CAN bus: the file has only "
+                           f"its Com PDUs on Ethernet")
     from .report import write_generation
     g.report_path = write_generation(g, os.path.join(g.folder, REPORT_NAME))
     return g
@@ -753,6 +832,11 @@ def keep_user_settings(t, path: str) -> bool:
         for attr in ("ip", "tx_port", "rx_port", "mac"):
             if getattr(o, attr, None) not in ("", None):
                 setattr(n, attr, getattr(o, attr))
+        if hasattr(n, "com") and hasattr(o, "com"):         # Com PDUs on Ethernet the user switched off
+            off = {(r.get("direction"), r.get("message")) for r in o.com if r.get("enabled") is False}
+            for r in n.com:
+                if (r.get("direction"), r.get("message")) in off:
+                    r["enabled"] = False
         if hasattr(n, "gateway") and hasattr(o, "gateway"):
             n.sockets = o.sockets
             buses = n.gateway.buses
@@ -783,7 +867,7 @@ def _has_ip(t, name) -> bool:
 FRAME_COLUMNS = ("CAN bus", "Ethernet node", "CAN ID", "Message", "Type", "Sender", "Receivers", "Comes from",
                  "In the gateway", "Old DBC (bus)", "Note")
 ROW_COLUMNS = ("Routing", "Source bus", "Message", "Signal", "Destination bus(es)", "Dest message", "Dest signal")
-ETHCOM_COLUMNS = ("Ethernet node", "Com", "Message", "CAN ID", "Old bus", "Peer(s)", "Merged node(s)")
+ETHCOM_COLUMNS = ("Ethernet node", "Com", "Message", "CAN ID", "Old bus", "Peer(s)", "Merged node(s)", "Note")
 
 
 def gateway_text(fr: Frame, ecu: str) -> str:
@@ -818,5 +902,5 @@ def row_rows(g: Generation) -> list[tuple]:
 
 
 def ethcom_rows(g: Generation) -> list[tuple]:
-    return [(e.ecu, e.action, e.message, e.can_id, e.old_bus, ", ".join(e.peers), ", ".join(e.nodes))
-            for e in g.eth_com]
+    return [(e.ecu, e.action, e.message, e.can_id, e.old_bus, ", ".join(e.peers), ", ".join(e.nodes),
+             "; ".join(e.notes)) for e in g.eth_com]

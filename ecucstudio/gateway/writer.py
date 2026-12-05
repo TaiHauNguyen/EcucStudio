@@ -130,11 +130,12 @@ class Writer:
         p = self.p
         for bp in p.buses:
             self.bus(bp)
-        if p.enabled_routes:
+        eth = bool(p.enabled_routes or p.extra_sides)
+        if eth:
             self.ethernet()
         for sp in p.sides.values():
             self.side(sp)
-        if p.enabled_routes:
+        if eth:
             self.id_set()
         if p.enabled_routes or any(not cr.vsde for cr in p.enabled_can_routes):
             self.gateway()
@@ -648,8 +649,9 @@ def extract_delta(base: Base, added: list, path: str, meta: tuple | None = None)
     return arxml.XmlFile(path, raw)
 
 
-def generate(plan: Plan, base: Base | None = None, output: str | None = None) -> Result:
-    """Apply *plan* to a fresh copy of the base file and write *output* (default: plan.cfg.output)."""
+def generate(plan: Plan, base: Base | None = None, output: str | None = None, make_writer=None) -> Result:
+    """Apply *plan* to a fresh copy of the base file and write *output* (default: plan.cfg.output). *make_writer*
+    (plan, base) -> Writer: a writer that adds more (Com PDUs on Ethernet, gateway/ethcom.py)."""
     if not plan.ok:
         raise ValueError("The plan has errors:\n" + "\n".join(plan.errors))
     cfg = plan.cfg
@@ -657,7 +659,7 @@ def generate(plan: Plan, base: Base | None = None, output: str | None = None) ->
     if not out:
         raise ValueError("No output file given.")
     base = base or load_base(cfg)
-    w = Writer(plan, base)
+    w = make_writer(plan, base) if make_writer is not None else Writer(plan, base)
     w.apply()
     # the file carries its configuration and the list of what this generation added (to regenerate it later)
     conf = cfg.to_dict(os.path.dirname(out))
@@ -676,18 +678,25 @@ def generate(plan: Plan, base: Base | None = None, output: str | None = None) ->
                   plan.enabled_signal_routes)
 
 
+def extension_data(plan: Plan) -> bytes:
+    """Content of the .vsde file of *plan* (b"" = nothing for the converter)."""
+    from . import vsde
+    routes = [cr for cr in plan.enabled_can_routes if cr.vsde]
+    tx = [r for r in plan.enabled_routes if r.no_com]
+    signals = plan.enabled_signal_routes
+    return vsde.build(routes, tx, signals) if routes or tx or signals else b""
+
+
 def write_extension(plan: Plan, out: str) -> str:
     """The .vsde file for the DBC converter ('' = none): CAN -> CAN routes DaVinci makes, CAN PDUs fed from Ethernet
     that Com does not send, signal routes of the routing table. An existing one is rewritten also without routes (the
     project may list it)."""
     from . import vsde
     path = vsde.path_for(out)
-    routes = [cr for cr in plan.enabled_can_routes if cr.vsde]
-    tx = [r for r in plan.enabled_routes if r.no_com]
-    signals = plan.enabled_signal_routes
-    if not routes and not tx and not signals and not os.path.isfile(path):
+    data = extension_data(plan)
+    if not data and not os.path.isfile(path):
         return ""
-    data = vsde.build(routes, tx, signals)
+    data = data or vsde.build([])
     if os.path.isfile(path):
         with open(path, "rb") as fh:
             if fh.read() == data:

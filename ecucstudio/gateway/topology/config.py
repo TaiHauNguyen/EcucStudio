@@ -38,6 +38,10 @@ class EcuNode:
     gateway: GatewayConfig = field(default_factory=GatewayConfig)
     # existing sockets to use for a partner: {"<node>": {"can_to_eth": {SocketSide}, "eth_to_can": {SocketSide}}}
     sockets: dict = field(default_factory=dict)
+    # Com PDUs on Ethernet of DBC nodes merged into the ECU (zonal migration, gateway/ethcom.py): one dict per
+    # message {"message", "direction": "TX" | "RX", "bus" (old bus whose DBC file defines it), "peers", "nodes",
+    # "note", "enabled"}; their DBC files are TopologyConfig.com_dbcs
+    com: list = field(default_factory=list)
 
 
 @dataclass
@@ -68,6 +72,7 @@ class TopologyConfig:
     routing_table: str = ""
     table_hw: bool = False
     target: str = ""                # ECU whose gateway file is generated (main window)
+    com_dbcs: list = field(default_factory=list)     # DBC files that define the Com PDUs of EcuNode.com (old network)
     unassigned: list = field(default_factory=list)   # BusInput: DBC files not given to an ECU yet (main window)
     path: str = field(default="", compare=False)  # file the topology was loaded from / saved to (not saved)
 
@@ -108,6 +113,7 @@ class TopologyConfig:
             d["ecus"].append(x)
         if rel_to:
             d["routing_table"] = _rel(self.routing_table, rel_to)
+            d["com_dbcs"] = [_rel(p, rel_to) for p in self.com_dbcs]
         return d
 
     def save(self, path: str | None = None):
@@ -135,6 +141,7 @@ class TopologyConfig:
                   ecus=ecus, cross=build(CrossSettings, d.get("cross")), routes=dict(d.get("routes") or {}),
                   links=list(d.get("links") or []), table_hw=bool(d.get("table_hw", False)),
                   target=d.get("target", ""),
+                  com_dbcs=[_abs(p, rel_to) if rel_to else p for p in d.get("com_dbcs") or []],
                   unassigned=[build(BusInput, dict(x, dbc=_abs(x.get("dbc", ""), rel_to) if rel_to else
                                                    x.get("dbc", "")))
                               for x in d.get("unassigned") or [] if isinstance(x, dict)],
