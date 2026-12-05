@@ -18,7 +18,8 @@ A message *instance* is one message on one bus.
   - else the gateway's own message (a flow whose origin is the gateway).
 * A table row whose source network has no DBC file (a LIN bus, an Ethernet network) starts a flow from that network.
 * Receivers are the signal receivers (and message receivers) of the DBC. A gateway node among them is a destination
-  only when the gateway routes the message nowhere (it uses the message itself).
+  too, also when the gateway routes the message: the old gateway's own software receives it (in the zonal network the
+  HPC that replaces the old gateway must get it).
 """
 from __future__ import annotations
 
@@ -122,7 +123,7 @@ class Flow:
     cycle_ms: int | None = None
     fd: bool = False
     local: list[str] = field(default_factory=list)          # receivers on the origin bus
-    gateway_uses: list[str] = field(default_factory=list)   # gateway nodes that receive it and route it nowhere
+    gateway_uses: list[str] = field(default_factory=list)   # gateway nodes among its receivers (routed or not)
     hops: list[Hop] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -152,7 +153,6 @@ class Flow:
 
     def legs(self) -> list[Leg]:
         out = [Leg(n, self.origin_bus, self.message) for n in self.local]
-        out += [Leg(g, self.origin_bus, self.message, uses=True) for g in self.gateway_uses]
         for i, h in enumerate(self.hops):
             hops = self.chain(i)
             if h.external or not h.receivers:
@@ -160,13 +160,14 @@ class Flow:
                     out.append(Leg("", h.dst_bus, h.dst_msg, hops))
                 continue
             out += [Leg(n, h.dst_bus, h.dst_msg, hops) for n in h.receivers]
+        out += [Leg(g, self.origin_bus, self.message, uses=True) for g in self.gateway_uses]   # the old gateway's own
         return out
 
     @property
     def to_text(self) -> str:
         seen = []
         for leg in self.legs():
-            t = f"{leg.node or '?'} @ {leg.bus}" + (" (uses it)" if leg.uses else "")
+            t = f"{leg.node or '?'} @ {leg.bus}" + (" (receives it)" if leg.uses else "")
             if t not in seen:
                 seen.append(t)
         return ", ".join(seen)
@@ -578,8 +579,8 @@ def _flows(rep: FlowReport, routes: list[_Route], gwset: set):
         if m is not None:
             rx = _receivers(m, (f.own_signals or None) if f.own else None)
             f.local = [n for n in rx if n not in gwset and n not in f.origin_nodes]
-            if not f.hops and not f.own:
-                f.gateway_uses = [n for n in rx if n in gwset]
+            if not f.own and (not f.hops or f.kind == APP):    # NM / diagnostic / XCP: only when not routed
+                f.gateway_uses = [n for n in rx if n in gwset and n not in f.origin_nodes]
         for h in f.hops:
             if h.external:
                 continue
@@ -669,7 +670,7 @@ def path_rows(rep: FlowReport) -> list[tuple]:
     for f in rep.flows:
         node, bus = _origin_cells(f)
         for leg in f.legs():
-            routing = "the gateway uses it" if leg.uses else leg.hops[-1].kind if leg.hops else "direct"
+            routing = "the gateway receives it" if leg.uses else leg.hops[-1].kind if leg.hops else "direct"
             out.append((f.id_text, f.message, f.kind, node, bus, leg.via, leg.node or "?", leg.bus, leg.message,
                         ", ".join(leg.signals), routing))
     return out

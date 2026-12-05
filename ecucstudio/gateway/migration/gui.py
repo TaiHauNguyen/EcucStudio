@@ -950,7 +950,7 @@ class MigrationWindow:
                                                   f.from_text, f.via_text, f.to_text, note), tags=(tag,) if tag else ())
             self._flow_of[parent] = f
             for leg in f.legs():
-                to = f"{leg.node or '?'} @ {leg.bus}" + (" (uses it)" if leg.uses else "")
+                to = f"{leg.node or '?'} @ {leg.bus}" + (" (receives it)" if leg.uses else "")
                 name = leg.message if leg.message != f.message else ""
                 tv.insert(parent, "end", values=("", f"   -> {name}" if name else "", "", "", leg.via or "direct",
                                                  to, ", ".join(leg.signals)), tags=("leg",))

@@ -43,7 +43,7 @@ def cmd_flow(a):
             print(f"{f.id_text:>11} {f.message:<32} {f.from_text}")
             for leg in f.legs():
                 print(f"{'':12} -> {leg.node or '?'} @ {leg.bus}" + (f"   via {leg.via}" if leg.via else "") +
-                      ("   (the gateway uses it)" if leg.uses else ""))
+                      ("   (the gateway receives it)" if leg.uses else ""))
             for p in f.problems:
                 print(f"{'':12} [PROBLEM] {p}")
     for i in rep.infos:
