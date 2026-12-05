@@ -434,7 +434,7 @@ class GenerateTest(unittest.TestCase):
         cls.table = [node_table.EthNode("Central", "", "10.0.0.1", 50000, "hpc"),
                      node_table.EthNode("ZoneA", "", "10.0.0.2", 50000, "zonal"),
                      node_table.EthNode("ZoneB", "", "10.0.0.3", 50000, "zonal")]
-        cls.g = generate.generate(cls.cfg, cls.rep, cls.plan, "", cls.table, force=True)
+        cls.g = generate.generate(cls.cfg, cls.rep, cls.plan, "", cls.table, force=True, channels={"BODYCAN": 3})
 
     @classmethod
     def tearDownClass(cls):
@@ -533,6 +533,31 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual((r.enabled, r.peers), (True, ["ZoneA"]))
         self.assertFalse(routes[("ETH->CAN", "BodyCAN", "DoorState")].enabled)     # Com of the merged node
         self.assertEqual(routes[("ETH->CAN", "BodyCAN", "LampCmd")].peers, ["Central"])
+
+    def test_channel_ids(self):
+        """Channel id of each new CAN bus: set in tab 2, else remembered for the bus name (user settings); written to
+        the network file for the header ids <channel id><CAN id>."""
+        from ecucstudio.gateway import nodes
+        from ecucstudio.gateway.migration.config import MigrationConfig, NewBus
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        t = TopologyConfig.load(self.g.network_path)
+        chans = {os.path.basename(b.dbc): b.channel_id for e in t.ecus for b in e.gateway.buses}
+        self.assertEqual(chans["BodyCAN.dbc"], 3)                     # remembered for "BODYCAN"
+        self.assertIsNone(chans["PowerCAN.dbc"])
+        self.assertEqual(nodes.channel_for({"REARCAN": 6}, "Rear_CAN"), 6)     # case and '_' ignored
+        cfg = MigrationConfig(can_buses=[NewBus("Rear_CAN", "ZoneA", "RearCAN", None, 6)])
+        again = MigrationConfig.from_dict(cfg.to_dict())
+        self.assertEqual(again.can_buses[0].channel_id, 6)
+        self.assertEqual(again.channel_of(NewBus("X", old="Rear_CAN"), {"REARCAN": 4}), 4)    # by its old bus
+
+        class FakeSettings(dict):
+            def save(self):
+                pass
+        st = FakeSettings()
+        nodes.remember_channel("Body_CAN", 7, st)
+        self.assertEqual(nodes.load_channels(st), {"BODYCAN": 7})
+        nodes.remember_channel("BODYCAN", None, st)
+        self.assertEqual(nodes.load_channels(st), {})
 
     def test_gateway_or_app(self):
         """Each message of a zonal ECU's bus: routed by the gateway only when an Ethernet node needs it; what only the
@@ -665,7 +690,7 @@ class EthComTest(unittest.TestCase):
         plan = tobe.plan(cfg, rep)
         table = [node_table.EthNode(n, "", f"10.0.0.{i + 1}", 50000, r) for i, (n, r) in enumerate(
             [("Central", "hpc"), ("ZoneA", "zonal"), ("ZoneB", "zonal"), ("ZoneC", "zonal")])]
-        cls.g = generate.generate(cfg, rep, plan, "", table, force=True)
+        cls.g = generate.generate(cfg, rep, plan, "", table, force=True, channels={"POWERCAN": 5, "BODYCAN": 3})
         cls.t = TopologyConfig.load(cls.g.network_path)
         cls.tp = {}
         for target in ("ZoneB", "ZoneC"):
@@ -707,6 +732,10 @@ class EthComTest(unittest.TestCase):
                                         ("TX", "DoorToLamp"), ("TX", "GwBodyInfo")])
         self.assertEqual((rows[("RX", "BattState")]["peers"], rows[("RX", "BattState")]["bus"]), (["ZoneA"],
                                                                                                     "PowerCAN"))
+        # CAN id, length and channel id (of the new bus made from the old bus): for the header ids
+        self.assertEqual([rows[("RX", "BattState")].get(k) for k in ("can_id", "length", "channel")],
+                         ["0x100", 8, 5])
+        self.assertNotIn("channel", rows[("TX", "GwBodyInfo")])           # InfoCAN: no bus, no channel id
         self.assertEqual(rows[("RX", "GwOwnBody")]["peers"], ["Central"])          # the old gateway's own message
         self.assertEqual(rows[("TX", "DoorState")]["nodes"], ["DoorCtl"])
         self.assertEqual((rows[("TX", "GwBodyInfo")]["bus"], rows[("TX", "GwBodyInfo")]["peers"]),
@@ -812,6 +841,30 @@ class EthComTest(unittest.TestCase):
         res2 = generate_topology(tp, ["ZoneB"], {"ZoneB": ethcom.gateway_writer(self.com_plan("ZoneB"))})[0][1]
         with open(res.output, "rb") as a, open(res2.output, "rb") as c:
             self.assertEqual(a.read(), c.read())
+
+    def test_com_rx_with_another_length_is_a_pdu_of_its_own(self):
+        """A Com RX the gateway also routes to CAN from the same node with another length is not put on the gateway's
+        PDU: a PDU of its own, with the header id the topology plan chose (<channel id><CAN id>); without one the
+        header id is twice on the link (error)."""
+        tp = self.tp["ZoneB"]
+        g = next(r for r in tp.plans["ZoneB"].enabled_routes if r.direction == "ETH->CAN"
+                 and r.message.name == "DoorState")
+        length = g.length
+        try:
+            g.length = length + 2
+            cp = self.com_plan("ZoneB")
+            self.assertEqual(cp.shared, {})
+            row = next(r for r in cp.rows if r.name == "DoorState")
+            self.assertTrue(any(n.startswith("a PDU of its own") for n in row.notes), row.notes)
+            self.assertTrue(any("0x00000300 twice on the link ZoneC -> ZoneB" in e and "(Com RX)" in e
+                                and "(gateway BodyCAN)" in e for e in cp.errors), cp.errors)
+            tp.com_ids[("ZoneC", "ZoneB", "DoorState")] = (0x00090300, "channel 9 + CAN id")
+            cp = self.com_plan("ZoneB")
+            self.assertEqual(cp.errors, [])
+            self.assertEqual(cp.ids[("RX", "DoorState")], {"ZoneC": 0x00090300})
+        finally:
+            g.length = length
+            tp.com_ids.pop(("ZoneC", "ZoneB", "DoorState"), None)
 
     def test_report_of_every_ecu(self):
         """The message report of the whole network has a section for the Com PDUs on Ethernet of every ECU."""

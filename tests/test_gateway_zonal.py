@@ -136,6 +136,50 @@ class ZonalTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "network_message_paths.html")))
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "network.lock.json")))
 
+    def test_same_can_id_on_one_link_gets_the_channel_id(self):
+        """A CAN id twice on one Ethernet link with another layout: header id <channel id (1 byte)><CAN id (2 bytes)>
+        when the CAN buses have a channel id, else an error as before; the same layout twice stays an error; the Com
+        PDUs on Ethernet of the network file count too."""
+        from ecucstudio.gateway import planner
+        self.assertEqual(planner.channel_header_id(5, 0x49A), 0x0005049A)
+        self.assertIsNone(planner.channel_header_id(None, 0x49A))
+        self.assertIsNone(planner.channel_header_id(3, 0x18FF0001))        # CAN id longer than 2 bytes
+        self.assertEqual(planner.bus_channel("0x07"), 7)
+        self.assertIsNone(planner.bus_channel(0))
+        # BusB gets another message with the CAN id of BusA/Extra (0x102); ZoneA sends both to Central
+        _dbc(self.tmp, "BusB", ["ZoneA", "Dash"], [
+            (256, "EngineData", 8, "ZoneA", _sigs("Dash", "EngSpeed", "EngTemp")),
+            (258, "DashState", 4, "Dash", _sigs("ZoneA", "DashMode"))])
+        tplan = make_topology_plan(self.cfg)
+        self.assertTrue(any("header id 0x00000102" in e for e in tplan.errors), tplan.errors)
+        self.assertTrue(any("no CAN channel id" in w and "DashState" in w for w in tplan.warnings), tplan.warnings)
+        bus_a, bus_b = self.cfg.ecus[0].gateway.buses
+        bus_a.channel_id, bus_b.channel_id = 1, 2
+        zone_b = self.cfg.ecus[1]
+        zone_b.gateway.buses[0].channel_id = 3
+        # ZoneB's merged software sends Door2 to ZoneA with the CAN id of Door (0x200), which its gateway routes
+        # to ZoneA too (routing table rows 3 / 4)
+        zone_b.com = [{"message": "Door2", "direction": "TX", "bus": "OldBody", "can_id": "0x200", "length": 4,
+                       "channel": 9, "peers": ["ZoneA"]}]
+        tplan = make_topology_plan(self.cfg)
+        self.assertEqual(tplan.errors, [])
+        a, b = self.routes(tplan, "ZoneA"), self.routes(tplan, "ZoneB")
+        self.assertEqual(a["BusA/Extra", "CAN->ETH"].header_id, 0x00010102)
+        self.assertEqual(a["BusB/DashState", "CAN->ETH"].header_id, 0x00020102)
+        self.assertTrue(a["BusB/DashState", "CAN->ETH"].header_note.startswith("channel 2 + CAN id"),
+                        a["BusB/DashState", "CAN->ETH"].header_note)
+        self.assertEqual(b["BusC/Door", "CAN->ETH"].header_id, 0x00030200)            # the gateway's Door
+        self.assertEqual(a["BusA/Door", "ETH->CAN"].header_id, 0x00030200)            # the other end, the same
+        self.assertEqual(tplan.com_ids[("ZoneB", "ZoneA", "Door2")][0], 0x00090200)   # the Com PDU
+        self.assertEqual(b["BusC/Wheel", "ETH->CAN"].header_id, 0x101)                # once on its link: CAN id
+        # the same message (same layout) from two buses to one node stays an error
+        _dbc(self.tmp, "BusB", ["ZoneA", "Dash"], [
+            (256, "EngineData", 8, "ZoneA", _sigs("Dash", "EngSpeed", "EngTemp")),
+            (258, "Extra", 8, "Dash", _sigs("ZoneA", "ExtraSig"))])
+        zone_b.com = []
+        tplan = make_topology_plan(self.cfg)
+        self.assertTrue(any("header id 0x00000102" in e for e in tplan.errors), tplan.errors)
+
     def test_handled_by_gateway_or_app(self):
         """First column of the route table: who handles each message. The network file says which messages the
         ECU's software (Com) uses ('app') and which ones no Ethernet node needs ('ethernet': false)."""

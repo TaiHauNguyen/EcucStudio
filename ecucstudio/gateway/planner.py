@@ -4,8 +4,10 @@ The plan only reads the base file; :mod:`writer` applies it. Rules:
 
 * messages the selected DBC node receives are routed CAN -> ETH, messages it sends ETH -> CAN (1:1)
 * the SoAd header id is the CAN id, zero-padded to 32 bit. It must be unique per link (sending socket ->
-  receiving socket): the same CAN id to / from another node is fine, twice on one link is an error; with
-  header.collision_flag the later PDU gets a flag k << 29 instead (see flagged_ids)
+  receiving socket): the same CAN id to / from another node is fine. Twice on one link for PDUs of another layout
+  (another message, or the same message with another length) and with a channel id on their CAN buses: each gets
+  <channel id (1 byte)> <CAN id (2 bytes)> (channel_choice); else it is an error, or with header.collision_flag the
+  later PDU gets a flag k << 29 instead (see flagged_ids)
 * ETH -> CAN: the same CAN id from the same Ethernet node on several buses is one message: one Ethernet PDU
   forwarded to every bus (1:N)
 * a CAN bus that already exists in the base file is reused (frames are matched by CAN id), otherwise a
@@ -2001,18 +2003,25 @@ class Planner:
         routes = [r for r in own if r.header_id >= 0] + \
                  [r for r in own if r.header_id < 0]     # fixed ids (user / kept) first
         unflagged, flagged = [], []
-        for r in routes:
-            sps = [plan.sides[(r.direction, p)] for p in r.peers if (r.direction, p) in plan.sides]
-            if not sps:
-                continue
+
+        def links_of(r) -> dict:
             # one identifier (header id) for every destination: free on each link involved
             links = {}
-            for sp in sps:
+            for sp in (plan.sides[(r.direction, p)] for p in r.peers if (r.direction, p) in plan.sides):
                 peer = sp.peer if sp.peer not in ("", "default") else (sp.remote_ip or sp.remote.rsplit("/", 1)[-1])
                 if r.direction == CAN_TO_ETH:
                     links.setdefault(link_key(sp.local, sp.remote), f"{plan.ecu_name} to {peer}")
                 else:
                     links.setdefault(link_key(sp.remote, sp.local), f"{peer} to {plan.ecu_name}")
+            return links
+        # the CAN id twice on one link with another layout: <channel id><CAN id> (ids not set yet only)
+        chosen, _missing = channel_choice([
+            IdUser(k, header_base_id(r.message, hcfg), r.message.name, r.length, r.bus.cfg.channel_id, r, r.bus.name)
+            for r in routes if r.header_id < 0 for k in links_of(r)])
+        for r in routes:
+            links = links_of(r)
+            if not links:
+                continue
 
             def clash(hid):
                 for k, where in links.items():
@@ -2031,6 +2040,8 @@ class Planner:
                 r.header_id, r.locked, r.header_note = -1, False, ""
             user = r.header_id >= 0                 # set by the user / kept: never changed, only checked
             hid = r.header_id if user else base_id
+            if not user and ref_key(r) in chosen:
+                hid, r.header_note = chosen[ref_key(r)]
             hit = clash(hid)
             if hit and not user and hcfg.collision_flag:
                 k, cand = next(((k, c) for k, c in flagged_ids(base_id, hcfg) if not clash(c)), (0, -1))
@@ -2095,8 +2106,78 @@ COLLISION_FLAG_HELP = ("Off: the second PDU with the same header id on one link 
                        "never uses). The PDU that comes first, or kept from the previous file, keeps the CAN id. "
                        "The other Ethernet node must use the same header id: see the Header ID column / Message "
                        "report.")
-CLASH_HELP = ("Disable one of them, enter another header id, or switch on the collision flag (header id + a flag "
-              "bit when the CAN id is twice on one link).")
+CLASH_HELP = ("Disable one of them, enter another header id, give the CAN buses a channel id (header id = channel "
+              "id + CAN id when the layouts differ; Zonal Migration tab 2, or \"channel_id\" of the bus), or switch "
+              "on the collision flag (header id + a flag bit when the CAN id is twice on one link).")
+
+
+# ---------------------------------------------------------------------------- header id with the CAN channel id
+def bus_channel(value) -> int | None:
+    """Channel id of a CAN bus (BusInput.channel_id, network file / migration file): 1..255, else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        v = int(str(value).strip(), 0)
+    except ValueError:
+        return None
+    return v if 1 <= v <= 0xFF else None
+
+
+def channel_header_id(channel, base_id: int) -> int | None:
+    """Header id <CAN channel id (1 byte)> <CAN id (2 bytes)> (bit 31 kept: extended id with extended_flag) for a CAN
+    id that is twice on one link with another layout; None without channel id or when the CAN id needs more than 2
+    bytes."""
+    ch, can = bus_channel(channel), base_id & 0x7FFFFFFF
+    if ch is None or can > 0xFFFF:
+        return None
+    return (base_id & 0x80000000) | (ch << 16) | can
+
+
+@dataclass
+class IdUser:
+    """A PDU on Ethernet that would get header id *base_id* (the CAN id) on *link* (sender, receiver)."""
+    link: tuple
+    base_id: int
+    name: str                   # message
+    length: int
+    channel: int | None         # channel id of its CAN bus (Com PDU: of the old bus whose DBC file defines it)
+    ref: object                 # what gets the id: a Route, or a hashable key (Com PDU)
+    where: str = ""             # its CAN bus, for the texts
+
+
+def ref_key(ref):
+    return ref if isinstance(ref, (tuple, str)) else id(ref)
+
+
+def channel_choice(users: list[IdUser]) -> tuple[dict, list[str]]:
+    """The CAN id is the header id unless it is twice on one link for PDUs of another layout (another message, or the
+    same message with another length): then each of them gets <channel id><CAN id> (channel_header_id). Uses of one
+    PDU (same message and length: 1:N, a Com PDU on the gateway's PDU) count once; the same layout twice stays an
+    error as before. Returns ({ref_key: (header id, note)}, texts of the PDUs that need a channel id and have none)."""
+    groups = collections.defaultdict(list)
+    for u in users:
+        groups[(u.link, u.base_id)].append(u)
+    out, missing = {}, []
+    for (link, base), us in groups.items():
+        pdus: dict = {}
+        for u in us:
+            pdus.setdefault((u.name, u.length), []).append(u)
+        if len(pdus) < 2:
+            continue
+        for (name, length), same in pdus.items():
+            ch = next((u.channel for u in same if bus_channel(u.channel) is not None), None)
+            hid = channel_header_id(ch, base)
+            if hid is None:
+                why = "no channel id" if (base & 0x7FFFFFFF) <= 0xFFFF else "CAN id longer than 2 bytes"
+                t = f"{name} ({', '.join(dict.fromkeys(u.where for u in same if u.where)) or '?'}: {why})"
+                if t not in missing:
+                    missing.append(t)
+                continue
+            others = ", ".join(dict.fromkeys(n for (n, ln) in pdus if (n, ln) != (name, length)))
+            note = f"channel {bus_channel(ch)} + CAN id (also {others} on the link)"
+            for u in same:
+                out.setdefault(ref_key(u.ref), (hid, note))
+    return out, missing
 
 
 def flagged_ids(base_id: int, hcfg):

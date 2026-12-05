@@ -343,11 +343,13 @@ class MigrationWindow:
         ttk.Button(bar, text="Remove", command=self.remove_bus).pack(side="left", padx=4)
         ttk.Label(cf, text="One bus per old bus (same name) until you change it: double-click Ethernet node to give "
                            "each bus its zonal ECU (or the HPC). Add… a bus that does not exist yet (an old bus "
-                           "split in two). Double-click the other columns: rename, old bus, CAN FD.",
+                           "split in two). Double-click the other columns: rename, old bus, CAN FD, channel id "
+                           "(1..255: header id <channel id><CAN id> when a CAN id is twice on one Ethernet link "
+                           "with another layout; remembered per bus name for the next files).",
                   foreground=GRAY, wraplength=500).pack(fill="x", pady=(4, 2))
         f, self.can_tv = _table(cf, (("bus", "CAN bus", 120, False), ("ecu", "Ethernet node", 100, False),
                                     ("old", "Made from old bus", 115, False), ("fd", "CAN FD", 75, False),
-                                    ("nodes", "Nodes", 200, True)), height=10)
+                                    ("ch", "Channel id", 75, False), ("nodes", "Nodes", 200, True)), height=10)
         f.pack(fill="both", expand=True)
         self.can_tv.bind("<Double-1>", self._can_double)
         self.can_tv.tag_configure("bad", foreground=RED)
@@ -672,6 +674,20 @@ class MigrationWindow:
             cur = vals[0] if b.fd is None else vals[1] if b.fd else vals[2]
             _choose_menu(self.can_tv, event, vals, cur,
                          setter(lambda x, v: setattr(x, "fd", None if v == vals[0] else v == vals[1])))
+        elif col == "#5":
+            def channel(text):
+                text = text.strip()
+                if text and not (text.isdigit() and 1 <= int(text) <= 255):
+                    self.log(f"Channel id of {name}: a number 1..255 (empty = none)", "warning")
+                    return
+                v = int(text) if text else None
+                setter(lambda x, _v: setattr(x, "channel_id", v))(text)
+                try:
+                    eth_nodes.remember_channel(name, v, _settings())
+                except Exception:       # no settings: kept in the migration file only
+                    pass
+            cur = self.cfg.channel_of(b, self._channels())
+            _edit_cell(self.can_tv, item, "#5", "" if cur is None else str(cur), channel)
         elif col == "#1":
             def renamed(text):
                 if text and text != name and self.cfg.bus(text, olds) is None:
@@ -952,14 +968,24 @@ class MigrationWindow:
                 if p.kind == tobe.ON_CAN:
                     on_bus.setdefault(p.bus, []).append(n if o == next((b.old for b in buses if b.name == p.bus),
                                                                        None) else f"{n} (from {o})")
+        channels = self._channels()
         for b in buses:
             fd = "auto" if b.fd is None else "CAN FD" if b.fd else "classic"
-            tv.insert("", "end", values=(b.name, b.ecu or "? (choose)", b.old or "-", fd,
+            ch = self.cfg.channel_of(b, channels)
+            tv.insert("", "end", values=(b.name, b.ecu or "? (choose)", b.old or "-", fd, "-" if ch is None else ch,
                                          ", ".join(dict.fromkeys(on_bus.get(b.name, [])))),
                       tags=("bad",) if not b.ecu else ())
         _autofit(self.eth_tv)
         _autofit(tv)
         self.show_nodes()
+
+    @staticmethod
+    def _channels() -> dict:
+        """Channel ids the user gave bus names before (user settings): defaults of the Channel id column."""
+        try:
+            return eth_nodes.load_channels(_settings())
+        except Exception:               # no settings
+            return {}
 
     def show_nodes(self):
         tv = self.node_tv
@@ -1087,7 +1113,7 @@ class MigrationWindow:
         self.win.configure(cursor="watch")
         self.win.update_idletasks()
         try:
-            g = generate.generate(self.cfg, self.rep, self.plan, folder, table, force)
+            g = generate.generate(self.cfg, self.rep, self.plan, folder, table, force, self._channels())
         except Exception as exc:        # shown in the log
             lines = _error_lines(exc)
             self.log("[ERROR] " + lines[0], "error")

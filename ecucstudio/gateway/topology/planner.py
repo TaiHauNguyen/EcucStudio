@@ -8,7 +8,9 @@
 3. Each ECU is planned again with the result: the sender sends the PDU to the other ECU (eth_peers), the receiver
    takes it from the sender (eth_peer) under the sender's Ethernet PDU name.
 4. Header ids are assigned once for the whole network: header id = CAN id, unique per link (sending node ->
-   receiving node, including the ids the bases already use), user / lock file values first. Twice on one link is an
+   receiving node, including the ids the bases already use), user / lock file values first. The CAN id twice on one
+   link for PDUs of another layout (gateway routes and the Com PDUs on Ethernet of the network file together): each
+   gets <channel id><CAN id> when its CAN bus has a channel id (planner.channel_choice). Else twice on one link is an
    error, or with the collision flag option (header.collision_flag) the later PDU gets k << 29. Both ends get the
    same value.
 """
@@ -21,8 +23,9 @@ from dataclasses import dataclass, field
 
 from ..base import ANY, link_key, link_owners
 from ..config import EthPeer, GatewayConfig, HeaderSettings, SocketSide
-from ..planner import (CAN_TO_ETH, CLASH_HELP, ETH_TO_CAN, Planner, Route, _norm_gateway_name, _valid_ip, flag_warning,
-                       flagged_ids, fmt, header_base_id, load_base, old_flag, pair_problem, sanitize)
+from ..planner import (CAN_TO_ETH, CLASH_HELP, ETH_TO_CAN, IdUser, Planner, Route, _norm_gateway_name, _valid_ip,
+                       bus_channel, channel_choice, flag_warning, flagged_ids, fmt, header_base_id, load_base,
+                       old_flag, pair_problem, parse_int, ref_key, sanitize)
 from .config import TopologyConfig, socket_side
 
 
@@ -66,6 +69,8 @@ class TopologyPlan:
     cross: list = field(default_factory=list)       # CrossRoute
     links: list = field(default_factory=list)       # EthLink
     header_ids: dict = field(default_factory=dict)  # link key -> header id (lock file)
+    com_ids: dict = field(default_factory=dict)     # (sender, receiver, message) -> (header id, note): Com PDUs on
+                                                    # Ethernet with <channel id><CAN id> (gateway/ethcom.py)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     infos: list[str] = field(default_factory=list)
@@ -603,6 +608,7 @@ class TopologyPlanner:
                 items.append((order[kind], key, keys, base_id, fixed, kind, r, hcfg))
         items.sort(key=lambda x: x[0])               # stable: ECU / route order within each group
         values, unflagged, flagged = {}, [], []
+        chosen = self._channel_ids(second)
 
         def clash(keys, hid):
             for k in keys:
@@ -622,6 +628,8 @@ class TopologyPlanner:
                           f"id is assigned.")
                 fixed, kind, note = -1, "", ""
             hid = fixed if fixed >= 0 else base_id
+            if fixed < 0 and ref_key(r) in chosen:
+                hid, note = chosen[ref_key(r)]
             hit = clash(keys, hid)
             if hit and kind != "user" and hcfg.collision_flag:
                 k, cand = next(((k, c) for k, c in flagged_ids(base_id, hcfg) if not clash(keys, c)), (0, -1))
@@ -661,6 +669,51 @@ class TopologyPlanner:
                 continue
             cr.header_id = hid
             cr.dst.header_id, cr.dst.header_note, cr.dst.locked = hid, f"same as {cr.src_ecu}", False
+
+    def _channel_ids(self, second: dict) -> dict:
+        """<channel id><CAN id> for the PDUs whose CAN id is twice on one link with another layout: the gateway routes
+        of every ECU and the Com PDUs on Ethernet of the network file (planner.channel_choice). Sets the ids of the
+        routes that are not assigned in _assign_headers (an ECU's ETH -> CAN fed by another ECU's Com) and of the Com
+        PDUs (plan.com_ids); returns the others by ref_key."""
+        cfg, plan = self.cfg, self.plan
+        fed = {id(cr.dst) for cr in plan.enabled_cross}
+        users, late = [], []
+        for ecu, pl in second.items():
+            hcfg = pl.cfg.header
+            for r in pl.plan.enabled_routes:
+                if r.fanout_of is not None or not any((r.direction, p) in pl.plan.sides for p in r.peers):
+                    continue
+                u = lambda link: IdUser(link, header_base_id(r.message, hcfg), r.message.name, r.length,
+                                        r.bus.cfg.channel_id, r, f"{ecu}/{r.bus.name}")
+                if r.direction == CAN_TO_ETH:
+                    users += [u((ecu, p)) for p in r.peers]
+                elif id(r) not in fed:              # the receiving end of a cross route has the sender's id
+                    users.append(u((r.peers[0], ecu)))
+                    if cfg.ecu(r.peers[0]) is not None and r.header_id < 0:
+                        late.append(r)
+        for node in cfg.ecus:
+            for row in getattr(node, "com", None) or []:
+                cid, msg = parse_int(row.get("can_id")), row.get("message", "")
+                peers = [p for p in row.get("peers") or [] if p and p != node.name]
+                if row.get("enabled") is False or cid is None or not msg or not peers:
+                    continue
+                length, ch = parse_int(row.get("length")) or 0, bus_channel(row.get("channel"))
+                where = f"{node.name} Com ({row.get('bus', '')})"
+                if row.get("direction") == "TX":
+                    users += [IdUser((node.name, p), cid, msg, length, ch, (node.name, p, msg), where) for p in peers]
+                else:
+                    users.append(IdUser((peers[0], node.name), cid, msg, length, ch, (peers[0], node.name, msg), where))
+        chosen, missing = channel_choice(users)
+        plan.com_ids = {k: v for k, v in chosen.items() if isinstance(k, tuple)}
+        for r in late:
+            if ref_key(r) in chosen:
+                r.header_id, r.header_note = chosen[ref_key(r)]
+        if missing:
+            self.warn(f"{len(missing)} PDU(s) have a CAN id that is twice on one Ethernet link with another layout "
+                      f"and no CAN channel id for the header id <channel id><CAN id>: {', '.join(missing[:8])}"
+                      f"{' ...' if len(missing) > 8 else ''}. Set the channel id of their CAN bus (Zonal Migration "
+                      f"tab 2, then Generate files again; or \"channel_id\" of the bus in the network file).")
+        return chosen
 
     # ------------------------------------------------------------------ contract
     def _build_links(self, second: dict):
