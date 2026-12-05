@@ -29,7 +29,7 @@ import os
 from dataclasses import dataclass, field
 
 from ..arxml import q
-from . import vsde, xmlorder
+from . import lineth, vsde, xmlorder
 from .ethdb import planner as eplanner
 from .ethdb import vlc
 from .ethdb.config import EthDbConfig, EthDbNode
@@ -49,7 +49,13 @@ def rows_of(t, ecu: str) -> list[dict]:
 
 
 def com_ecus(t) -> list[str]:
-    return [e.name for e in t.ecus if getattr(e, "com", None)]
+    return [e.name for e in t.ecus if getattr(e, "com", None) or getattr(e, "lin", None)]
+
+
+def has_com(t, ecu: str) -> bool:
+    """ECU *ecu* has Com PDUs on Ethernet: of merged nodes (EcuNode.com) or LIN frames (EcuNode.lin)."""
+    node = t.ecu(ecu)
+    return node is not None and bool(getattr(node, "com", None) or getattr(node, "lin", None))
 
 
 def eth_config(t, target: str, rows: list[dict]) -> EthDbConfig:
@@ -91,6 +97,7 @@ class ComPlan:
     rows: list[MessagePlan] = field(default_factory=list)
     ids: dict = field(default_factory=dict)          # (direction, message) -> {peer: header id}
     shared: dict = field(default_factory=dict)       # message -> gateway Route (Com RX on the gateway's ETH PDU)
+    lin_bus: dict = field(default_factory=dict)      # (direction, message) -> LIN bus (frames of a LIN bus)
     external: set = field(default_factory=set)       # paths of the ECU's DBC import (referenced, not copied)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -113,15 +120,18 @@ def _source(cfg: EthDbConfig, cache: dict, log=None) -> Source:
     return cache[key]
 
 
-def imported_paths(dbcs: list[str], cache: dict, log=None, ecu: str = "", extension: bytes = b"") -> set[str]:
-    """Element paths DaVinci has for ECU *ecu* when *dbcs* are imported with the .vsde file content *extension*: the
-    converter is run as DaVinci runs it and only the ECU's part is read (signals of a CAN PDU Com does not send, e.g.
-    one fed from Ethernet, are not in it)."""
+def imported_paths(dbcs: list[str], cache: dict, log=None, ecu: str = "", extension: bytes = b"",
+                   more_ecus=()) -> set[str]:
+    """Element paths DaVinci has for ECU *ecu* when *dbcs* (DBC and LDF files) are imported with the .vsde file
+    content *extension*: the converter is run as DaVinci runs it and only the ECU's part is read (signals of a CAN PDU
+    Com does not send, e.g. one fed from Ethernet, are not in it). *more_ecus*: other nodes that are the ECU (the LIN
+    master of its LDF files), their parts are added."""
     if not dbcs:
         return set()
     digest = hashlib.sha1(extension).hexdigest()[:16]
-    key = ("imported", ecu, digest) + tuple((os.path.normcase(p), os.path.getmtime(p) if os.path.isfile(p) else 0)
-                                            for p in dbcs)
+    more = tuple(e for e in more_ecus if e and e != ecu)
+    key = ("imported", ecu, more, digest) + tuple((os.path.normcase(p), os.path.getmtime(p) if os.path.isfile(p)
+                                                   else 0) for p in dbcs)
     if key not in cache:
         from .base import Base
         files = list(dbcs)
@@ -132,9 +142,31 @@ def imported_paths(dbcs: list[str], cache: dict, log=None, ecu: str = "", extens
             with open(path, "wb") as fh:
                 fh.write(extension)
             files.append(path)
-        out, _notes = vlc.convert(files, vlc.find(), log, extracts=True)
-        cache[key] = set(Base(vlc.ecu_output(out, ecu)).path_of.values())
+        out, notes = vlc.convert(files, vlc.find(), log, extracts=True)
+        bad = [n for n in notes if n.startswith("[error] Cannot open")]
+        if bad:                         # DaVinci cannot import that file either
+            raise RuntimeError("; ".join(bad))
+        paths = set(Base(vlc.ecu_output(out, ecu)).path_of.values()) if ecu or not more else set()
+        for e in more:
+            extract = vlc.ecu_output(out, e)
+            if extract != out:          # only the ECU's own part, never the whole output
+                paths |= set(Base(extract).path_of.values())
+        cache[key] = paths
     return cache[key]
+
+
+def _message_names(dbcs: list[str], cache: dict) -> set[str]:
+    from . import dbcread
+    out = set()
+    for p in dbcs:
+        key = ("names", os.path.normcase(p), os.path.getmtime(p) if os.path.isfile(p) else 0)
+        if key not in cache:
+            try:
+                cache[key] = {m.name for m in dbcread.load(p).messages}
+            except (OSError, ValueError):
+                cache[key] = set()
+        out |= cache[key]
+    return out
 
 
 def _gateway_id(tp, target: str, r: MessagePlan, peer: str):
@@ -159,20 +191,31 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
     cache = cache if cache is not None else {}
     cp = ComPlan(target)
     every = rows_of(t, target)
-    wanted = [r for r in every if r.get("enabled", True)]
-    if not every:
-        return cp
-    if not t.com_dbcs:
+    if every and not t.com_dbcs:
         cp.errors.append(f"{target}: the network file lists Com PDUs on Ethernet but not the DBC files that define "
                          f"them: make the files again with the Zonal Migration (Generate files...).")
+        every = []
+    lin = lineth.com_part(t, target, _message_names(t.com_dbcs, cache) if every and lineth.inputs(t, target)
+                          else ())
+    cp.errors += lin.errors
+    cp.warnings += lin.warnings
+    cp.lin_bus = dict(lin.buses)
+    lin_rows = {(w["direction"], w["message"]): w for w in lin.rows}
+    merged = every
+    every = every + lin.rows
+    wanted = [r for r in every if r.get("enabled", True)]
+    if not every:
+        cp.infos += lin.infos
         return cp
     if converter_output is None and not vlc.find():
         cp.errors.append(f"{target}: the Com PDUs on Ethernet are copied from the Vector DBC converter output of the "
-                         f"old DBC files, but the converter (LegacyDb2SystemDescrConverter.exe) was not found: set "
-                         f"DVCfgCmd.exe in EcucStudio's project settings (the converter is in "
-                         f"<SIP>/Core/Misc/LegacyDb2SystemDescrConverter/Application), then analyze again.")
+                         f"DBC files (old network, Ethernet copy of the LIN frames), but the converter "
+                         f"(LegacyDb2SystemDescrConverter.exe) was not found: set DVCfgCmd.exe in EcucStudio's project "
+                         f"settings (the converter is in <SIP>/Core/Misc/LegacyDb2SystemDescrConverter/Application), "
+                         f"then analyze again.")
         return cp
     cfg = cp.cfg = eth_config(t, target, every)
+    cfg.dbcs = (list(t.com_dbcs) if merged else []) + lin.dbcs
     try:
         if converter_output is not None:
             cp.src = Source(cfg, converter_output)
@@ -185,14 +228,17 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
     own = tp.plans.get(target) if tp is not None else None
     if external is not None:
         cp.external = set(external)
-    elif node is not None and node.gateway.buses and own is not None:
+    elif node is not None and ((node.gateway.buses and own is not None) or lin.ldfs):
         try:
-            ecu = next((n for n in (vsde.converter_ecu(b) for b in own.buses) if n), target)
-            cp.external = imported_paths([b.dbc for b in node.gateway.buses if b.dbc], cache, log, ecu,
-                                         extension_data(own))
+            if node.gateway.buses and own is not None:
+                ecu = next((n for n in (vsde.converter_ecu(b) for b in own.buses) if n), target)
+                cp.external = imported_paths([b.dbc for b in node.gateway.buses if b.dbc] + lin.ldfs, cache, log,
+                                             ecu, extension_data(own), lin.masters)
+            else:                           # no CAN bus: its LDF import only
+                cp.external = imported_paths(lin.ldfs, cache, log, "", b"", lin.masters)
         except (OSError, RuntimeError, ValueError) as exc:
-            cp.errors.append(f"{target}: the DBC files of {target} cannot be converted (to find what its DBC import "
-                             f"already has): {exc}")
+            cp.errors.append(f"{target}: the DBC / LDF files of {target} cannot be converted (to find what its "
+                             f"import already has): {exc}")
             return cp
     ep = cp.ep = eplanner.make_plan(cfg, cp.src, target)
     by_key = {(r.direction, r.name): r for r in ep.rows}
@@ -206,7 +252,7 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
         r.notes = [x for x in r.notes if not x.startswith(("sender chosen by hand", "receivers chosen by hand"))]
         if w.get("note"):
             r.notes.append(w["note"])
-        if w.get("nodes"):
+        if w.get("nodes") and "lin" not in w:
             r.notes.append("merged node(s): " + ", ".join(w["nodes"]))
         if w not in wanted:
             r.enabled, r.reason = False, "switched off"
@@ -219,6 +265,12 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
     com_ids = getattr(tp, "com_ids", None) or {}
     for r in cp.enabled_rows:
         ids, notes = {}, set()
+        w = lin_rows.get((r.direction, r.name))
+        if w is not None:                   # a LIN frame: <type LIN> <channel id> <frame id>
+            r.header_id = w["header_id"]
+            r.header_note = f"LIN: type 0x01, channel 0x{w['channel']:02X}, frame id 0x{w['frame_id']:02X}"
+            cp.ids[(r.direction, r.name)] = {p: r.header_id for p in r.peers}
+            continue
         if r.direction == RX and own is not None:
             cands = [x for x in own.enabled_routes if x.direction == ETH_TO_CAN and x.fanout_of is None and
                      x.message.name == r.name and x.peers[:1] == r.peers[:1]]
@@ -247,10 +299,12 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
             r.notes.append(f"one PDU with the gateway route ETH->CAN from {r.peers[0]}: Com receives the gateway's "
                            f"Ethernet PDU")
     _check_links(cp, own)
-    if cp.enabled_rows:
-        n_tx = sum(1 for r in cp.enabled_rows if r.direction == TX)
-        cp.infos.append(f"{target}: {len(cp.enabled_rows)} Com PDU(s) on Ethernet of merged nodes ({n_tx} sent, "
-                        f"{len(cp.enabled_rows) - n_tx} received)")
+    mine = [r for r in cp.enabled_rows if (r.direction, r.name) not in lin_rows]
+    if mine:
+        n_tx = sum(1 for r in mine if r.direction == TX)
+        cp.infos.append(f"{target}: {len(mine)} Com PDU(s) on Ethernet of merged nodes ({n_tx} sent, "
+                        f"{len(mine) - n_tx} received)")
+    cp.infos += lin.infos
     return cp
 
 
@@ -276,7 +330,11 @@ def _check_links(cp: ComPlan, own):
             links[(target, p) if r.direction == TX else (p, target)][hid].add(f"{r.name} (Com {r.direction})")
     for (a, b), ids in links.items():
         for hid, names in ids.items():
-            if len(names) > 1:
+            if len(names) > 1 and hid >> 24 == lineth.TYPE_LIN:
+                cp.errors.append(f"Header id 0x{hid:08X} twice on the link {a} -> {b}: {', '.join(sorted(names))} "
+                                 f"(LIN frames of the same id on two LIN buses: give the LIN buses different channel "
+                                 f"ids, 2 Buses, double-click the row)")
+            elif len(names) > 1:
                 cp.errors.append(f"Header id 0x{hid:08X} twice on the link {a} -> {b}: {', '.join(sorted(names))} "
                                  f"(give the CAN buses a channel id: header id <channel id><CAN id> when the layouts "
                                  f"differ; or switch one Com PDU off in the network file, or disable the gateway "
@@ -292,7 +350,9 @@ def row_values(cp: ComPlan) -> list[tuple]:
         on = r.enabled and not r.blocked
         ids = cp.ids.get((r.direction, r.name), {})
         hid = ", ".join(sorted({f"0x{v:08X}" for v in ids.values()}))
-        out.append((APP if on else (OFF if not r.enabled else NOT_ROUTED), "", DIRECTION_TEXT[r.direction], r.bus, r.name, m.id_text,
+        lin = cp.lin_bus.get((r.direction, r.name))
+        out.append((APP if on else (OFF if not r.enabled else NOT_ROUTED), "", DIRECTION_TEXT[r.direction],
+                    f"{lin} (LIN)" if lin else r.bus, r.name, f"0x{m.can_id:02X}" if lin else m.id_text,
                     ("EXT" if m.extended else "STD") + (" FD" if m.fd else ""), m.length, m.cycle_ms or "",
                     "", (r.pdu or "").rsplit("/", 1)[-1], ", ".join(r.peers) if on else "", "",
                     hid if on else "", r.header_note if on else "",
@@ -320,8 +380,10 @@ class GatewayComWriter(ComMixin, Writer):
         return self.b.free_name(parent, name)
 
     def group_path(self, bus: str, suffix: str) -> str:
-        # never the name of a group of the ECU's DBC import (<ECU>_o<bus>_Rx / _Tx), also not of a later one
-        return f"{GROUP_PKG}/{self.p.ecu_name}_o{bus}_Eth_{suffix}"
+        # never the name of a group of the ECU's DBC import (<ECU>_o<bus>_Rx / _Tx), also not of a later one; the
+        # Ethernet copy of a LIN bus is named <bus>_Eth already
+        tail = "" if bus.endswith(lineth.SUFFIX) else "_Eth"
+        return f"{GROUP_PKG}/{self.p.ecu_name}_o{bus}{tail}_{suffix}"
 
     def apply(self) -> None:
         Writer.apply(self)
