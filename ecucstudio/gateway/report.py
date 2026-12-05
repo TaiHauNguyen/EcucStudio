@@ -1,10 +1,11 @@
 """Human readable output of a gateway plan: route table, CSV report and an inventory of the base file."""
 from __future__ import annotations
 
+import collections
 import csv
 
 from .base import Base
-from .planner import REMOVED, Plan, eth_send_label, handled_by
+from .planner import CAN_TO_ETH, ETH_TO_CAN, REMOVED, Plan, Route, eth_send_label, handled_by
 
 COLUMNS = ("Handled by", "Change", "Direction", "Bus", "Message", "CAN ID", "Frame", "Length", "Cycle ms", "CAN PDU",
            "Ethernet PDU", "Peer", "ETH send", "Header ID", "Header note", "Remark")
@@ -58,6 +59,37 @@ def route_items(plan: Plan, removed: bool = True) -> list[tuple]:
                              "" if p.header_id is None else f"0x{p.header_id:08X}", "",
                              "in the previous file, not generated any more")))
     return rows
+
+
+def same_id_items(items) -> set[int]:
+    """Indexes of the rows of *items* ((ecu, route or Com PDU, ...) as the route table of the main window lists them)
+    whose CAN id is used on the same Ethernet link (sender -> receiver) by another PDU (another message, or the same
+    message with another length), or whose header id had to change (channel id, collision flag) or clashes. Both ends
+    of one PDU (sender and receiver ECU) and the buses of one 1:N PDU are one PDU."""
+    groups: dict = collections.defaultdict(lambda: collections.defaultdict(list))
+    out = set()
+    for i, (ecu, r, *_rest) in enumerate(items):
+        note = getattr(r, "header_note", "") or ""
+        if getattr(r, "header_clash", "") or getattr(r, "clash", "") or note.startswith(("channel ", "flag ",
+                                                                                          "conflict")):
+            out.add(i)
+        m, d = getattr(r, "message", None), getattr(r, "direction", "")
+        peers = [p for p in getattr(r, "peers", None) or [] if p]
+        if m is None or not peers or d not in (CAN_TO_ETH, ETH_TO_CAN, "TX", "RX"):
+            continue
+        if not getattr(r, "enabled", True) or getattr(r, "blocked", ""):
+            continue                            # not on Ethernet
+        if isinstance(r, Route):
+            length = r.fanout_of.length if r.fanout_of is not None else r.length
+        else:
+            length = m.length
+        links = [(ecu, p) for p in peers] if d in (CAN_TO_ETH, "TX") else [(peers[0], ecu)]
+        for link in links:
+            groups[(link, m.can_id, m.extended)][(m.name, length)].append(i)
+    for pdus in groups.values():
+        if len(pdus) > 1:
+            out.update(i for ids in pdus.values() for i in ids)
+    return out
 
 
 def write_csv(plan: Plan, path: str):

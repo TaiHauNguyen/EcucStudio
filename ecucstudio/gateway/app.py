@@ -707,7 +707,10 @@ class GatewayApp:
                                ("gateway", "gateway", "routed by the gateway (CAN <-> Ethernet, CAN -> CAN, signal)"),
                                ("app", "app", "sent / received by the ECU's software (Com): no route needed"),
                                ("other", "other", "neither: NM, diagnostic, not needed on Ethernet, switched off, "
-                                                  "cannot be routed (see Remark)")):
+                                                  "cannot be routed (see Remark)"),
+                               ("same id", "dup", "CAN id used twice on one Ethernet link (sender -> receiver) by "
+                                                  "PDUs of another message or length, or header id changed (channel "
+                                                  "id, flag) / in conflict; sorted by CAN id: check them quickly")):
             rb = ttk.Radiobutton(ff, text=text, value=val, variable=self.v_ronly, command=self.fill_route_rows)
             rb.pack(side="left", padx=(12 if val == "all" else 4, 0))
             Tooltip(rb, tip)
@@ -818,6 +821,7 @@ class GatewayApp:
                 pairs += list(zip(self.cplans[n].rows, ethcom.row_values(self.cplans[n])))
             items += [(n, r, row, _search_text(n, r, row)) for r, row in pairs]
         self._route_items = items
+        self._same_id = report.same_id_items(items)
         com_card = []
         if any(cp.rows for _n, cp in cps):
             n_tx = sum(1 for _n, cp in cps for r in cp.enabled_rows if r.direction == "TX")
@@ -858,9 +862,14 @@ class GatewayApp:
         words = self.v_rfilter.get().lower().split()
         only = self.v_ronly.get()
         shown = 0
-        for i, (ecu, r, row, hay) in enumerate(items):
+        order = list(enumerate(items))
+        if only == "dup":                       # CAN id twice on a link: next to each other
+            same = getattr(self, "_same_id", set())
+            order = sorted(((i, x) for i, x in order if i in same),
+                           key=lambda ix: (getattr(getattr(ix[1][1], "message", None), "can_id", 0), ix[1][0]))
+        for i, (ecu, r, row, hay) in order:
             role = row[0]
-            if any(w not in hay for w in words) or not _role_shown(role, only):
+            if any(w not in hay for w in words) or (only != "dup" and not _role_shown(role, only)):
                 continue
             bad = isinstance(r, Route) and r.enabled and r.header_clash      # header id twice on one link
             tag = "bad" if bad else "app" if role == APP else "" if role in ON_GATEWAY else "off"
