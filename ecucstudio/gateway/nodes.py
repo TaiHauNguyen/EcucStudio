@@ -166,16 +166,45 @@ def load_channels(settings=None) -> dict:
 
 
 def remember_channel(name: str, value: int | None, settings=None):
+    remember_channels({name: value}, settings)
+
+
+def remember_channels(values: dict, settings=None):
+    """Keep channel ids (bus name -> 1..255, None = forget) in the user settings."""
     if settings is None:
         from ..settings import Settings
         settings = Settings()
     table = dict(settings.get(CHANNEL_KEY) or {})
-    if value is None:
-        table.pop(bus_key(name), None)
-    else:
-        table[bus_key(name)] = int(value)
+    for name, value in values.items():
+        if value is None:
+            table.pop(bus_key(name), None)
+        else:
+            table[bus_key(name)] = int(value)
     settings[CHANNEL_KEY] = dict(sorted(table.items()))
     settings.save()
+
+
+def parse_channel(text) -> int | None:
+    """'0x0A' (hex), '10' (decimal), '0A' (hex) -> channel id; None unless 1..255."""
+    t = str(text or "").strip()
+    try:
+        v = int(t, 16) if t.lower().startswith("0x") else int(t, 10) if t.isdigit() else int(t, 16)
+    except ValueError:
+        return None
+    return v if 1 <= v <= 255 else None
+
+
+def parse_channel_table(text: str) -> dict:
+    """A pasted table 'bus <tab / ; / , / blanks> id' per line (Excel, a mail): bus name -> channel id. Lines without
+    a valid id (the heading) are skipped."""
+    out = {}
+    for line in (text or "").splitlines():
+        parts = [x for x in re.split(r"[\t;,]+|\s{2,}|\s+(?=\S+\s*$)", line.strip()) if x.strip()]
+        if len(parts) >= 2:
+            v = parse_channel(parts[-1])
+            if v is not None and bus_key(parts[0]):
+                out[parts[0].strip()] = v
+    return out
 
 
 def channel_for(table: dict, *names: str) -> int | None:

@@ -558,6 +558,20 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(nodes.load_channels(st), {"BODYCAN": 7})
         nodes.remember_channel("BODYCAN", None, st)
         self.assertEqual(nodes.load_channels(st), {})
+        # ids as the user writes them, and a table pasted from Excel into tab 2 (Ctrl+V)
+        self.assertEqual([nodes.parse_channel(x) for x in ("0x0A", "10", "0B", "08", "0x00", "0x100", "ID")],
+                         [10, 10, 11, 8, None, None, None])
+        table = nodes.parse_channel_table("CAN bus\tID\nBodyCAN\t0x01\nRear_CAN\t0x0B\nSpare 0x0C\n")
+        self.assertEqual(table, {"BodyCAN": 1, "Rear_CAN": 11, "Spare": 12})
+        nodes.remember_channels(table, st)
+        self.assertEqual(nodes.load_channels(st), {"BODYCAN": 1, "REARCAN": 11, "SPARE": 12})
+        self.assertEqual(MigrationConfig.from_dict({"can_buses": [{"name": "B", "channel_id": "0x0A"}]})
+                         .can_buses[0].channel_id, 10)
+
+    def test_window_module_loads(self):
+        import importlib
+        gui = importlib.import_module("ecucstudio.gateway.migration.gui")
+        self.assertTrue(hasattr(gui.MigrationWindow, "_paste_channels"))
 
     def test_gateway_or_app(self):
         """Each message of a zonal ECU's bus: routed by the gateway only when an Ethernet node needs it; what only the

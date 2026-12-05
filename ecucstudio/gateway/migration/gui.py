@@ -344,14 +344,17 @@ class MigrationWindow:
         ttk.Label(cf, text="One bus per old bus (same name) until you change it: double-click Ethernet node to give "
                            "each bus its zonal ECU (or the HPC). Add… a bus that does not exist yet (an old bus "
                            "split in two). Double-click the other columns: rename, old bus, CAN FD, channel id "
-                           "(1..255: header id <channel id><CAN id> when a CAN id is twice on one Ethernet link "
-                           "with another layout; remembered per bus name for the next files).",
+                           "(0x01..0xFF: header id 0x00 <channel id> <CAN id> when a CAN id is twice on one "
+                           "Ethernet link with another layout). Ctrl+V: paste a table 'CAN bus <tab> id' (Excel); "
+                           "the channel ids are remembered per bus name for the next files.",
                   foreground=GRAY, wraplength=500).pack(fill="x", pady=(4, 2))
         f, self.can_tv = _table(cf, (("bus", "CAN bus", 120, False), ("ecu", "Ethernet node", 100, False),
                                     ("old", "Made from old bus", 115, False), ("fd", "CAN FD", 75, False),
                                     ("ch", "Channel id", 75, False), ("nodes", "Nodes", 200, True)), height=10)
         f.pack(fill="both", expand=True)
         self.can_tv.bind("<Double-1>", self._can_double)
+        self.can_tv.bind("<Control-v>", self._paste_channels)
+        self.can_tv.bind("<Control-V>", self._paste_channels)
         self.can_tv.tag_configure("bad", foreground=RED)
 
         right = ttk.Frame(pw)
@@ -676,24 +679,50 @@ class MigrationWindow:
                          setter(lambda x, v: setattr(x, "fd", None if v == vals[0] else v == vals[1])))
         elif col == "#5":
             def channel(text):
-                text = text.strip()
-                if text and not (text.isdigit() and 1 <= int(text) <= 255):
-                    self.log(f"Channel id of {name}: a number 1..255 (empty = none)", "warning")
+                v = eth_nodes.parse_channel(text)
+                if text.strip() and v is None:
+                    self.log(f"Channel id of {name}: 0x01..0xFF (or 1..255; empty = none)", "warning")
                     return
-                v = int(text) if text else None
                 setter(lambda x, _v: setattr(x, "channel_id", v))(text)
                 try:
                     eth_nodes.remember_channel(name, v, _settings())
                 except Exception:       # no settings: kept in the migration file only
                     pass
             cur = self.cfg.channel_of(b, self._channels())
-            _edit_cell(self.can_tv, item, "#5", "" if cur is None else str(cur), channel)
+            _edit_cell(self.can_tv, item, "#5", "" if cur is None else f"0x{cur:02X}", channel)
         elif col == "#1":
             def renamed(text):
                 if text and text != name and self.cfg.bus(text, olds) is None:
                     self.cfg.rename_bus(name, text, olds)
                     self.zonal_changed()
             _edit_cell(self.can_tv, item, "#1", name, renamed)
+
+    def _paste_channels(self, _event=None):
+        """Ctrl+V on the CAN buses: a table 'CAN bus <tab> id' gives the buses of that name their channel id and is
+        remembered (user settings) for the next files."""
+        try:
+            text = self.win.clipboard_get()
+        except tk.TclError:
+            return "break"
+        table = eth_nodes.parse_channel_table(text)
+        if not table:
+            self.log("Paste a table of CAN bus names and channel ids (two columns, e.g. from Excel).", "warning")
+            return "break"
+        try:
+            eth_nodes.remember_channels(table, _settings())
+        except Exception:               # no settings: only this file
+            pass
+        olds = self._olds()
+        self.cfg.materialize(olds)
+        keys = {eth_nodes.bus_key(k): v for k, v in table.items()}
+        hits = [b.name for b in self.cfg.can_buses if eth_nodes.bus_key(b.name) in keys]
+        for b in self.cfg.can_buses:
+            if eth_nodes.bus_key(b.name) in keys:
+                b.channel_id = keys[eth_nodes.bus_key(b.name)]
+        self.log(f"Channel ids: {len(table)} remembered, {len(hits)} bus(es) of this network set"
+                 + (f" ({', '.join(hits)})" if hits else ""), "info")
+        self.zonal_changed()
+        return "break"
 
     def _node_menu(self, event):
         item = self.node_tv.identify_row(event.y)
@@ -972,7 +1001,8 @@ class MigrationWindow:
         for b in buses:
             fd = "auto" if b.fd is None else "CAN FD" if b.fd else "classic"
             ch = self.cfg.channel_of(b, channels)
-            tv.insert("", "end", values=(b.name, b.ecu or "? (choose)", b.old or "-", fd, "-" if ch is None else ch,
+            tv.insert("", "end", values=(b.name, b.ecu or "? (choose)", b.old or "-", fd,
+                                         "-" if ch is None else f"0x{ch:02X}",
                                          ", ".join(dict.fromkeys(on_bus.get(b.name, [])))),
                       tags=("bad",) if not b.ecu else ())
         _autofit(self.eth_tv)
