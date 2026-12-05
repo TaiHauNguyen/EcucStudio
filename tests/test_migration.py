@@ -58,7 +58,10 @@ class FlowTest(unittest.TestCase):
         f = self.f[("PowerCAN", "BattState")]
         self.assertEqual(f.origin_nodes, ["Battery"])
         self.assertEqual([h.text for h in f.hops], ["CGW: PowerCAN -> BodyCAN", "CGW: PowerCAN -> InfoCAN"])
-        self.assertEqual(legs(f), [("DoorCtl", "BodyCAN"), ("Inverter", "PowerCAN"), ("Radio", "InfoCAN")])
+        # the gateway also receives it (DBC): a destination too (in the zonal network the HPC gets it), listed last
+        self.assertEqual(legs(f), [("CGW", "PowerCAN"), ("DoorCtl", "BodyCAN"), ("Inverter", "PowerCAN"),
+                                   ("Radio", "InfoCAN")])
+        self.assertEqual([(x.node, x.uses) for x in f.legs()][-1], ("CGW", True))
         self.assertNotIn(("BodyCAN", "BattState"), self.f)
         self.assertNotIn(("InfoCAN", "BattState"), self.f)
 
@@ -67,14 +70,15 @@ class FlowTest(unittest.TestCase):
         f = self.f[("Chassis_CAN", "SteerAngle")]
         leg = next(x for x in f.legs() if x.node == "LampCtl")
         self.assertEqual(leg.via, "CGW: Chassis_CAN -> InfoCAN ; CGW: InfoCAN -> BodyCAN")
-        self.assertEqual(legs(f), [("Brake", "Chassis_CAN"), ("LampCtl", "BodyCAN"), ("Telematics", "InfoCAN")])
+        self.assertEqual(legs(f), [("Brake", "Chassis_CAN"), ("CGW", "Chassis_CAN"), ("LampCtl", "BodyCAN"),
+                                   ("Telematics", "InfoCAN")])
 
     def test_signal_routing(self):
         """Signals into a gateway message with another name: receivers of those signals only; the signals no row
         covers are the gateway's own (a flow of the gateway)."""
         f = self.f[("Chassis_CAN", "BrakeInfo")]
         self.assertEqual(f.hops[0].text, "CGW: Chassis_CAN -> PowerCAN as PwrToGw (signal BrakePressed)")
-        self.assertEqual(legs(f), [("Battery", "PowerCAN"), ("Steering", "Chassis_CAN")])
+        self.assertEqual(legs(f), [("Battery", "PowerCAN"), ("CGW", "Chassis_CAN"), ("Steering", "Chassis_CAN")])
         own = self.f[("PowerCAN", "PwrToGw")]
         self.assertTrue(own.own)
         self.assertEqual((own.own_signals, legs(own)), (["GwCounter"], [("Inverter", "PowerCAN")]))
@@ -103,7 +107,7 @@ class FlowTest(unittest.TestCase):
         taken as routed, with a problem."""
         f = self.f[("InfoCAN", "LampReq")]
         self.assertEqual((f.hops[0].kind, f.hops[0].dst_msg), (asis.SAME_ID, "LampCmd"))
-        self.assertEqual(legs(f), [("LampCtl", "BodyCAN")])
+        self.assertEqual(legs(f), [("CGW", "InfoCAN"), ("LampCtl", "BodyCAN")])
         self.assertTrue(any("no row" in p for p in f.problems), f.problems)
         self.assertNotIn(("BodyCAN", "LampCmd"), self.f)
 
@@ -122,7 +126,8 @@ class FlowTest(unittest.TestCase):
         rep = asis.analyze(DBCS, "", None, None)      # no table: the node found in every DBC file
         self.assertEqual(rep.gateways, ["CGW"])
         f = flows(rep)[("PowerCAN", "BattState")]   # without a table: routed by the same CAN id (problem)
-        self.assertEqual(legs(f), [("DoorCtl", "BodyCAN"), ("Inverter", "PowerCAN"), ("Radio", "InfoCAN")])
+        self.assertEqual(legs(f), [("CGW", "PowerCAN"), ("DoorCtl", "BodyCAN"), ("Inverter", "PowerCAN"),
+                                   ("Radio", "InfoCAN")])
         self.assertEqual({h.kind for h in f.hops}, {asis.SAME_ID})
         self.assertTrue(f.problems)
 
@@ -340,6 +345,18 @@ class ZonalTest(unittest.TestCase):
         self.assertEqual(x.case, tobe.PROBLEM)
         self.assertTrue(any(p.startswith("GhostMsg -> ?") for p in self.plan.problems), self.plan.problems)
 
+    def test_old_gateway_receiver_goes_to_the_hpc(self):
+        """What the old gateway receives (DBC receiver) also when it routes it: the HPC (the old gateway's place in the
+        zonal network) must get it from the zonal ECU that now has the bus, or from the merged sender's ECU."""
+        x = self.leg("BrakeInfo", "CGW")            # also routed to PowerCAN (signal routing)
+        self.assertEqual((x.case, x.text), (tobe.ETH, "ZoneA: CAN->ETH from Chassis_CAN -> Central: Com RX"))
+        self.assertEqual(self.steps(x), [("ZoneA", tobe.A_CAN_ETH, "BrakeInfo"), ("Central", tobe.A_RX_ETH,
+                                                                                    "BrakeInfo")])
+        cfg, rep = zonal_config(Battery="merge:ZoneA")
+        x = self.leg("BattState", "CGW", tobe.plan(cfg, rep))      # sender merged into ZoneA: Com TX on Ethernet
+        self.assertEqual(self.steps(x), [("ZoneA", tobe.A_TX_ETH, "BattState"), ("Central", tobe.A_RX_ETH,
+                                                                                   "BattState")])
+
     def test_internal(self):
         cfg, rep = zonal_config(LampCtl="merge:ZoneB")
         plan = tobe.plan(cfg, rep)
@@ -349,11 +366,12 @@ class ZonalTest(unittest.TestCase):
 
     def test_ecu_summary(self):
         s = {x.name: x for x in self.plan.ecus}
-        self.assertEqual(s["ZoneA"].counts, {tobe.A_CAN_CAN: 1, tobe.A_SIG: 1, tobe.A_CAN_ETH: 2})
+        self.assertEqual(s["ZoneA"].counts, {tobe.A_CAN_CAN: 1, tobe.A_SIG: 1, tobe.A_CAN_ETH: 3})   # BrakeInfo: HPC
         self.assertEqual(s["ZoneA"].buses, ["PowerCAN", "Chassis_CAN"])
         self.assertEqual(s["ZoneB"].counts, {tobe.A_TX_CAN: 3, tobe.A_TX_ETH: 1, tobe.A_RX_ETH: 2, tobe.A_ETH_CAN: 3,
                                              tobe.A_CAN_ETH: 1})
-        self.assertEqual((s["Central"].merged, s["Central"].counts), (["CGW", "Radio"], {tobe.A_RX_ETH: 3,
+        # the HPC (old gateway CGW, Radio) also receives what CGW received in the old DBC files
+        self.assertEqual((s["Central"].merged, s["Central"].counts), (["CGW", "Radio"], {tobe.A_RX_ETH: 5,
                                                                                          tobe.A_TX_ETH: 2}))
         self.assertEqual(tobe.ecu_rows(self.plan)[0][1], "HPC (not generated)")
 
@@ -493,7 +511,7 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(rows[("BodyCAN", "DoorState")][8], "Com TX (merged node), not routed")
         self.assertEqual(rows[("BodyCAN", "SteerAngle")][7], "SteerAngle @ Chassis_CAN (Ethernet from ZoneA)")
         self.assertEqual(rows[("PowerCAN", "BattState")][8], "CAN->ETH (ZoneB, Central)")
-        self.assertEqual(rows[("Chassis_CAN", "BrakeInfo")][8], "App / CAN->CAN only: CAN->CAN to PowerCAN")
+        self.assertEqual(rows[("Chassis_CAN", "BrakeInfo")][8], "CAN->ETH (Central) + CAN->CAN to PowerCAN")
         self.assertEqual(rows[("ZoneB_Extra", "TeleStatus")][8], "CAN->ETH (Central)")    # Radio is in the HPC
         self.assertEqual([(e.ecu, e.action, e.message) for e in self.g.eth_com],
                          [("ZoneB", tobe.A_RX_ETH, "BattState"), ("ZoneB", tobe.A_RX_ETH, "GwOwnBody"),
@@ -574,23 +592,23 @@ class GenerateTest(unittest.TestCase):
         self.assertTrue(hasattr(gui.MigrationWindow, "_paste_channels"))
 
     def test_gateway_or_app(self):
-        """Each message of a zonal ECU's bus: routed by the gateway only when an Ethernet node needs it; what only the
-        software of a merged node uses is handled by the App (Com), shown so in the route table."""
+        """Each message of a zonal ECU's bus: routed by the gateway only when an Ethernet node needs it (the HPC: also
+        what the old gateway received); what only the software of a merged node uses is handled by the App (Com),
+        shown so in the route table."""
         from ecucstudio.gateway import planner, report, zonal
         from ecucstudio.gateway.topology.config import TopologyConfig
         from ecucstudio.gateway.topology.planner import make_topology_plan
         t = TopologyConfig.load(self.g.network_path)
         buses = {os.path.basename(b.dbc): b for e in t.ecus for b in e.gateway.buses}
-        brake = buses["Chassis_CAN.dbc"].messages["BrakeInfo"]        # only its signal goes to PowerCAN
-        self.assertEqual((brake["ethernet"], brake["reason"]),
-                         (False, "not needed on Ethernet: CAN->CAN to PowerCAN"))
+        # BrakeInfo: its signal goes to PowerCAN (CAN->CAN in ZoneA) and the old gateway receives it (DBC): to the HPC
+        self.assertNotIn("ethernet", buses["Chassis_CAN.dbc"].messages.get("BrakeInfo", {}))
         self.assertEqual(buses["BodyCAN.dbc"].messages["DoorState"]["app"], ["DoorCtl"])
         role = {}
         for target in ("ZoneA", "ZoneB"):
             t.target = target
             plan = make_topology_plan(zonal.planning_config(t)).plans[target]
             role.update({(row[3], row[4], row[2]): row[0] for row in report.route_rows(plan)})
-        self.assertEqual(role["Chassis_CAN", "BrakeInfo", "CAN->ETH"], planner.NOT_NEEDED)
+        self.assertEqual(role["Chassis_CAN", "BrakeInfo", "CAN->ETH"], planner.GATEWAY)
         self.assertEqual(role["Chassis_CAN", "SteerAngle", "CAN->ETH"], planner.GATEWAY)
         self.assertEqual(role["BodyCAN", "DoorState", "ETH->CAN"], planner.APP)            # Com of DoorCtl
         self.assertEqual(role["PowerCAN", "NM_Battery", "CAN->ETH"], planner.NM)
@@ -684,7 +702,8 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual([(m.name, m.senders) for m in db.messages if m.name.startswith("NM_")],
                          [("NM_Ecu1", ["Ecu1"]), ("NM_GwA", ["Zone1"]), ("NM_Ecu2", ["Ecu2"])])
         self.assertEqual(self.msg(db, "NM_GwA").receivers, ["Ecu1", "Ecu2"])
-        self.assertEqual(self.msg(db, "Ecu1Status").receivers, ["Ecu2"])     # routed only to BusB before: direct now
+        # routed to BusB before: direct now; GW_A received it: Zone1 sends it to the HPC
+        self.assertEqual(self.msg(db, "Ecu1Status").receivers, ["Ecu2", "Zone1"])
         self.assertTrue(any("NM_GwB (from BusB) not written" in w for w in g.warnings), g.warnings)
 
     def test_merged_receiver_in_third_zonal_ecu(self):
@@ -785,8 +804,9 @@ class EthComTest(unittest.TestCase):
         self.assertEqual((rows[("TX", "GwBodyInfo")]["bus"], rows[("TX", "GwBodyInfo")]["peers"]),
                          ("InfoCAN", ["ZoneB"]))          # built by the old gateway: ZoneB takes it as it is
         self.assertIn("built by the old gateway from signals of DoorState", rows[("TX", "GwBodyInfo")]["note"])
+        # LampReq: Radio (merged into ZoneB) sends it and the old gateway received it (DBC): to the HPC
         self.assertEqual(sorted((r["direction"], r["message"], r["peers"][0]) for r in ethcom.rows_of(self.t, "ZoneB")),
-                         [("RX", "BattState", "ZoneA"), ("RX", "DoorState", "ZoneC")])
+                         [("RX", "BattState", "ZoneA"), ("RX", "DoorState", "ZoneC"), ("TX", "LampReq", "Central")])
         self.assertEqual([os.path.basename(p) for p in self.t.com_dbcs],
                          ["power.dbc", "chassis.dbc", "info.dbc", "body.dbc"])
         # the window: ZoneC (no CAN bus) can be generated, into a file of its own
@@ -821,7 +841,7 @@ class EthComTest(unittest.TestCase):
         self.assertEqual(cp.ids[("RX", "BattState")], {"ZoneA": 0x100})
         self.assertEqual(rows[("RX", "BattState")].header_note, "as ZoneA sends it (CAN->ETH)")
         self.assertEqual(rows[("RX", "BattState")].bus, "PowerCAN")             # the frame ZoneA routes
-        self.assertEqual(cp.ids[("TX", "DoorState")], {"ZoneB": 0x300})
+        self.assertEqual(cp.ids[("TX", "DoorState")], {"Central": 0x300, "ZoneB": 0x300})    # the old gateway got it
         self.assertEqual(rows[("TX", "DoorState")].members, ["DoorCtl"])
         self.assertTrue(rows[("TX", "GwBodyInfo")].whole)      # no merged node sends it in the old DBC
         self.assertEqual(cp.ids[("RX", "GwOwnBody")], {"Central": 0x330})        # from the HPC: the CAN id
@@ -917,7 +937,7 @@ class EthComTest(unittest.TestCase):
         rep = paths.report_of_topology(self.tp["ZoneC"], cps)
         rows = {(r[0], r[2], r[4]): r for r in rep.com}
         door = rows["ZoneC", "Com TX (ETH)", "DoorState"]
-        self.assertEqual(dict(zip(paths.COM_COLUMNS, door))["Peer"], "ZoneB")
+        self.assertEqual(dict(zip(paths.COM_COLUMNS, door))["Peer"], "Central, ZoneB")
         self.assertEqual(dict(zip(paths.COM_COLUMNS, door))["Header ID"], "0x00000300")
         self.assertIn(("ZoneB", "Com RX (ETH)", "BattState"), rows)
         stem = os.path.join(self.tmp, "every")
