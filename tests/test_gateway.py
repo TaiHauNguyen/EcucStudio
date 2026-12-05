@@ -816,6 +816,24 @@ class GatewayTest(unittest.TestCase):
                          (0x20000200, "kept from the previous file"))
         self.assertFalse(any("collision flag" in w for w in plan.warnings), plan.warnings)
 
+    def test_regen_kept_channel_id_follows_the_rule(self):
+        """A header id <channel id><CAN id> kept from the previous file becomes the CAN id again when the CAN id is
+        no longer twice on the link (the channel id rule wins over the previous file; ids set by the user stay)."""
+        from ecucstudio.gateway.existing import GatewayModel
+        from ecucstudio.gateway.regen import config_from_file
+        generate(make_plan(self._dbc_only(self.out)))
+        m = GatewayModel(self.out)
+        m.set_header_id(m.find_routes("DoorStatus_oBody_Eth")[0].eth.ids[0].path, "0x00030200")
+        m.save()
+        cfg, _ = config_from_file(self.out)
+        plan = make_plan(cfg)
+        self.assertEqual(plan.errors, [])
+        r = {x.message.name: x for x in plan.routes}
+        self.assertEqual((r["DoorStatus"].header_id, r["DoorStatus"].header_note), (0x200, ""))
+        self.assertEqual((r["ExtSameId"].header_id, r["ExtSameId"].header_note), (0x1001, "set by user"))
+        self.assertTrue(any("CAN channel id rule" in w and "Body/DoorStatus 0x00030200 -> 0x00000200" in w
+                            for w in plan.warnings), plan.warnings)
+
     def _imported(self, gen_cfg: GatewayConfig, dpa: str):
         """Simulate the DaVinci import of the gateway file generated with *gen_cfg*: the project's communication
         description becomes base + gateway (same elements at the same paths)."""
