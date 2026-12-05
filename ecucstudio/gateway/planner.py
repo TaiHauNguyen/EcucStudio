@@ -7,8 +7,9 @@ The plan only reads the base file; :mod:`writer` applies it. Rules:
   receiving socket): the same CAN id to / from another node is fine. Twice on one link for PDUs of another layout
   (another message, or the same message with another length) or for the same message from two CAN buses (a backup
   bus) and with a channel id on their CAN buses: each gets <reserved 0 (1 byte)> <channel id (1 byte)> <CAN id
-  (2 bytes)> (channel_choice); else it is an error, or with header.collision_flag the later PDU gets a flag k << 29
-  instead (see flagged_ids)
+  (2 bytes)> (channel_choice; every PDU of the group or none; ids kept from the previous file follow it, only ids set
+  by the user stay); else it is an error, or with header.collision_flag the later PDU gets a flag k << 29 instead
+  (see flagged_ids)
 * ETH -> CAN: the same CAN id from the same Ethernet node on several buses is one message: one Ethernet PDU
   forwarded to every bus (1:N)
 * a CAN bus that already exists in the base file is reused (frames are matched by CAN id), otherwise a
@@ -2003,7 +2004,7 @@ class Planner:
         own = [r for r in plan.enabled_routes if r.fanout_of is None and not r.header_clash]
         routes = [r for r in own if r.header_id >= 0] + \
                  [r for r in own if r.header_id < 0]     # fixed ids (user / kept) first
-        unflagged, flagged = [], []
+        unflagged, flagged, rechanneled = [], [], []
 
         def links_of(r) -> dict:
             # one identifier (header id) for every destination: free on each link involved
@@ -2015,12 +2016,12 @@ class Planner:
                 else:
                     links.setdefault(link_key(sp.remote, sp.local), f"{peer} to {plan.ecu_name}")
             return links
-        # the CAN id twice on one link with another layout or from two CAN buses: <channel id><CAN id> (ids not set
-        # yet only)
+        # the CAN id twice on one link with another layout or from two CAN buses: <channel id><CAN id> (every id
+        # but the ones the user set: a kept id follows the rule too)
         chosen, _missing = channel_choice([
             IdUser(k, header_base_id(r.message, hcfg), r.message.name, r.length, r.bus.cfg.channel_id, r, r.bus.name,
                    r.bus.name if r.direction == CAN_TO_ETH else "")
-            for r in routes if r.header_id < 0 for k in links_of(r)])
+            for r in routes if r.header_id < 0 or r.locked for k in links_of(r)])
         for r in routes:
             links = links_of(r)
             if not links:
@@ -2033,6 +2034,10 @@ class Planner:
                         return owners[0], where
                 return None
             base_id = header_base_id(r.message, hcfg)
+            rule = chosen[ref_key(r)][0] if ref_key(r) in chosen else base_id
+            if r.header_id >= 0 and r.locked and breaks_channel_rule(r.header_id, rule, base_id):
+                rechanneled.append(f"{r.key} {r.header_text} -> 0x{rule:08X}")
+                r.header_id, r.locked, r.header_note = -1, False, ""
             if r.header_id >= 0 and r.locked and not hcfg.collision_flag and old_flag(r.header_id, base_id, hcfg):
                 unflagged.append(f"{r.key} {r.header_text} -> 0x{base_id:08X}")
                 r.header_id, r.locked, r.header_note = -1, False, ""
@@ -2075,6 +2080,8 @@ class Planner:
                       f"{' ...' if len(unflagged) > 6 else ''}. Tell the other Ethernet nodes.")
         if flagged:
             self.warn(flag_warning(flagged, hcfg))
+        if rechanneled:
+            self.warn(rechannel_warning(rechanneled))
         copy_fanout_ids(plan)
 
     def _resolve_gateway(self):
@@ -2159,9 +2166,10 @@ def channel_choice(users: list[IdUser]) -> tuple[dict, list[str]]:
     """The CAN id is the header id unless it is twice on one link for different PDUs: another layout (another
     message, or the same message with another length), or the same message routed CAN -> ETH from two CAN buses (a
     backup bus: the receiver must tell the copies apart). Then each of them gets <channel id><CAN id>
-    (channel_header_id). Uses of one PDU (same message and length: 1:N, a Com PDU on the gateway's PDU) count once; a
-    use without a source when the copies come from two buses (a Com RX) gets no id here (it takes the id of the
-    sender's route). Returns ({ref_key: (header id, note)}, texts of the PDUs that need a channel id and have none)."""
+    (channel_header_id), all of them or none: when one PDU of the group has no channel id (or a CAN id longer than 2
+    bytes) every one keeps the CAN id (a clash: error, or the collision flag). Uses of one PDU (same message and length:
+    1:N, a Com PDU on the gateway's PDU) count once; a use without a source when the copies come from two buses (a Com
+    RX) gets no id here (it takes the id of the sender's route). Returns ({ref_key: (header id, note)}, texts of the PDUs that need a channel id and have none)."""
     groups = collections.defaultdict(list)
     for u in users:
         groups[(u.link, u.base_id)].append(u)
@@ -2180,21 +2188,46 @@ def channel_choice(users: list[IdUser]) -> tuple[dict, list[str]]:
                     pdus[(name, length, src)] = [u for u in same if u.source == src]
         if len(pdus) < 2:
             continue
-        for (name, length, src), same in pdus.items():
+        ids, lacking = {}, []
+        for key, same in pdus.items():
             ch = next((u.channel for u in same if bus_channel(u.channel) is not None), None)
-            hid = channel_header_id(ch, base)
-            if hid is None:
+            ids[key] = (channel_header_id(ch, base), bus_channel(ch))
+            if ids[key][0] is None:
                 why = "no channel id" if (base & 0x7FFFFFFF) <= 0xFFFF else "CAN id longer than 2 bytes"
-                t = f"{name} ({', '.join(dict.fromkeys(u.where for u in same if u.where)) or '?'}: {why})"
-                if t not in missing:
-                    missing.append(t)
-                continue
+                lacking.append(f"{key[0]} ({', '.join(dict.fromkeys(u.where for u in same if u.where)) or '?'}: {why})")
+        if lacking:                         # every PDU of the group or none: the CAN id stays (clash / flag)
+            missing += [t for t in lacking if t not in missing]
+            continue
+        for (name, length, src), same in pdus.items():
+            hid, ch = ids[(name, length, src)]
             others = ", ".join(dict.fromkeys(f"{n} ({s})" if s else n for (n, ln, s) in pdus
                                              if (n, ln, s) != (name, length, src)))
-            note = f"channel {bus_channel(ch)} + CAN id (also {others} on the link)"
+            note = f"channel {ch} + CAN id (also {others} on the link)"
             for u in same:
                 out.setdefault(ref_key(u.ref), (hid, note))
     return out, missing
+
+
+def channel_form(hid: int, base_id: int) -> bool:
+    """*hid* is <channel id><CAN id> of *base_id* (channel_header_id with some channel)."""
+    return (hid != base_id and hid >> 24 == 0 and (hid >> 16) & 0xFF != 0 and (base_id & 0x7FFFFFFF) <= 0xFFFF
+            and hid & 0xFFFF == base_id & 0xFFFF)
+
+
+def breaks_channel_rule(kept: int, rule: int, base_id: int) -> bool:
+    """A header id kept from the lock / previous file that the CAN channel id rule changes: the rule gives
+    <channel id><CAN id> (*rule*) and *kept* is another value (the CAN id, a collision flag, another channel), or the
+    rule gives the CAN id again and *kept* is a channel id form. Header ids set by the user are never changed."""
+    if rule != base_id:
+        return kept != rule
+    return channel_form(kept, base_id)
+
+
+def rechannel_warning(changed: list[str]) -> str:
+    return (f"{len(changed)} header id(s) kept from the previous file / lock file follow the CAN channel id rule now "
+            f"(<channel id><CAN id> when the CAN id is twice on one Ethernet link, else the CAN id): "
+            f"{', '.join(changed[:6])}{' ...' if len(changed) > 6 else ''}. Tell the other Ethernet nodes (Message "
+            f"report).")
 
 
 def flagged_ids(base_id: int, hcfg):

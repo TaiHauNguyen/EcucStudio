@@ -200,8 +200,31 @@ class ZonalTest(unittest.TestCase):
         self.assertIn(("ZoneA", "BusA", "Extra", "CAN->ETH"), same)
         self.assertIn(("ZoneA", "BusB", "Extra", "CAN->ETH"), same)
         self.assertNotIn(("ZoneA", "BusA", "Wheel", "CAN->ETH"), same)
+        # the ids of the last generation (lock file) follow the rule: a kept CAN id of the group gets the channel id,
+        # a kept channel id of a CAN id that is once on its link becomes the CAN id again
+        self.cfg.save_lock({"ZoneA/BusA/Extra": 0x102, "ZoneA/BusA/Wheel": 0x00010101,
+                            "ZoneA/BusA/EngineData": 0x100})
+        tplan = make_topology_plan(self.cfg)
+        self.assertEqual(tplan.errors, [])
+        a, b = self.routes(tplan, "ZoneA"), self.routes(tplan, "ZoneB")
+        self.assertEqual(a["BusA/Extra", "CAN->ETH"].header_id, 0x00010102)
+        self.assertEqual(a["BusB/Extra", "CAN->ETH"].header_id, 0x00020102)
+        self.assertEqual(a["BusA/Wheel", "CAN->ETH"].header_id, 0x101)
+        self.assertEqual(b["BusC/Wheel", "ETH->CAN"].header_id, 0x101)                 # the other end follows
+        self.assertEqual(a["BusA/EngineData", "CAN->ETH"].header_note, "kept (lock file)")
+        self.assertTrue(any("CAN channel id rule" in w and "ZoneA/BusA/Extra 0x00000102 -> 0x00010102" in w
+                            and "ZoneA/BusA/Wheel 0x00010101 -> 0x00000101" in w for w in tplan.warnings),
+                        tplan.warnings)
+        os.remove(self.cfg.lock_path)
+        # one bus of the group without channel id: none of them gets one (the CAN id twice: an error)
+        bus_b.channel_id = None
+        tplan = make_topology_plan(self.cfg)
+        self.assertTrue(any("header id 0x00000102" in e for e in tplan.errors), tplan.errors)
+        self.assertNotEqual(self.routes(tplan, "ZoneA")["BusA/Extra", "CAN->ETH"].header_id, 0x00010102)
+        self.assertTrue(any("from two CAN buses" in w and "Extra (ZoneA/BusB: no channel id)" in w
+                            for w in tplan.warnings), tplan.warnings)
         # without channel ids: an error as before, and a warning that names the buses
-        bus_a.channel_id = bus_b.channel_id = None
+        bus_a.channel_id = None
         tplan = make_topology_plan(self.cfg)
         self.assertTrue(any("header id 0x00000102" in e for e in tplan.errors), tplan.errors)
         self.assertTrue(any("from two CAN buses" in w and "Extra (ZoneA/BusB: no channel id)" in w
@@ -221,7 +244,7 @@ class ZonalTest(unittest.TestCase):
         self.assertEqual(channel_choice([a, rx]), ({}, []))
         b.channel = None
         chosen, missing = channel_choice([a, b])
-        self.assertEqual((list(chosen), missing), (["ra"], ["Brake (Zone/BusB: no channel id)"]))
+        self.assertEqual((chosen, missing), ({}, ["Brake (Zone/BusB: no channel id)"]))    # all or none
 
     def test_handled_by_gateway_or_app(self):
         """First column of the route table: who handles each message. The network file says which messages the

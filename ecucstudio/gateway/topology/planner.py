@@ -11,7 +11,8 @@
    receiving node, including the ids the bases already use), user / lock file values first. The CAN id twice on one
    link for PDUs of another layout (gateway routes and the Com PDUs on Ethernet of the network file together), or for
    the same message routed CAN -> ETH from two CAN buses of one ECU (a backup bus): each gets <channel id><CAN id>
-   when its CAN bus has a channel id (planner.channel_choice). Else twice on one link is an
+   when every CAN bus of the group has a channel id (planner.channel_choice; ids of the lock / previous file follow
+   this rule, only ids set by the user stay). Else twice on one link is an
    error, or with the collision flag option (header.collision_flag) the later PDU gets k << 29. Both ends get the
    same value.
 """
@@ -25,8 +26,9 @@ from dataclasses import dataclass, field
 from ..base import ANY, link_key, link_owners
 from ..config import EthPeer, GatewayConfig, HeaderSettings, SocketSide
 from ..planner import (CAN_TO_ETH, CLASH_HELP, ETH_TO_CAN, IdUser, Planner, Route, _norm_gateway_name, _valid_ip,
-                       bus_channel, channel_choice, flag_warning, flagged_ids, fmt, header_base_id, load_base,
-                       old_flag, pair_problem, parse_int, ref_key, sanitize)
+                       breaks_channel_rule, bus_channel, channel_choice, channel_form, flag_warning, flagged_ids, fmt,
+                       header_base_id, load_base, old_flag, pair_problem, parse_int, rechannel_warning, ref_key,
+                       sanitize)
 from .config import TopologyConfig, socket_side
 
 
@@ -608,7 +610,7 @@ class TopologyPlanner:
                     fixed, kind = -1, ""
                 items.append((order[kind], key, keys, base_id, fixed, kind, r, hcfg))
         items.sort(key=lambda x: x[0])               # stable: ECU / route order within each group
-        values, unflagged, flagged = {}, [], []
+        values, unflagged, flagged, rechanneled = {}, [], [], []
         chosen = self._channel_ids(second)
 
         def clash(keys, hid):
@@ -620,6 +622,10 @@ class TopologyPlanner:
         for _o, key, keys, base_id, fixed, kind, r, hcfg in items:
             note = {"user": "set by user", "lock": "kept (lock file)", "previous": "kept from the previous file"}.get(
                 kind, "")
+            rule = chosen[ref_key(r)][0] if ref_key(r) in chosen else base_id
+            if kind in ("lock", "previous") and breaks_channel_rule(fixed, rule, base_id):
+                rechanneled.append(f"{key} 0x{fixed:08X} -> 0x{rule:08X}")
+                fixed, kind, note = -1, "", ""
             if kind in ("lock", "previous") and not hcfg.collision_flag and old_flag(fixed, base_id, hcfg):
                 unflagged.append(f"{key} 0x{fixed:08X} -> 0x{base_id:08X}")
                 fixed, kind, note = -1, "", ""
@@ -655,6 +661,8 @@ class TopologyPlanner:
         plan.header_ids = values
         if flagged:
             self.warn(flag_warning(flagged, HeaderSettings()))
+        if rechanneled:
+            self.warn(rechannel_warning(rechanneled))
         if unflagged:
             self.warn(f"{len(unflagged)} header id(s) kept in the lock / previous file had a collision flag (bits "
                       f"29..31); they are the CAN id again: {', '.join(unflagged[:6])}"
@@ -692,8 +700,8 @@ class TopologyPlanner:
                     users += [u((ecu, p)) for p in r.peers]
                 elif id(r) not in fed:              # the receiving end of a cross route has the sender's id
                     users.append(u((r.peers[0], ecu)))
-                    if cfg.ecu(r.peers[0]) is not None and r.header_id < 0:
-                        late.append(r)
+                    if cfg.ecu(r.peers[0]) is not None and (r.header_id < 0 or r.locked):
+                        late.append((r, header_base_id(r.message, hcfg)))
         for node in cfg.ecus:
             for row in getattr(node, "com", None) or []:
                 cid, msg = parse_int(row.get("can_id")), row.get("message", "")
@@ -708,9 +716,12 @@ class TopologyPlanner:
                     users.append(IdUser((peers[0], node.name), cid, msg, length, ch, (peers[0], node.name, msg), where))
         chosen, missing = channel_choice(users)
         plan.com_ids = {k: v for k, v in chosen.items() if isinstance(k, tuple)}
-        for r in late:
+        for r, base in late:                 # fed by another ECU's Com: a kept id follows the rule too
             if ref_key(r) in chosen:
                 r.header_id, r.header_note = chosen[ref_key(r)]
+                r.locked = False
+            elif r.locked and channel_form(r.header_id, base):
+                r.header_id, r.header_note, r.locked = base, "CAN id", False
         if missing:
             self.warn(f"{len(missing)} PDU(s) have a CAN id that is twice on one Ethernet link (another layout, or "
                       f"the same message from two CAN buses) and no CAN channel id for the header id <channel id>"
