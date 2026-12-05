@@ -173,6 +173,15 @@ class ZonalTest(unittest.TestCase):
         self.assertEqual(a["BusA/Door", "ETH->CAN"].header_id, 0x00030200)            # the other end, the same
         self.assertEqual(tplan.com_ids[("ZoneB", "ZoneA", "Door2")][0], 0x00090200)   # the Com PDU
         self.assertEqual(b["BusC/Wheel", "ETH->CAN"].header_id, 0x101)                # once on its link: CAN id
+        # page 4 filter "same id": the rows of a CAN id used twice on one link, not both ends of one PDU
+        from ecucstudio.gateway import report
+        items = [(e, r, row) for e in ("ZoneA", "ZoneB") for r, row in report.route_items(tplan.plans[e])]
+        same = {(items[i][0], items[i][2][3], items[i][2][4], items[i][2][2]) for i in report.same_id_items(items)}
+        self.assertIn(("ZoneA", "BusA", "Extra", "CAN->ETH"), same)
+        self.assertIn(("ZoneA", "BusB", "DashState", "CAN->ETH"), same)
+        self.assertIn(("ZoneB", "BusC", "Door", "CAN->ETH"), same)                   # channel id (Com PDU Door2)
+        self.assertNotIn(("ZoneA", "BusA", "Wheel", "CAN->ETH"), same)                # one PDU, two ends
+        self.assertNotIn(("ZoneB", "BusC", "Wheel", "ETH->CAN"), same)
         # the same message (same layout) from two buses to one node stays an error
         _dbc(self.tmp, "BusB", ["ZoneA", "Dash"], [
             (256, "EngineData", 8, "ZoneA", _sigs("Dash", "EngSpeed", "EngTemp")),

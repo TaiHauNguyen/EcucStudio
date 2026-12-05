@@ -52,7 +52,12 @@ ECU của từng dòng. Lựa chọn được lưu trong file network (`"target"
 thấy mọi route / Com PDU / dòng routing table chở nó. Nhiều từ = phải có tất cả.
 
 **Cột đầu *Handled by*** của bảng route (trang 4): mỗi message của bus CAN (và mỗi Com PDU trên Ethernet) do ai xử lý
-trong ECU. Nút chọn cạnh ô lọc: *all* / *gateway* / *app* / *other*.
+trong ECU. Nút chọn cạnh ô lọc: *all* / *gateway* / *app* / *other* / *same id*.
+
+***same id***: chỉ các dòng có **CAN id trùng trên cùng một link Ethernet** (ECU gửi → ECU nhận) với một PDU khác (message
+khác, hoặc cùng message nhưng độ dài khác), cộng các dòng mà header id đã phải đổi (thêm channel id, collision flag) hoặc
+đang xung đột; sắp theo CAN id để các dòng trùng nằm cạnh nhau, kiểm nhanh cột *Header id* / *Remark*. Hai đầu của cùng
+một PDU (ECU gửi và ECU nhận) và các bus của một PDU 1:N không tính là trùng. Ô lọc chữ vẫn dùng được cùng lúc.
 
 | Handled by | Nghĩa |
 |---|---|
