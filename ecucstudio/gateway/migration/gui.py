@@ -345,7 +345,7 @@ class MigrationWindow:
                            "each bus its zonal ECU (or the HPC). Add… a bus that does not exist yet (an old bus "
                            "split in two). Double-click the other columns: rename, old bus, CAN FD, channel id "
                            "(0x01..0xFF: header id 0x00 <channel id> <CAN id> when a CAN id is twice on one "
-                           "Ethernet link with another layout). Ctrl+V: paste a table 'CAN bus <tab> id' (Excel); "
+                           "Ethernet link: another layout, or from two CAN buses). Ctrl+V: paste a table 'CAN bus <tab> id' (Excel); "
                            "the channel ids are remembered per bus name for the next files.",
                   foreground=GRAY, wraplength=500).pack(fill="x", pady=(4, 2))
         f, self.can_tv = _table(cf, (("bus", "CAN bus", 120, False), ("ecu", "Ethernet node", 100, False),

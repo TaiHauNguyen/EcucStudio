@@ -15,8 +15,8 @@ import and the software of the merged nodes keeps its data mapping.
   PDU (DaVinci: PduR from SoAd to Com and CanIf).
 * ECU without CAN bus: a file of its own with only the Com PDUs (as the ETH Database writes it).
 
-Header ids: <channel id><CAN id> when the topology plan chose it (the CAN id twice on one link with another layout:
-TopologyPlan.com_ids), else the one of the peer's gateway route of that message (ETH -> CAN from this ECU, CAN -> ETH
+Header ids: <channel id><CAN id> when the topology plan chose it (the CAN id twice on one link with another layout or
+from two CAN buses: TopologyPlan.com_ids), else the one of the peer's gateway route of that message (ETH -> CAN from this ECU, CAN -> ETH
 to it), else the CAN id; checked unique per link with the ECU's own gateway routes. A Com RX shares the gateway's
 Ethernet PDU only when the lengths match; else it is a PDU of its own (header id with the channel id).
 """
@@ -346,7 +346,7 @@ def _check_links(cp: ComPlan, own):
             elif len(names) > 1:
                 cp.errors.append(f"Header id 0x{hid:08X} twice on the link {a} -> {b}: {', '.join(sorted(names))} "
                                  f"(give the CAN buses a channel id: header id <channel id><CAN id> when the layouts "
-                                 f"differ; or switch one Com PDU off in the network file, or disable the gateway "
+                                 f"differ or the PDUs come from two CAN buses; or switch one Com PDU off in the network file, or disable the gateway "
                                  f"route)")
 
 
