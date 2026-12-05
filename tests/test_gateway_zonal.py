@@ -144,6 +144,7 @@ class ZonalTest(unittest.TestCase):
         self.assertEqual(planner.channel_header_id(5, 0x49A), 0x0005049A)
         self.assertIsNone(planner.channel_header_id(None, 0x49A))
         self.assertIsNone(planner.channel_header_id(3, 0x18FF0001))        # CAN id longer than 2 bytes
+        self.assertEqual(planner.channel_header_id(0x0C, 0x80000123), 0x000C0123)   # reserved byte 0 (no bit 31)
         self.assertEqual(planner.bus_channel("0x07"), 7)
         self.assertIsNone(planner.bus_channel(0))
         # BusB gets another message with the CAN id of BusA/Extra (0x102); ZoneA sends both to Central

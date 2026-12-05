@@ -6,7 +6,8 @@ The plan only reads the base file; :mod:`writer` applies it. Rules:
 * the SoAd header id is the CAN id, zero-padded to 32 bit. It must be unique per link (sending socket ->
   receiving socket): the same CAN id to / from another node is fine. Twice on one link for PDUs of another layout
   (another message, or the same message with another length) and with a channel id on their CAN buses: each gets
-  <channel id (1 byte)> <CAN id (2 bytes)> (channel_choice); else it is an error, or with header.collision_flag the
+  <reserved 0 (1 byte)> <channel id (1 byte)> <CAN id (2 bytes)> (channel_choice); else it is an error, or with
+  header.collision_flag the
   later PDU gets a flag k << 29 instead (see flagged_ids)
 * ETH -> CAN: the same CAN id from the same Ethernet node on several buses is one message: one Ethernet PDU
   forwarded to every bus (1:N)
@@ -2124,13 +2125,13 @@ def bus_channel(value) -> int | None:
 
 
 def channel_header_id(channel, base_id: int) -> int | None:
-    """Header id <CAN channel id (1 byte)> <CAN id (2 bytes)> (bit 31 kept: extended id with extended_flag) for a CAN
-    id that is twice on one link with another layout; None without channel id or when the CAN id needs more than 2
-    bytes."""
+    """Header id <reserved (1 byte) = 0> <CAN channel id (1 byte)> <CAN id (2 bytes)> for a CAN id that is twice on
+    one link with another layout (channel 3, CAN id 0x49A -> 0x0003049A); None without channel id or when the CAN id
+    needs more than 2 bytes."""
     ch, can = bus_channel(channel), base_id & 0x7FFFFFFF
     if ch is None or can > 0xFFFF:
         return None
-    return (base_id & 0x80000000) | (ch << 16) | can
+    return (ch << 16) | can
 
 
 @dataclass

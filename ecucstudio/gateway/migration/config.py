@@ -22,6 +22,15 @@ HPC, ZONAL = "hpc", "zonal"
 MERGE, BUS, IGNORE = "merge:", "bus:", "ignore"
 
 
+def _channel(v) -> int | None:
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v if 1 <= v <= 255 else None
+    from ..nodes import parse_channel
+    return parse_channel(v)
+
+
 @dataclass
 class EthNode:
     name: str
@@ -181,7 +190,7 @@ class MigrationConfig:
                 fd, ch = b.get("fd"), b.get("channel_id")
                 buses.append(NewBus(name, str(b.get("ecu") or "").strip(), str(b.get("old") or "").strip(),
                                     None if fd is None else bool(fd),
-                                    int(ch) if str(ch).strip().isdigit() and 1 <= int(ch) <= 255 else None))
+                                    _channel(ch)))
         places = {}
         for k, v in (d.get("places") or {}).items():
             v = str(v).strip()
