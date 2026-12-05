@@ -182,13 +182,46 @@ class ZonalTest(unittest.TestCase):
         self.assertIn(("ZoneB", "BusC", "Door", "CAN->ETH"), same)                   # channel id (Com PDU Door2)
         self.assertNotIn(("ZoneA", "BusA", "Wheel", "CAN->ETH"), same)                # one PDU, two ends
         self.assertNotIn(("ZoneB", "BusC", "Wheel", "ETH->CAN"), same)
-        # the same message (same layout) from two buses to one node stays an error
+        # the same message (same layout) from two buses to one node (a backup bus): two PDUs, the receiver tells
+        # them apart by the channel id
         _dbc(self.tmp, "BusB", ["ZoneA", "Dash"], [
             (256, "EngineData", 8, "ZoneA", _sigs("Dash", "EngSpeed", "EngTemp")),
-            (258, "Extra", 8, "Dash", _sigs("ZoneA", "ExtraSig"))])
+            (258, "Extra", 8, "Engine", _sigs("ZoneA", "ExtraSig"))])
         zone_b.com = []
         tplan = make_topology_plan(self.cfg)
+        self.assertEqual(tplan.errors, [])
+        a = self.routes(tplan, "ZoneA")
+        self.assertEqual(a["BusA/Extra", "CAN->ETH"].header_id, 0x00010102)
+        self.assertEqual(a["BusB/Extra", "CAN->ETH"].header_id, 0x00020102)
+        self.assertEqual(a["BusB/Extra", "CAN->ETH"].header_note,
+                         "channel 2 + CAN id (also Extra (ZoneA/BusA) on the link)")
+        items = [(e, r, row) for e in ("ZoneA", "ZoneB") for r, row in report.route_items(tplan.plans[e])]
+        same = {(items[i][0], items[i][2][3], items[i][2][4], items[i][2][2]) for i in report.same_id_items(items)}
+        self.assertIn(("ZoneA", "BusA", "Extra", "CAN->ETH"), same)
+        self.assertIn(("ZoneA", "BusB", "Extra", "CAN->ETH"), same)
+        self.assertNotIn(("ZoneA", "BusA", "Wheel", "CAN->ETH"), same)
+        # without channel ids: an error as before, and a warning that names the buses
+        bus_a.channel_id = bus_b.channel_id = None
+        tplan = make_topology_plan(self.cfg)
         self.assertTrue(any("header id 0x00000102" in e for e in tplan.errors), tplan.errors)
+        self.assertTrue(any("from two CAN buses" in w and "Extra (ZoneA/BusB: no channel id)" in w
+                            for w in tplan.warnings), tplan.warnings)
+
+    def test_channel_choice_backup_bus(self):
+        """The same message from two CAN buses of one ECU to one node: one PDU per bus (<channel id><CAN id>); a use
+        without a source (Com RX at the receiver) gets no id of its own; one source: one PDU, no channel id."""
+        from ecucstudio.gateway.planner import IdUser, channel_choice
+        link = ("Zone", "Hpc")
+        a = IdUser(link, 0x20D, "Brake", 8, 2, "ra", "Zone/BusA", "Zone/BusA")
+        b = IdUser(link, 0x20D, "Brake", 8, 7, "rb", "Zone/BusB", "Zone/BusB")
+        rx = IdUser(link, 0x20D, "Brake", 8, None, ("Zone", "Hpc", "Brake"), "Hpc Com", "")
+        chosen, missing = channel_choice([a, b, rx])
+        self.assertEqual((chosen["ra"][0], chosen["rb"][0], missing), (0x0002020D, 0x0007020D, []))
+        self.assertNotIn(("Zone", "Hpc", "Brake"), chosen)
+        self.assertEqual(channel_choice([a, rx]), ({}, []))
+        b.channel = None
+        chosen, missing = channel_choice([a, b])
+        self.assertEqual((list(chosen), missing), (["ra"], ["Brake (Zone/BusB: no channel id)"]))
 
     def test_handled_by_gateway_or_app(self):
         """First column of the route table: who handles each message. The network file says which messages the

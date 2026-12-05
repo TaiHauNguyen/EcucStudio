@@ -44,7 +44,8 @@ class NewBus:
     old: str = ""                   # old bus whose nodes are on this bus unless placed elsewhere
     fd: bool | None = None          # CAN FD bus; None = like its old bus
     channel_id: int | None = None   # CAN channel id 1..255 (header id <channel id><CAN id> when a CAN id is twice on
-                                    # one Ethernet link with another layout); None = the one remembered for the name
+                                    # one Ethernet link with another layout or from two CAN buses); None = the one
+                                    # remembered for the name
 
 
 @dataclass

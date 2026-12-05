@@ -63,10 +63,12 @@ def route_items(plan: Plan, removed: bool = True) -> list[tuple]:
 
 def same_id_items(items) -> set[int]:
     """Indexes of the rows of *items* ((ecu, route or Com PDU, ...) as the route table of the main window lists them)
-    whose CAN id is used on the same Ethernet link (sender -> receiver) by another PDU (another message, or the same
-    message with another length), or whose header id had to change (channel id, collision flag) or clashes. Both ends
-    of one PDU (sender and receiver ECU) and the buses of one 1:N PDU are one PDU."""
+    whose CAN id is used on the same Ethernet link (sender -> receiver) by another PDU (another message, the same
+    message with another length, or the same message routed CAN -> ETH from another CAN bus), or whose header id had to
+    change (channel id, collision flag) or clashes. Both ends of one PDU (sender and receiver ECU) and the buses of one
+    1:N PDU are one PDU."""
     groups: dict = collections.defaultdict(lambda: collections.defaultdict(list))
+    sources: dict = collections.defaultdict(set)    # (group, layout) -> CAN buses its CAN -> ETH routes come from
     out = set()
     for i, (ecu, r, *_rest) in enumerate(items):
         note = getattr(r, "header_note", "") or ""
@@ -85,9 +87,12 @@ def same_id_items(items) -> set[int]:
             length = m.length
         links = [(ecu, p) for p in peers] if d in (CAN_TO_ETH, "TX") else [(peers[0], ecu)]
         for link in links:
-            groups[(link, m.can_id, m.extended)][(m.name, length)].append(i)
-    for pdus in groups.values():
-        if len(pdus) > 1:
+            g = (link, m.can_id, m.extended)
+            groups[g][(m.name, length)].append(i)
+            if isinstance(r, Route) and d == CAN_TO_ETH:
+                sources[(g, (m.name, length))].add(r.bus.name)
+    for g, pdus in groups.items():
+        if len(pdus) > 1 or any(len(sources.get((g, k), ())) > 1 for k in pdus):
             out.update(i for ids in pdus.values() for i in ids)
     return out
 
