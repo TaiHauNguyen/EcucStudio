@@ -17,9 +17,10 @@ A message *instance* is one message on one bus.
     apart from the table; an NM message is never taken as routed),
   - else the gateway's own message (a flow whose origin is the gateway).
 * A table row whose source network has no DBC file (a LIN bus, an Ethernet network) starts a flow from that network.
-* Receivers are the signal receivers (and message receivers) of the DBC. A gateway node among them is a destination
-  too, also when the gateway routes the message: the old gateway's own software receives it (in the zonal network the
-  HPC that replaces the old gateway must get it).
+* Receivers are the signal receivers (and message receivers) of the DBC. The gateway is a destination of every
+  message it receives in the old network: a gateway node among the receivers, and the gateway of the origin bus for
+  every application message it routes (it receives it to route it, also when the DBC does not list it). In the zonal
+  network the HPC that replaces the old gateway gets all of them.
 """
 from __future__ import annotations
 
@@ -123,7 +124,7 @@ class Flow:
     cycle_ms: int | None = None
     fd: bool = False
     local: list[str] = field(default_factory=list)          # receivers on the origin bus
-    gateway_uses: list[str] = field(default_factory=list)   # gateway nodes among its receivers (routed or not)
+    gateway_uses: list[str] = field(default_factory=list)   # gateway nodes that receive it (DBC, or routing it)
     hops: list[Hop] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -581,6 +582,11 @@ def _flows(rep: FlowReport, routes: list[_Route], gwset: set):
             f.local = [n for n in rx if n not in gwset and n not in f.origin_nodes]
             if not f.own and (not f.hops or f.kind == APP):    # NM / diagnostic / XCP: only when not routed
                 f.gateway_uses = [n for n in rx if n in gwset and n not in f.origin_nodes]
+                if f.hops and not f.gateway_uses:   # the gateway receives what it routes, listed in the DBC or not
+                    b = rep.bus(f.origin_bus)
+                    name = (next(iter(b.gateways if b is not None else []), "") or
+                            next(iter(f.hops[0].gateway.split(", ")), "") or next(iter(gw), ""))
+                    f.gateway_uses = [name] if name else []
         for h in f.hops:
             if h.external:
                 continue

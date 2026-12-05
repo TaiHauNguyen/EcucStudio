@@ -58,10 +58,11 @@ Một *message instance* là một message trên một bus.
 Thêm vài quy tắc:
 - Một message route tiếp từ bus đích sang bus khác (route nối tiếp) sẽ thành hop thứ hai của cùng đường đi.
 - Node nhận lấy từ **receiver của signal** trong DBC. Với route signal, chỉ tính receiver của các signal được route.
-- Gateway nằm trong danh sách receiver của DBC (*receives it*) luôn là một nơi nhận, kể cả khi nó cũng route message
-  đó đi bus khác: gateway cũ = HPC trong mạng mới, nên mạng mới phải đưa message tới HPC (vd. bus chuyển sang zonal
-  ECU → zonal ECU: CAN->ETH tới HPC; node gửi merge vào zonal ECU → Com TX trên Ethernet tới HPC). Message NM / Diag /
-  XCP mà gateway route thì không thêm nơi nhận này.
+- **Mọi message gateway cũ nhận** đều là một nơi nhận của gateway (*receives it*): message có gateway trong danh sách
+  receiver của DBC, và mọi message App mà gateway route (nó nhận ở bus gốc để route đi), kể cả khi DBC không ghi
+  gateway là receiver. Gateway cũ được gộp vào HPC trong mạng mới, nên mạng mới đưa tất cả các message đó tới HPC
+  (vd. bus chuyển sang zonal ECU → zonal ECU: CAN->ETH tới HPC; node gửi merge vào zonal ECU → Com TX trên Ethernet
+  tới HPC). Message NM / Diag / XCP mà gateway route thì không thêm nơi nhận này.
 - **Type:** `NM` (attribute `NmAsrMessage`/`NmMessage` hoặc tên có `NM`), `Diag` (attribute `Diag…` hoặc tên có
   `Diag`/`UDS`/`OBD`), `XCP`, còn lại là `App`.
 

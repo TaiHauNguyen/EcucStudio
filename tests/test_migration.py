@@ -706,6 +706,31 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(self.msg(db, "Ecu1Status").receivers, ["Ecu2", "Zone1"])
         self.assertTrue(any("NM_GwB (from BusB) not written" in w for w in g.warnings), g.warnings)
 
+    def test_everything_the_gateway_receives_goes_to_the_hpc(self):
+        """The old gateway goes into the HPC: every message it received in the old network reaches the HPC, also one
+        it only routed (its DBC does not list the gateway as receiver)."""
+        a = _dbc(os.path.join(self.tmp, "ga.dbc"), "BusA", ["Ecu1", "Ecu3", "GW_A"], [
+            (0x100, "Ecu1Status", "Ecu1", "Ecu3"), (0x101, "Ecu1Local", "Ecu1", "Ecu3")])
+        b = _dbc(os.path.join(self.tmp, "gb.dbc"), "BusB", ["Ecu2", "GW_B"], [
+            (0x100, "Ecu1Status", "GW_B", "Ecu2")])
+        cfg = MigrationConfig(dbcs=[a, b], gateways=["GW_A", "GW_B"], ethernet=[EthNode("Hpc", "hpc"),
+                                                                                  EthNode("Zone1")])
+        rep = cfg.analyze()
+        f = next(x for x in rep.flows if x.message == "Ecu1Status")
+        self.assertEqual([(x.node, x.bus, x.uses) for x in f.legs()],
+                         [("Ecu3", "BusA", False), ("Ecu2", "BusB", False), ("GW_A", "BusA", True)])
+        local = next(x for x in rep.flows if x.message == "Ecu1Local")       # not routed, not received: no HPC
+        self.assertEqual([x.node for x in local.legs()], ["Ecu3"])
+        olds = tobe.old_bus_names(rep)
+        cfg.materialize(olds)
+        cfg.bus("BusA", olds).ecu = cfg.bus("BusB", olds).ecu = "Zone1"
+        plan = tobe.plan(cfg, rep)
+        x = next(x for x in plan.legs if x.flow.message == "Ecu1Status" and x.leg.node == "GW_A")
+        self.assertEqual([(s.ecu, s.action, s.message) for s in x.steps],
+                         [("Zone1", tobe.A_CAN_ETH, "Ecu1Status"), ("Hpc", tobe.A_RX_ETH, "Ecu1Status")])
+        x = next(x for x in plan.legs if x.flow.message == "Ecu1Status" and x.leg.node == "Ecu2")
+        self.assertEqual(x.case, tobe.CAN_CAN)
+
     def test_merged_receiver_in_third_zonal_ecu(self):
         cfg, rep = zonal_config(Telematics="merge:ZoneC")
         cfg.add_eth("ZoneC")
