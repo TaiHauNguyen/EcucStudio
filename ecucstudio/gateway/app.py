@@ -32,6 +32,7 @@ from .planner import CAN_TO_ETH, COLLISION_FLAG_HELP, CanRoute, Route, SignalRou
 from .topology import TopologyConfig, generate_topology, make_topology_plan
 
 TITLE = "CAN Gateway"
+ALL_TEXT = "<All ECUs>"                 # page 4: generate every ECU (TopologyConfig.target = zonal.ALL)
 RECENT_KEY = "gateway_network_recent"
 _HINT_BG = "#e8f0fb"
 
@@ -155,7 +156,20 @@ class BusEditDialog(tk.Toplevel):
         self.destroy()
 
 
+def _search_text(ecu: str, r, row) -> str:
+    """Lower-case text the route filter of page 4 looks in: the row, the ECU and the signal names of the message(s)."""
+    if isinstance(r, (CanRoute, SignalRoute)):
+        msgs = [r.src.message, r.dst.message]
+    elif isinstance(r, (Route, MessagePlan)):
+        msgs = [r.message]
+    else:
+        msgs = []
+    sigs = dict.fromkeys(x.name for m in msgs if m is not None for x in m.signals)
+    return " ".join([ecu] + [str(x) for x in row] + list(sigs)).lower()
+
+
 # ---------------------------------------------------------------------------- main window
+
 class GatewayApp:
     def __init__(self, win: tk.Misc, path: str | None = None):
         self.win = win
@@ -166,7 +180,7 @@ class GatewayApp:
         self.table = None
         self._table_key = None
         self.tplan = None
-        self.cplan = None               # Com PDUs on Ethernet of the target ECU (ethcom.ComPlan)
+        self.cplans: dict = {}          # ECU -> Com PDUs on Ethernet (ethcom.ComPlan) of the ECUs to generate
         self.com_cache: dict = {}       # converter outputs / DBC files of the Com PDUs (ethcom)
         self._q: queue.Queue = queue.Queue()
         self._busy = False
@@ -507,7 +521,8 @@ class GatewayApp:
         self.v_filter = tk.StringVar()
         self.v_filter.trace_add("write", lambda *_a: self.fill_table_rows())
         ttk.Entry(ff, textvariable=self.v_filter, width=40).pack(side="left", padx=4)
-        ttk.Label(ff, text="message, signal, column, ECU, problem …", foreground="#666666").pack(side="left")
+        ttk.Label(ff, text="message, signal (also of the message rows), column, ECU, problem …",
+                  foreground="#666666").pack(side="left")
         holder, self.t_rows = self._tree(right, (("row", "Row"), ("type", "Type"), ("from", "From"),
                                                  ("what", "Message / signal"), ("to", "To"), ("path", "Route")),
                                          (80, 90, 80, 300, 120, 420), height=16, stretch="path")
@@ -566,9 +581,11 @@ class GatewayApp:
         ov = getattr(self, "_overview", None)
         if ov is None:
             return
-        q = self.v_filter.get().strip().lower()
+        words = self.v_filter.get().lower().split()
+        sigs = ov.search
         for i, row in enumerate(ov.paths):
-            if q and q not in " ".join(str(x) for x in row).lower():
+            hay = " ".join(str(x) for x in row).lower() + " " + (sigs[i].lower() if i < len(sigs) else "")
+            if any(w not in hay for w in words):
                 continue
             path = row[5]
             tag = ("bad",) if path.startswith(("problem", "no DBC")) else \
@@ -641,6 +658,10 @@ class GatewayApp:
                                        "(k << 29) instead of an error", variable=self.v_flag)
         cb.grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
         Tooltip(cb, COLLISION_FLAG_HELP)
+        self._ecu_fields = [w for w in top.grid_slaves() if int(w.grid_info()["row"]) >= 1]
+        self.all_hint = ttk.Label(top, text="", foreground="#444444", justify="left", wraplength=1400)
+        self.all_hint.grid(row=1, column=0, columnspan=2, sticky="w", pady=2)
+        self.all_hint.grid_remove()
         bf = ttk.Frame(f)
         bf.pack(fill="x", pady=8)
         ttk.Button(bf, text="Analyze", command=self.analyze).pack(side="left")
@@ -671,11 +692,11 @@ class GatewayApp:
                             command=self.fill_route_rows).pack(side="left", padx=(12 if val == "all" else 4, 0))
         self.rcount = ttk.Label(ff, text="", foreground="#666666")
         self.rcount.pack(side="left", padx=12)
-        Tooltip(e_rf, "Shows the routes whose row contains all words (case ignored), e.g. 'BusA ETH->CAN', "
-                      "'0x10A', 'ZoneB', 'fed from'")
-        holder, self.t_routes = self._tree(rt, [(c, c) for c in report.COLUMNS],
-                                           (60, 65, 75, 120, 200, 90, 70, 55, 65, 200, 220, 120, 90, 95, 200, 900),
-                                           height=12)
+        Tooltip(e_rf, "Shows the routes whose row or message signals contain all words (case ignored), e.g. "
+                      "'BusA ETH->CAN', '0x10A', 'ZoneB', 'fed from', a signal name")
+        holder, self.t_routes = self._tree(rt, [(c, c) for c in ("ECU",) + report.COLUMNS],
+                                           (80, 60, 65, 75, 120, 200, 90, 70, 55, 65, 200, 220, 120, 90, 95, 200,
+                                            900), height=12)
         holder.pack(fill="both", expand=True)
         self.t_routes.bind("<Button-3>", self.route_menu)
         msg = ttk.Frame(pw)
@@ -705,11 +726,25 @@ class GatewayApp:
 
     def show_target(self):
         names = [e.name for e in self.cfg.ecus if e.gateway.buses or e.com]
-        self.c_target.configure(values=names)
-        if self.cfg.target not in names:
+        self.c_target.configure(values=names + ([ALL_TEXT] if len(names) > 1 else []))
+        every = self.cfg.target == zonal.ALL and len(names) > 1
+        if not every and self.cfg.target not in names:
             self.cfg.target = names[0] if len(names) == 1 else ""
-        self.v_target.set(self.cfg.target)
-        self._shown_target = self.cfg.target
+        self.v_target.set(ALL_TEXT if every else self.cfg.target)
+        self._shown_target = "" if every else self.cfg.target     # store() writes the fields of this ECU
+        for w in self._ecu_fields:
+            if every:
+                w.grid_remove()
+            else:
+                w.grid()
+        if every:
+            outs = ", ".join(f"{n} -> {os.path.basename(zonal.output_of(self.cfg, n))}" for n in names)
+            self.all_hint.config(text=f"Generate writes the file of every ECU: {outs}; then one message report of "
+                                      f"the whole network. Each ECU keeps its own settings (ECU instance, output "
+                                      f"file, PDU collection, header flag): choose the ECU above to change them.")
+            self.all_hint.grid()
+            return
+        self.all_hint.grid_remove()
         e = self.cfg.ecu(self.cfg.target) if self.cfg.target else None
         col = e.gateway.ethernet.collection if e is not None else None
         self.v_col_on.set(bool(col and col.enabled))
@@ -748,57 +783,68 @@ class GatewayApp:
     def fill_results(self):
         t = self.t_routes
         t.delete(*t.get_children())
-        self._route_by_iid = {}
+        self._route_by_iid, self._route_ecu = {}, {}
         tp = self.tplan
-        plan = tp.plans.get(self.cfg.target) if tp is not None else None
-        cp = self.cplan if tp is not None else None
-        com_items = list(zip(cp.rows, ethcom.row_values(cp))) if cp is not None else []
+        every = self.cfg.target == zonal.ALL
+        t.configure(displaycolumns=(("ECU",) if every else ()) + report.COLUMNS)
+        names = zonal.generate_names(self.cfg) if tp is not None else []
+        plans = [(n, tp.plans[n]) for n in names if n in tp.plans]
+        cps = [(n, self.cplans[n]) for n in names if n in self.cplans]
+        items = []
+        for n in names:
+            pairs = list(report.route_items(tp.plans[n])) if n in tp.plans else []
+            if n in self.cplans:
+                pairs += list(zip(self.cplans[n].rows, ethcom.row_values(self.cplans[n])))
+            items += [(n, r, row, _search_text(n, r, row)) for r, row in pairs]
+        self._route_items = items
         com_card = []
-        if cp is not None and cp.rows:
-            n_tx = sum(1 for r in cp.enabled_rows if r.direction == "TX")
+        if any(cp.rows for _n, cp in cps):
+            n_tx = sum(1 for _n, cp in cps for r in cp.enabled_rows if r.direction == "TX")
+            n_com = sum(len(cp.enabled_rows) for _n, cp in cps)
             com_card = [(n_tx, "Com -> Ethernet (merged nodes)", "#8a5a00"),
-                        (len(cp.enabled_rows) - n_tx, "Ethernet -> Com (merged nodes)", "#8a5a00")]
-        if plan is None:
+                        (n_com - n_tx, "Ethernet -> Com (merged nodes)", "#8a5a00")]
+        if not plans:
             self._cards(com_card)
-            self._route_items = com_items
             self.fill_route_rows()
             return
         hpc = zonal.hpc(self.cfg)
         hname = hpc.name if hpc is not None else ""
         ecus = {e.name for e in self.cfg.ecus}
-        on = plan.enabled_routes
+        on = [r for _n, p in plans for r in p.enabled_routes]
         to_hpc = sum(1 for r in on if r.direction == CAN_TO_ETH and hname in r.peers)
         to_ecu = sum(1 for r in on if r.direction == CAN_TO_ETH and ecus & set(r.peers))
         from_hpc = sum(1 for r in on if r.direction != CAN_TO_ETH and r.peers[:1] == [hname])
         from_ecu = sum(1 for r in on if r.direction != CAN_TO_ETH and set(r.peers[:1]) & ecus)
-        rows = [s for s in plan.table_rows if s.status != "not this ECU"]
+        rows = [s for _n, p in plans for s in p.table_rows if s.status != "not this ECU"]
         bad = sum(1 for s in rows if "problem" in s.status or "off" in s.status)
-        self._cards([(to_hpc, f"CAN -> {hname or 'HPC'}", "#1f4e8c"), (to_ecu, "CAN -> other ECU", "#1f4e8c"),
-                     (from_hpc, f"{hname or 'HPC'} -> CAN", "#0b7a5c"), (from_ecu, "other ECU -> CAN", "#0b7a5c"),
-                     (len(plan.enabled_can_routes), "CAN -> CAN (message)", "#6a1b9a"),
-                     (len(plan.enabled_signal_routes), "CAN -> CAN (signal)", "#6a1b9a"),
-                     (bad, "table rows to check", COLORS["warning"] if bad else "#444444")] + com_card)
-        self._route_items = list(report.route_items(plan)) + com_items
+        self._cards(([(len(names), "ECUs", "#444444")] if every else []) + [
+            (to_hpc, f"CAN -> {hname or 'HPC'}", "#1f4e8c"), (to_ecu, "CAN -> other ECU", "#1f4e8c"),
+            (from_hpc, f"{hname or 'HPC'} -> CAN", "#0b7a5c"), (from_ecu, "other ECU -> CAN", "#0b7a5c"),
+            (sum(len(p.enabled_can_routes) for _n, p in plans), "CAN -> CAN (message)", "#6a1b9a"),
+            (sum(len(p.enabled_signal_routes) for _n, p in plans), "CAN -> CAN (signal)", "#6a1b9a"),
+            (bad, "table rows to check", COLORS["warning"] if bad else "#444444")] + com_card)
         self.fill_route_rows()
 
     def fill_route_rows(self):
-        """Route table of the target ECU, with the filter words and the enabled / disabled choice."""
+        """Route table of the ECU(s) to generate, with the filter words (row, message signals) and the enabled /
+        disabled choice."""
         t = self.t_routes
         t.delete(*t.get_children())
-        self._route_by_iid = {}
+        self._route_by_iid, self._route_ecu = {}, {}
         items = getattr(self, "_route_items", []) if self.tplan is not None else []
         words = self.v_rfilter.get().lower().split()
         only = self.v_ronly.get()
         shown = 0
-        for i, (r, row) in enumerate(items):
-            text = " ".join(str(x) for x in row).lower()
-            if any(w not in text for w in words) or (only != "all" and row[0] != only):
+        for i, (ecu, r, row, hay) in enumerate(items):
+            if any(w not in hay for w in words) or (only != "all" and row[0] != only):
                 continue
             off = ((isinstance(r, (Route, CanRoute, SignalRoute)) and not r.enabled)
                    or (isinstance(r, MessagePlan) and row[0] == "no"))
             bad = isinstance(r, Route) and r.enabled and r.header_clash      # header id twice on one link
-            t.insert("", "end", iid=str(i), values=row, tags=("off",) if off else (("bad",) if bad else ()))
+            t.insert("", "end", iid=str(i), values=(ecu,) + tuple(row),
+                     tags=("off",) if off else (("bad",) if bad else ()))
             self._route_by_iid[str(i)] = r
+            self._route_ecu[str(i)] = ecu
             shown += 1
         self.rcount.config(text=f"{shown} of {len(items)} route(s)" if items else "")
 
@@ -812,7 +858,10 @@ class GatewayApp:
         t.configure(state="disabled")
 
     def _messages_of(self, tp):
-        """Errors of every ECU (they stop the generation), warnings / infos of the network and the target ECU."""
+        """Errors of every ECU (they stop the generation), warnings / infos of the network and the target ECU (all
+        of them for every ECU)."""
+        if self.cfg.target == zonal.ALL:
+            return tp.errors, tp.warnings, tp.infos
         mine = f"[{self.cfg.target}] "
         keep = lambda m: not m.startswith("[") or m.startswith(mine)
         return tp.errors, [m for m in tp.warnings if keep(m)], [m for m in tp.infos if keep(m)]
@@ -825,22 +874,25 @@ class GatewayApp:
         m.add_command(label="Enable", command=lambda: self.set_routes(True))
         m.add_command(label="Disable", command=lambda: self.set_routes(False))
         m.add_command(label="Automatic (remove my setting)", command=lambda: self.set_routes(None))
-        group = self._fanout_group()
+        ecu, group = self._fanout_group()
         if group:
             m.add_separator()
             m.add_command(label="1:N: one Ethernet PDU for this CAN id, also with another length…",
-                          command=lambda: self.set_fanout(group, True))
-            m.add_command(label="1:N: automatic (only the same length)", command=lambda: self.set_fanout(group, None))
+                          command=lambda: self.set_fanout(group, True, ecu))
+            m.add_command(label="1:N: automatic (only the same length)",
+                          command=lambda: self.set_fanout(group, None, ecu))
         m.tk_popup(e.x_root, e.y_root)
 
-    def _fanout_group(self) -> list:
-        """ETH -> CAN routes of the CAN id and sender of the selected route on several buses, or []."""
-        plan = self.tplan.plans.get(self.cfg.target) if self.tplan is not None else None
-        sel = [self._route_by_iid.get(i) for i in self.t_routes.selection()]
-        sel = [r for r in sel if isinstance(r, Route)]
-        return zonal.fanout_group(plan, sel[0]) if plan is not None and sel else []
+    def _fanout_group(self) -> tuple[str, list]:
+        """(ECU, ETH -> CAN routes of the CAN id and sender of the selected route on several buses), or ("", [])."""
+        sel = [i for i in self.t_routes.selection() if isinstance(self._route_by_iid.get(i), Route)]
+        if not sel or self.tplan is None:
+            return "", []
+        ecu = self._route_ecu.get(sel[0], self.cfg.target)
+        plan = self.tplan.plans.get(ecu)
+        return ecu, (zonal.fanout_group(plan, self._route_by_iid[sel[0]]) if plan is not None else [])
 
-    def set_fanout(self, routes, value):
+    def set_fanout(self, routes, value, ecu: str = ""):
         """The user's 1:N choice for one CAN id (kept in the network file)."""
         if value:
             m0 = routes[0].message
@@ -852,16 +904,16 @@ class GatewayApp:
                     f"gets the first bytes (CanIf truncates; keep CanIfTxPduTruncation = true).\n\n"
                     f"Only when the DBC files of these buses really describe the same message."), parent=self.win):
                 return
-        zonal.set_fanout(self.cfg, self.cfg.target, routes, value)
+        zonal.set_fanout(self.cfg, ecu or self.cfg.target, routes, value)
         self.analyze()
 
     def set_routes(self, value):
-        """Switch the selected routes of the target ECU on / off (kept in the network file)."""
-        e = self.cfg.ecu(self.cfg.target)
-        if e is None:
-            return
+        """Switch the selected routes on / off (kept in the network file, at the ECU of each route)."""
         for iid in self.t_routes.selection():
             r = self._route_by_iid.get(iid)
+            e = self.cfg.ecu(self._route_ecu.get(iid, self.cfg.target))
+            if e is None:
+                continue
             if isinstance(r, (CanRoute, SignalRoute)):
                 if value is None:
                     e.gateway.can_gateway.pop(r.key, None)
@@ -900,30 +952,36 @@ class GatewayApp:
             return
         cfg = zonal.planning_config(self.cfg, self.dbc_cache)
         net = copy.deepcopy(self.cfg)       # the Com PDUs on Ethernet are planned in the worker thread
-        target = self.cfg.target
+        names = zonal.generate_names(self.cfg)
+        every = self.cfg.target == zonal.ALL
 
         def work():
             tp = make_topology_plan(cfg, self.bases, self.dbc_cache)
-            cp = ethcom.make_com_plan(net, tp, target, self.com_cache) if ethcom.rows_of(net, target) else None
-            return tp, cp
+            cps = {n: ethcom.make_com_plan(net, tp, n, self.com_cache) for n in names if ethcom.rows_of(net, n)}
+            return tp, cps
 
         def done(res):
-            tp, cp = res
-            self.tplan, self.cplan = tp, cp
+            tp, cps = res
+            self.tplan, self.cplans = tp, cps
             self.fill_results()
-            errors, warnings, infos = self._messages_of(tp)
-            if cp is not None:
-                errors, warnings, infos = (list(errors) + cp.errors, list(warnings) + cp.warnings,
-                                           list(infos) + cp.infos)
+            errors, warnings, infos = (list(x) for x in self._messages_of(tp))
+            for n, cp in cps.items():
+                def mark(m, n=n):
+                    return f"[{n}] {m}" if every and not m.startswith((n, f"[{n}]")) else m
+                errors += cp.errors
+                warnings += [mark(m) for m in cp.warnings]
+                infos += [mark(m) for m in cp.infos]
             self.show_messages(errors, warnings, infos)
-            plan = tp.plans.get(self.cfg.target)
-            n = report.count_text(len(plan.enabled_routes), len(plan.enabled_can_routes),
-                                  len(plan.enabled_signal_routes)) if plan is not None else "no CAN bus"
-            if cp is not None:
-                n += f", {len(cp.enabled_rows)} Com PDU(s) on Ethernet"
-            self.status.config(text=f"{self.cfg.target}: {n}; {len(tp.errors) + len(cp.errors if cp else [])} "
-                                    f"error(s), {len(tp.warnings)} warning(s) in the network")
-            if then is not None and tp.ok and (cp is None or cp.ok):
+            plans = [tp.plans[n] for n in names if n in tp.plans]
+            n = report.count_text(sum(len(p.enabled_routes) for p in plans),
+                                  sum(len(p.enabled_can_routes) for p in plans),
+                                  sum(len(p.enabled_signal_routes) for p in plans)) if plans else "no CAN bus"
+            if cps:
+                n += f", {sum(len(cp.enabled_rows) for cp in cps.values())} Com PDU(s) on Ethernet"
+            who = f"{len(names)} ECUs" if every else self.cfg.target
+            n_err = len(tp.errors) + sum(len(cp.errors) for cp in cps.values())
+            self.status.config(text=f"{who}: {n}; {n_err} error(s), {len(tp.warnings)} warning(s) in the network")
+            if then is not None and tp.ok and all(cp.ok for cp in cps.values()):
                 then(tp)
         self._run("Analyzing the network", work, done)
 
@@ -932,37 +990,57 @@ class GatewayApp:
             return
 
         def write(tp):
-            target, cp = self.cfg.target, self.cplan
-            com = cp is not None and bool(cp.enabled_rows)
-            e = self.cfg.ecu(target)
-            alone = target not in tp.plans          # no CAN bus: only the Com PDUs on Ethernet
-            out = (e.gateway.output if e is not None else "") or zonal.default_output(self.cfg, target)
+            names = zonal.generate_names(self.cfg)
+            cps = dict(self.cplans)
+            gw = [n for n in names if n in tp.plans]
+            alone = [n for n in names if n not in tp.plans and n in cps and cps[n].enabled_rows]   # no CAN bus
+            writers = {n: ethcom.gateway_writer(cps[n]) for n in gw if n in cps and cps[n].enabled_rows}
+            outs = {n: zonal.output_of(self.cfg, n) for n in alone}
+            stem = os.path.splitext(self.path)[0]
 
             def work():
-                if alone:
-                    return [(target, ethcom.generate_alone(cp, out))]
-                return generate_topology(tp, writers={target: ethcom.gateway_writer(cp)} if com else None)
+                results = generate_topology(tp, gw, writers or None, cps) if gw else []
+                results += [(n, ethcom.generate_alone(cps[n], outs[n])) for n in alone]
+                if not gw:                  # generate_topology writes the message report with the gateway files
+                    from . import paths
+                    paths.write_report(paths.report_of_topology(tp, cps), stem)
+                return results
 
             def done(results):
-                name, res = results[0]
-                files = [res.output] + ([res.extension] if res.extension else [])
-                stem = os.path.splitext(self.path)[0]
                 self._report = stem + "_message_paths.html"
-                more = [f"{len(cp.enabled_rows)} Com PDU(s) on Ethernet of the merged nodes"] if com else []
+                if not results:
+                    self.show_messages(warnings=["Nothing to write: no CAN bus and no Com PDU on Ethernet "
+                                                 "switched on."])
+                    return
+                many = len(results) > 1
+                files = [(n, f) for n, res in results for f in [res.output] + ([res.extension] if res.extension
+                                                                               else [])]
+                warnings = [f"[{n}] {m}" if many else m for n, res in results for m in res.warnings]
+                n_com = sum(len(cps[n].enabled_rows) for n, _res in results if n in cps)
+                more = [f"{n_com} Com PDU(s) on Ethernet of the merged nodes"] if n_com else []
                 if alone:
-                    more.append("Header ids: those of the gateway routes of the other zonal ECUs (generate them "
-                                "with the same network file), else the CAN id")
-                else:
-                    more += [f"Message report: {self._report}", f"Contract (every Ethernet PDU): {stem}_contract.csv",
+                    more.append("Header ids of the Com PDUs of an ECU without CAN bus: those of the gateway routes of "
+                                "the other zonal ECUs (generate them with the same network file), else the CAN id")
+                more.append(f"Message report: {self._report}")
+                if gw:
+                    more += [f"Contract (every Ethernet PDU): {stem}_contract.csv",
                              f"Header ids of the network: {stem}.lock.json (keep it with the network file: the other "
                              f"ECUs get the same values)"]
-                self.show_messages(warnings=res.warnings, infos=[f"Written {f}" for f in files] + more)
-                self.status.config(text=f"Written {os.path.basename(res.output)}")
-                messagebox.showinfo(TITLE, f"Written for {name}:\n\n" + "\n".join(files) + (
-                    "\n\nIn DaVinci: add both files to the Input Files of the project (next to the DBC files) once, "
-                    "then run Update." if res.extension else "\n\nIn DaVinci: add the file to the Input Files of "
-                                                              "the project once, then run Update."),
-                    parent=self.win)
+                self.show_messages(warnings=warnings, infos=[f"Written {f}" for _n, f in files] + more)
+                self.status.config(text=f"Written the files of {len(results)} ECUs" if many else
+                                   f"Written {os.path.basename(results[0][1].output)}")
+                lines = "\n".join(f"{n}: {f}" if many else f for n, f in files)
+                if many:
+                    how = ("In DaVinci: add the files of each ECU to the Input Files of its project once (the .vsde "
+                           "file next to the DBC files), then run Update.")
+                elif results[0][1].extension:
+                    how = ("In DaVinci: add both files to the Input Files of the project (next to the DBC files) "
+                           "once, then run Update.")
+                else:
+                    how = "In DaVinci: add the file to the Input Files of the project once, then run Update."
+                head = f"Written for {len(results)} ECUs" if many else f"Written for {results[0][0]}"
+                messagebox.showinfo(TITLE, f"{head}:\n\n{lines}\n\nMessage report: {self._report}\n\n{how}",
+                                    parent=self.win)
             self._run("Generating", work, done)
         self.analyze(then=write)
 
@@ -973,7 +1051,7 @@ class GatewayApp:
         def write(tp):
             from . import paths
             stem = os.path.splitext(self.path)[0]
-            html_path, _csv = paths.write_report(paths.report_of_topology(tp), stem)
+            html_path, _csv = paths.write_report(paths.report_of_topology(tp, self.cplans), stem)
             try:
                 os.startfile(html_path)  # noqa: S606 - opens the report in the browser
             except OSError:
@@ -984,20 +1062,28 @@ class GatewayApp:
         """CANoe test module for the routes of the ECU to generate (from a new analysis)."""
         def write(tp):
             from . import capl_test
-            plan = tp.plans.get(self.cfg.target)
-            if plan is None:
+            names = [n for n in zonal.generate_names(self.cfg) if n in tp.plans]
+            if not names:
+                self.show_messages(infos=["No CAN bus: the CANoe test covers the gateway routes, nothing to test."])
                 return
-            out = plan.cfg.output or zonal.default_output(self.cfg, self.cfg.target)
-            path = os.path.splitext(out)[0] + "_canoe_test.can"
-            try:
-                tm = capl_test.write_test_module(plan, path)
-            except OSError as exc:
-                messagebox.showerror(TITLE, f"Cannot write {path}:\n{exc}", parent=self.win)
-                return
-            counts = ", ".join(f"{k} {v}" for k, v in tm.counts.items())
-            self.show_messages(warnings=tm.problems, infos=[f"Written {path} ({counts} test case(s))",
-                                                            "CANoe setup: see the comment at the top of the file."])
-            self.status.config(text=f"Written {os.path.basename(path)}")
+            infos, warnings, written = [], [], []
+            for n in names:
+                plan = tp.plans[n]
+                out = plan.cfg.output or zonal.default_output(self.cfg, n)
+                path = os.path.splitext(out)[0] + "_canoe_test.can"
+                try:
+                    tm = capl_test.write_test_module(plan, path)
+                except OSError as exc:
+                    messagebox.showerror(TITLE, f"Cannot write {path}:\n{exc}", parent=self.win)
+                    return
+                counts = ", ".join(f"{k} {v}" for k, v in tm.counts.items())
+                infos.append(f"Written {path} ({counts} test case(s))")
+                warnings += [f"[{n}] {m}" if len(names) > 1 else m for m in tm.problems]
+                written.append(path)
+            self.show_messages(warnings=warnings, infos=infos + ["CANoe setup: see the comment at the top of the "
+                                                                 "file."])
+            self.status.config(text=f"Written {os.path.basename(written[0])}" if len(written) == 1 else
+                               f"Written {len(written)} CANoe test modules")
         self.analyze(then=write)
 
     def open_folder(self):
@@ -1025,7 +1111,7 @@ class GatewayApp:
             col.immediate_cycle_ms = _int(self.v_col_cycle.get()) or 20
             e.gateway.header.collision_flag = self.v_flag.get()
         if self.v_target.get():
-            c.target = self.v_target.get()
+            c.target = zonal.ALL if self.v_target.get() == ALL_TEXT else self.v_target.get()
 
     def show(self):
         c = self.cfg

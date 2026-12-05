@@ -772,6 +772,28 @@ class EthComTest(unittest.TestCase):
         with open(res.output, "rb") as a, open(res2.output, "rb") as c:
             self.assertEqual(a.read(), c.read())
 
+    def test_report_of_every_ecu(self):
+        """The message report of the whole network has a section for the Com PDUs on Ethernet of every ECU."""
+        from ecucstudio.gateway import paths
+        cps = {"ZoneB": self.com_plan("ZoneB"), "ZoneC": self.com_plan("ZoneC")}
+        rep = paths.report_of_topology(self.tp["ZoneC"], cps)
+        rows = {(r[0], r[2], r[4]): r for r in rep.com}
+        door = rows["ZoneC", "Com TX (ETH)", "DoorState"]
+        self.assertEqual(dict(zip(paths.COM_COLUMNS, door))["Peer"], "ZoneB")
+        self.assertEqual(dict(zip(paths.COM_COLUMNS, door))["Header ID"], "0x00000300")
+        self.assertIn(("ZoneB", "Com RX (ETH)", "BattState"), rows)
+        stem = os.path.join(self.tmp, "every")
+        html_path, csv_path = paths.write_report(rep, stem)
+        for f in (html_path, csv_path):
+            with open(f, encoding="utf-8-sig") as fh:
+                self.assertIn("Com PDUs on Ethernet", fh.read())
+
+    def test_search_by_signal(self):
+        from ecucstudio.gateway.migration import asis
+        cfg, rep = zonal_config()
+        f = next(x for x in rep.flows if x.message == "DoorState")
+        self.assertEqual(sorted(asis.flow_signals(rep, f)), ["DoorLocked", "DoorOpen"])
+
     def test_switched_off_and_kept(self):
         from ecucstudio.gateway import ethcom
         from ecucstudio.gateway.migration import generate

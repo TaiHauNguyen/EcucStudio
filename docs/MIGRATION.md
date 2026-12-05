@@ -72,7 +72,7 @@ Thêm vài quy tắc:
   - Mở dòng (▸) để xem từng nơi nhận: trực tiếp (*direct*) hay qua những hop nào.
   - Màu: xanh = gateway route; đỏ = có lỗi. **Click một dòng**: lỗi và ghi chú của message đó hiện đầy đủ ở dưới
     danh sách (cũng ở cột *Problem / note* bên phải và sheet *Problems* của báo cáo Excel).
-  - Ô tìm kiếm và ô chọn hiển thị: tất cả / gateway route / chỉ trên bus của nó / message riêng của gateway / từ
+  - Ô tìm kiếm (message, **signal**, node, bus, CAN ID; nhiều từ = phải có tất cả) và ô chọn hiển thị: tất cả / gateway route / chỉ trên bus của nó / message riêng của gateway / từ
     LIN/Ethernet / có lỗi.
 
 ## 2. Tab 2 — Zonal network
@@ -124,7 +124,7 @@ Trong tab:
   - **cảnh báo:** node từ bus classic lên bus CAN FD (phải chịu được frame FD); node từ bus có baud rate khác; bus
     rỗng.
 - **New paths:** mỗi message một dòng, mở ra là từng nơi nhận: *From (new)*, *To (new)*, *Case*, *New path* (ví dụ
-  `ZoneA: CAN->ETH from Power -> ZoneB: ETH->CAN on Body`), *Old path*. Có ô tìm kiếm và ô chọn theo trường hợp.
+  `ZoneA: CAN->ETH from Power -> ZoneB: ETH->CAN on Body`), *Old path*. Có ô tìm kiếm (cả theo tên signal của message) và ô chọn theo trường hợp.
 
 ## 4. Sinh file (Generate files…)
 

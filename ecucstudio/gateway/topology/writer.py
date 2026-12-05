@@ -31,11 +31,12 @@ def write_contract(tplan: TopologyPlan, path: str | None = None) -> str:
     return path
 
 
-def generate_topology(tplan: TopologyPlan, only: list[str] | None = None, writers: dict | None = None
-                      ) -> list[tuple[str, Result]]:
-    """Write the gateway file of the selected ECUs (default: those with generate = True), then the lock file and
-    the contract next to the topology file. *writers*: ECU -> make_writer(plan, base) for an ECU whose file gets more
-    than the gateway (Com PDUs on Ethernet, gateway/ethcom.py)."""
+def generate_topology(tplan: TopologyPlan, only: list[str] | None = None, writers: dict | None = None,
+                      com_plans: dict | None = None) -> list[tuple[str, Result]]:
+    """Write the gateway file of the selected ECUs (default: those with generate = True), then the lock file, the
+    contract and the message report next to the topology file. *writers*: ECU -> make_writer(plan, base) for an ECU
+    whose file gets more than the gateway (Com PDUs on Ethernet, gateway/ethcom.py); *com_plans*: {ECU: ComPlan} for
+    the Com section of the message report."""
     if not tplan.ok:
         raise ValueError("The topology plan has errors:\n" + "\n".join(
             tplan.errors + [f"[{n}] {e}" for n, p in tplan.plans.items() for e in p.errors]))
@@ -52,5 +53,5 @@ def generate_topology(tplan: TopologyPlan, only: list[str] | None = None, writer
         cfg.save_lock(tplan.header_ids)
         write_contract(tplan)
         from ..paths import report_of_topology, write_report
-        write_report(report_of_topology(tplan), os.path.splitext(cfg.path)[0])
+        write_report(report_of_topology(tplan, com_plans), os.path.splitext(cfg.path)[0])
     return results
