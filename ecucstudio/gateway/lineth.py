@@ -1,8 +1,9 @@
 """LIN frames of an ECU on Ethernet: Com PDUs with the layout of the LIN frames, between the ECU and the HPC.
 
-The ECU is the LIN master of its LDF files (EcuNode.lin). The LIN data is not routed by PduR: a software component of
-the ECU copies the signals (Com_ReceiveSignal / Com_SendSignal) between the LIN frames (the LDF import of the ECU's
-DaVinci project) and Com PDUs on Ethernet (SoAd, the sockets of the ECU's gateway file) to and from the HPC:
+The ECU is the LIN master of its LIN databases (EcuNode.lin): LDF files (gateway/ldfread.py) or LIN clusters of ARXML
+files (gateway/linarxml.py). The LIN data is not routed by PduR: a software component of the ECU copies the signals
+(Com_ReceiveSignal / Com_SendSignal) between the LIN frames (the LDF / ARXML import of the ECU's DaVinci project) and
+Com PDUs on Ethernet (SoAd, the sockets of the ECU's gateway file) to and from the HPC:
 
 * a frame a slave publishes and the master receives (a signal of it): ETH TX, the ECU sends it to the HPC;
 * a frame the master publishes: ETH RX, the ECU receives it from the HPC;
@@ -11,8 +12,9 @@ DaVinci project) and Com PDUs on Ethernet (SoAd, the sockets of the ECU's gatewa
 
 Each Ethernet PDU has the layout of its LIN frame (same signals, offsets, sizes, init values, encodings; LIN is little
 endian): PDU <frame>_o<bus>_Eth, I-SIGNALs <signal>_o<frame>_o<bus>_Eth (the Com signals DaVinci makes of them); the
-SYSTEM-SIGNALs are the ones of the LDF import (shared, as the converter shares them between buses). TX: cyclic with the
-frame's period in the schedule table (the first table that has it).
+SYSTEM-SIGNALs are the ones of the LDF import (shared, as the converter shares them between buses), of an ARXML file
+its own (the I-SIGNALs reference them). TX: cyclic with the frame's period in the schedule table (the first table that
+has it).
 
 How: one DBC file per LIN bus describes the Ethernet copy (DBName <bus>_Eth, one message per frame, sender the ECU or
 the HPC); it is converted with the other DBC files of the Com PDUs on Ethernet (gateway/ethcom.py) by the Vector
@@ -28,7 +30,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from . import ldfread
+from . import ldfread, linarxml
 
 TYPE_LIN = 0x01
 TX, RX = "TX", "RX"
@@ -43,11 +45,12 @@ def header_id(channel: int | None, frame_id: int) -> int:
 @dataclass
 class LinInput:
     """A LIN bus of an ECU (EcuNode.lin entry)."""
-    ldf: str = ""
-    name: str = ""                  # bus name ('' = from the LDF: channel name, else file name)
+    ldf: str = ""                   # the LIN database: LDF or ARXML file
+    name: str = ""                  # bus name ('' = from the LDF: channel name, else file name; ARXML: the cluster's)
     channel: int = 0                # LIN channel id of the header id
     master: str = ""                # node of the LDF that is the ECU ('' = the LDF's master)
     disabled: list[str] = field(default_factory=list)       # frames not put on Ethernet
+    cluster: str = ""               # ARXML: the LIN-CLUSTER ('' = the first of the file)
 
     @classmethod
     def from_dict(cls, d: dict) -> "LinInput":
@@ -56,10 +59,12 @@ class LinInput:
         except ValueError:
             ch = 0
         return cls(str(d.get("ldf") or ""), str(d.get("name") or ""), ch if 0 <= ch <= 255 else 0,
-                   str(d.get("master") or ""), [str(x) for x in d.get("disabled") or []])
+                   str(d.get("master") or ""), [str(x) for x in d.get("disabled") or []], str(d.get("cluster") or ""))
 
     def to_dict(self) -> dict:
         d = {"ldf": self.ldf}
+        if self.cluster:
+            d["cluster"] = self.cluster
         if self.name:
             d["name"] = self.name
         if self.channel:
@@ -76,9 +81,22 @@ def inputs(t, ecu: str) -> list[LinInput]:
     return [LinInput.from_dict(x) for x in (getattr(node, "lin", None) or []) if isinstance(x, dict)]
 
 
+def load(inp: LinInput) -> ldfread.LinDatabase:
+    """The LIN database of *inp*: its LDF file, or its cluster of an ARXML file."""
+    if linarxml.is_arxml(inp.ldf):
+        return linarxml.load(inp.ldf, inp.cluster)
+    return ldfread.load(inp.ldf)
+
+
+def file_label(inp: LinInput) -> str:
+    """File name, with the cluster of an ARXML file."""
+    name = os.path.basename(inp.ldf)
+    return f"{name} : {inp.cluster.rsplit('/', 1)[-1]}" if inp.cluster else name
+
+
 def bus_name(inp: LinInput, db: ldfread.LinDatabase | None) -> str:
-    """Name of the LIN bus: the user's, else a channel name of 3+ characters, else the file name; made a valid
-    AUTOSAR name."""
+    """Name of the LIN bus: the user's, else a channel name of 3+ characters (ARXML: the cluster's name), else the file
+    name; made a valid AUTOSAR name."""
     name = inp.name or (db.channel if db is not None and len(db.channel) >= 3 else "") or \
         os.path.splitext(os.path.basename(inp.ldf))[0]
     name = re.sub(r"[^A-Za-z0-9_]", "_", name).strip("_") or "LIN"
@@ -101,9 +119,9 @@ def eth_frames(db: ldfread.LinDatabase, master: str = "") -> tuple[list[EthFrame
         if f.publisher == master:
             out.append(EthFrame(f, RX, f"LIN frame 0x{f.frame_id:02X}, {master} publishes it"))
         elif master in subs:
-            out.append(EthFrame(f, TX, f"LIN frame 0x{f.frame_id:02X}, {f.publisher} publishes it"))
+            out.append(EthFrame(f, TX, f"LIN frame 0x{f.frame_id:02X}, {f.publisher or 'a slave'} publishes it"))
         else:
-            notes.append(f"{f.name}: between slaves ({f.publisher} -> {', '.join(sorted(subs)) or 'nobody'}), "
+            notes.append(f"{f.name}: between slaves ({f.publisher or '?'} -> {', '.join(sorted(subs)) or 'nobody'}), "
                          f"{master} receives none of its signals: not on Ethernet")
     return out, notes
 
@@ -113,7 +131,7 @@ def directions(t, ecu: str) -> set[str]:
     out = set()
     for inp in inputs(t, ecu):
         try:
-            db = ldfread.load(inp.ldf)
+            db = load(inp)
         except (OSError, ValueError, IndexError):
             continue
         frames, _notes = eth_frames(db, inp.master or db.master)
@@ -157,7 +175,7 @@ def dbc_text(db: ldfread.LinDatabase, bus: str, ecu: str, peer: str, frames: lis
                     lo, hi = pmin, pmax
             if scale == 0:
                 scale = 1.0
-            lines.append(f' SG_ {sname} : {offset}|{s.size}@1+ ({_num(scale)},{_num(off)}) '
+            lines.append(f' SG_ {sname} : {offset}|{s.size}@{0 if s.big_endian else 1}+ ({_num(scale)},{_num(off)}) '
                          f'[{_num(lo * scale + off)}|{_num(hi * scale + off)}] "{_quote(unit)}" {rx}')
             if s.init:
                 attrs.append(f'BA_ "GenSigStartValue" SG_ {f.frame_id} {sname} {s.init};')
@@ -212,6 +230,8 @@ class LinPart:
     dbcs: list[str] = field(default_factory=list)       # DBC files of the Ethernet copies (cache)
     ldfs: list[str] = field(default_factory=list)       # the LDF files (the ECU's DaVinci project imports them)
     masters: list[str] = field(default_factory=list)    # LDF nodes that are the ECU
+    arxmls: list[str] = field(default_factory=list)     # ARXML files of LIN clusters (the project imports them)
+    system_signals: dict = field(default_factory=dict)  # I-SIGNAL of the Ethernet copy -> SYSTEM-SIGNAL of the ARXML
     buses: dict = field(default_factory=dict)           # (direction, frame) -> LIN bus
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -236,12 +256,12 @@ def com_part(t, ecu: str, taken=()) -> LinPart:
     taken = set(taken)
     for inp in ins:
         if not inp.ldf or not os.path.isfile(inp.ldf):
-            part.errors.append(f"{ecu}: LDF file not found: {inp.ldf}")
+            part.errors.append(f"{ecu}: LIN database file not found: {inp.ldf}")
             continue
         try:
-            db = ldfread.load(inp.ldf)
+            db = load(inp)
         except (OSError, ValueError, IndexError) as exc:
-            part.errors.append(f"{ecu}: {os.path.basename(inp.ldf)} cannot be read: {exc}")
+            part.errors.append(f"{ecu}: {file_label(inp)} cannot be read: {exc}")
             continue
         bus = bus_name(inp, db)
         if bus in names:
@@ -249,8 +269,12 @@ def com_part(t, ecu: str, taken=()) -> LinPart:
             continue
         names.add(bus)
         master = inp.master or db.master
+        if not master:
+            part.errors.append(f"{ecu}: LIN {bus}: {file_label(inp)} has no LIN master: choose the node that is {ecu} "
+                               f"(2 Buses, double-click the row)")
+            continue
         if master != db.master and master not in db.slaves:
-            part.errors.append(f"{ecu}: LIN {bus}: {master} is no node of {os.path.basename(inp.ldf)}")
+            part.errors.append(f"{ecu}: LIN {bus}: {master} is no node of {file_label(inp)}")
             continue
         frames, notes = eth_frames(db, master)
         part.infos += [f"{ecu}: LIN {bus}: {n}" for n in notes]
@@ -259,19 +283,28 @@ def com_part(t, ecu: str, taken=()) -> LinPart:
             n = ef.frame.name
             if n in taken:
                 part.warnings.append(f"{ecu}: LIN {bus}: frame {n} has the name of a CAN message of the Com PDUs on "
-                                     f"Ethernet: not on Ethernet (rename it in the LDF file)")
+                                     f"Ethernet: not on Ethernet (rename it in the LIN database)")
             elif n in seen:
                 part.warnings.append(f"{ecu}: frame {n} is on LIN {seen[n]} and LIN {bus}: only the one of "
-                                     f"{seen[n]} is on Ethernet (rename one in its LDF file)")
+                                     f"{seen[n]} is on Ethernet (rename one in its LIN database)")
             else:
                 seen[n] = bus
                 keep.append(ef)
         if not keep:
             continue
         part.dbcs.append(dbc_file(dbc_text(db, bus, ecu, peer, keep), bus))
-        part.ldfs.append(inp.ldf)
-        if master not in part.masters:
-            part.masters.append(master)
+        if db.cluster:                      # ARXML: the Ethernet I-SIGNALs reference its SYSTEM-SIGNALs
+            if inp.ldf not in part.arxmls:
+                part.arxmls.append(inp.ldf)
+            for ef in keep:
+                for sname, _o in ef.frame.signals:
+                    s = db.signals.get(sname)
+                    if s is not None and s.system_signal:     # the converter's name of the I-SIGNAL
+                        part.system_signals[f"{sname}_o{ef.frame.name}_o{bus}{SUFFIX}"] = s.system_signal
+        else:
+            part.ldfs.append(inp.ldf)
+            if master not in part.masters:
+                part.masters.append(master)
         n_tx = 0
         for ef in keep:
             f = ef.frame
@@ -284,6 +317,6 @@ def com_part(t, ecu: str, taken=()) -> LinPart:
                               "note": f"{ef.note} on LIN {bus}" + (f"; {timing}" if ef.direction == TX else ""),
                               "enabled": f.name not in inp.disabled})
             part.buses[(ef.direction, f.name)] = bus
-        part.infos.append(f"{ecu}: LIN {bus} ({os.path.basename(inp.ldf)}): {len(keep)} frame(s) on Ethernet with "
+        part.infos.append(f"{ecu}: LIN {bus} ({file_label(inp)}): {len(keep)} frame(s) on Ethernet with "
                           f"{peer} ({n_tx} sent, {len(keep) - n_tx} received), channel id 0x{inp.channel:02X}")
     return part

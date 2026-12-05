@@ -71,6 +71,9 @@ class ComMixin:
         self.groups: dict[tuple[str, str], list[str]] = collections.defaultdict(list)   # (bus, Rx|Tx) -> PDUs
         # paths another input file of the DaVinci project has (the ECU's DBC import): referenced, not copied
         self.external: set[str] = set(external or ())
+        # I-SIGNAL short name -> SYSTEM-SIGNAL of another input file that it references instead of the converter's
+        # (the Ethernet copy of a LIN cluster of an ARXML file, gateway/lineth.py)
+        self.system_signals: dict[str, str] = {}
 
     # ------------------------------------------------------------------ hooks
     def side_of(self, r: MessagePlan, peer: str):
@@ -118,13 +121,18 @@ class ComMixin:
         for e in dup.iter():
             if isinstance(e.tag, str):
                 e.attrib.pop("UUID", None)
+        if local(dup) == "I-SIGNAL" and self.system_signals:
+            other = self.system_signals.get((dup.findtext(q("SHORT-NAME")) or "").strip())
+            ref = dup.find(q("SYSTEM-SIGNAL-REF"))
+            if other and ref is not None:
+                ref.text = other
         self.element(pkg, dup)
         self.created["copied " + local(el)] += 1
         for ref in dup.iter():
             if not isinstance(ref.tag, str) or ref.get("DEST") is None or not (ref.text or "").strip():
                 continue
             target = ref.text.strip()
-            if self.b.el(target) is not None:
+            if self.b.el(target) is not None or target in self.external:
                 continue
             if self.copy_element(target) is None:
                 self.unresolved[target].add(top.rsplit("/", 1)[-1])

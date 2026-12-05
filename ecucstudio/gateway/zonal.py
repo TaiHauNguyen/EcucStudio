@@ -217,7 +217,8 @@ def remove_dbc(t: TopologyConfig, b: BusInput):
 
 
 def lin_rows(t: TopologyConfig) -> list[tuple[str, int, dict]]:
-    """(ECU, index in EcuNode.lin, entry) of every LDF file of the network."""
+    """(ECU, index in EcuNode.lin, entry) of every LIN database (LDF file, LIN cluster of an ARXML file) of the
+    network."""
     return [(e.name, i, x) for e in t.ecus for i, x in enumerate(e.lin or [])]
 
 
@@ -226,7 +227,7 @@ def _norm(s: str) -> str:
 
 
 def guess_lin_ecu(t: TopologyConfig, master: str) -> str:
-    """ECU of an LDF file: the one named like its master node, or whose gateway node it is; else the only ECU."""
+    """ECU of a LIN database: the one named like its master node, or whose gateway node it is; else the only ECU."""
     for e in t.ecus:
         if _norm(e.name) == _norm(master) or any(_norm(b.node) == _norm(master) for b in e.gateway.buses):
             return e.name

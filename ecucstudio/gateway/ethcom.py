@@ -29,7 +29,7 @@ import os
 from dataclasses import dataclass, field
 
 from ..arxml import q
-from . import lineth, vsde, xmlorder
+from . import linarxml, lineth, vsde, xmlorder
 from .ethdb import planner as eplanner
 from .ethdb import vlc
 from .ethdb.config import EthDbConfig, EthDbNode
@@ -99,6 +99,7 @@ class ComPlan:
     shared: dict = field(default_factory=dict)       # message -> gateway Route (Com RX on the gateway's ETH PDU)
     lin_bus: dict = field(default_factory=dict)      # (direction, message) -> LIN bus (frames of a LIN bus)
     external: set = field(default_factory=set)       # paths of the ECU's DBC import (referenced, not copied)
+    system_signals: dict = field(default_factory=dict)  # I-SIGNAL short name -> SYSTEM-SIGNAL of a LIN ARXML file
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     infos: list[str] = field(default_factory=list)
@@ -200,6 +201,7 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
     cp.errors += lin.errors
     cp.warnings += lin.warnings
     cp.lin_bus = dict(lin.buses)
+    cp.system_signals = dict(lin.system_signals)
     lin_rows = {(w["direction"], w["message"]): w for w in lin.rows}
     merged = every
     every = every + lin.rows
@@ -240,6 +242,13 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
             cp.errors.append(f"{target}: the DBC / LDF files of {target} cannot be converted (to find what its "
                              f"import already has): {exc}")
             return cp
+    if external is None:                    # LIN clusters of ARXML files: the project imports the whole file
+        for path in lin.arxmls:
+            try:
+                cp.external |= linarxml.paths(path)
+            except (OSError, ValueError) as exc:
+                cp.errors.append(f"{target}: {os.path.basename(path)} cannot be read: {exc}")
+                return cp
     ep = cp.ep = eplanner.make_plan(cfg, cp.src, target)
     by_key = {(r.direction, r.name): r for r in ep.rows}
     for w in every:
@@ -368,6 +377,7 @@ class GatewayComWriter(ComMixin, Writer):
     def __init__(self, plan, base, cp: ComPlan):
         Writer.__init__(self, plan, base)
         self._com_init(cp.ep, cp.src, cp.external)
+        self.system_signals = dict(cp.system_signals)
         self.cp = cp
 
     def side_of(self, r: MessagePlan, peer: str):
@@ -444,6 +454,8 @@ class EthComWriter(EthDbWriter):
     def __init__(self, cp: ComPlan, out: str):
         self.cp = cp
         super().__init__(cp.ep, cp.src, out)
+        self.external = set(cp.external)        # the ECU's LDF / ARXML import
+        self.system_signals = dict(cp.system_signals)
 
     def header_id_for(self, r: MessagePlan, peer: str) -> int:
         return self.cp.ids.get((r.direction, r.name), {}).get(peer, r.header_id)

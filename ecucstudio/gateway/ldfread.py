@@ -23,10 +23,13 @@ class Text(str):
 class LinSignal:
     name: str
     size: int                       # bits
-    init: int = 0                   # raw init value (a byte array: little endian, first byte lowest)
+    init: int = 0                   # raw init value (a byte array: first byte highest, as the Vector converter)
     publisher: str = ""
     subscribers: list[str] = field(default_factory=list)
     encoding: str = ""              # Signal_encoding_types entry ('' = none)
+    isignal: str = ""               # ARXML (gateway/linarxml.py): the I-SIGNAL
+    system_signal: str = ""         # ARXML: its SYSTEM-SIGNAL (the Ethernet copy references it)
+    big_endian: bool = False        # ARXML: MOST-SIGNIFICANT-BYTE-FIRST (LIN is little endian)
 
 
 @dataclass
@@ -49,7 +52,8 @@ class Encoding:
 @dataclass
 class LinDatabase:
     path: str = ""
-    channel: str = ""               # Channel_name ('' = none)
+    channel: str = ""               # Channel_name ('' = none); ARXML: the cluster's name
+    cluster: str = ""               # ARXML: the LIN-CLUSTER ('' = an LDF file)
     protocol: str = ""
     speed_kbps: float | None = None
     master: str = ""
@@ -180,8 +184,10 @@ def parse(text: str, path: str = "") -> LinDatabase:
             continue
         v = _items(st[2:])
         init = v[1] if len(v) > 1 else "0"
-        if isinstance(init, list):
-            init = sum(_int(b) << (8 * k) for k, b in enumerate(x for x in init if x != ","))
+        if isinstance(init, list):          # as DaVinci's LDF import (the converter): {1, 2} -> 0x0102
+            init = 0
+            for b in (x for x in v[1] if x != ","):
+                init = (init << 8) | (_int(b) & 0xFF)
         else:
             init = _int(init)
         db.signals[str(st[0])] = LinSignal(str(st[0]), _int(v[0]), init, str(v[2]) if len(v) > 2 else "",
