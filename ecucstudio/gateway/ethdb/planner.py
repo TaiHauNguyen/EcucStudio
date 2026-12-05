@@ -345,8 +345,8 @@ def make_plan(cfg: EthDbConfig, src: Source, target: str | None = None) -> EthDb
         sending = sender_ecus[0] if sender_ecus else ""
         if not mine_tx and not mine_rx and sending != target and target not in recv_ecus:
             continue
-        # origin copy: sent by a node of an Ethernet ECU (the first one), else the first copy
-        origin = next(((db, m) for db, m in copies if any(ecu_of(s) for s in m.senders)), copies[0])
+        # origin copy: chosen (origins), else sent by a node of an Ethernet ECU (the first one), else the first copy
+        origin = next(((db, m) for db, m in copies if db.name == cfg.origins.get(name)), None) or             next(((db, m) for db, m in copies if any(ecu_of(s) for s in m.senders)), copies[0])
         db, m = origin
         if sending == target or (mine_tx and not sending):
             direction = TX

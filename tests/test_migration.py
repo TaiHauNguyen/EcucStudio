@@ -4,6 +4,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 try:
     import cantools  # noqa: F401
@@ -597,6 +598,211 @@ class GenerateTest(unittest.TestCase):
         self.assertFalse(os.path.exists(out))
         self.assertEqual(main(["migrate", "generate", p, "-o", out, "--force"]), 0)
         self.assertTrue(os.path.isfile(os.path.join(out, "ZonalNetwork.json")))
+
+
+
+VLC_OLD = os.path.join(FIX, "vlc_old.arxml")            # converter output of the four old DBC files
+ZONEB_IMPORT = os.path.join(FIX, "zoneb_import_paths.txt")   # converter paths of the new DBC files of ZoneB
+
+
+@unittest.skipUnless(HAVE_CANTOOLS and HAVE_OPENPYXL, "cantools / openpyxl is not installed")
+class EthComTest(unittest.TestCase):
+    """Com PDUs on Ethernet of merged nodes: DoorCtl merged into ZoneC (a zonal ECU without CAN bus), Radio into
+    ZoneB (whose gateway also routes DoorState from ZoneC to LampCtl on BodyCAN)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from ecucstudio.gateway import nodes as node_table
+        from ecucstudio.gateway import zonal
+        from ecucstudio.gateway.migration import generate
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        from ecucstudio.gateway.topology.planner import make_topology_plan
+        cls.tmp = tempfile.mkdtemp()
+        cfg, rep = zonal_config(DoorCtl="merge:ZoneC", Radio="merge:ZoneB")
+        cfg.ethernet.append(EthNode("ZoneC"))
+        cfg.path = os.path.join(cls.tmp, "Zonal.json")
+        plan = tobe.plan(cfg, rep)
+        table = [node_table.EthNode(n, "", f"10.0.0.{i + 1}", 50000, r) for i, (n, r) in enumerate(
+            [("Central", "hpc"), ("ZoneA", "zonal"), ("ZoneB", "zonal"), ("ZoneC", "zonal")])]
+        cls.g = generate.generate(cfg, rep, plan, "", table, force=True)
+        cls.t = TopologyConfig.load(cls.g.network_path)
+        cls.tp = {}
+        for target in ("ZoneB", "ZoneC"):
+            t = TopologyConfig.load(cls.g.network_path)
+            t.target = target
+            cls.tp[target] = make_topology_plan(zonal.planning_config(t, {}), {}, {})
+        with open(ZONEB_IMPORT, encoding="utf-8") as fh:
+            cls.zoneb_import = {x.strip() for x in fh if x.startswith("/")}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def com_plan(self, target, t=None):
+        from ecucstudio.gateway import ethcom
+        return ethcom.make_com_plan(t or self.t, self.tp[target], target, {}, converter_output=VLC_OLD,
+                                    external=self.zoneb_import if target == "ZoneB" else set())
+
+    def test_import_paths_are_the_ecu_extract(self):
+        """The fixture is what the converter gives for ZoneB as DaVinci runs it (DBCs + .vsde, ECU extract)."""
+        from ecucstudio.gateway import ethcom, vsde
+        from ecucstudio.gateway.ethdb import vlc
+        from ecucstudio.gateway.writer import extension_data
+        if not vlc.find():
+            self.skipTest("the Vector DBC converter is not installed")
+        own = self.tp["ZoneB"].plans["ZoneB"]
+        self.assertEqual({vsde.converter_ecu(b) for b in own.buses}, {"ZoneB"})
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(vlc, "cache_dir", lambda: d):
+            paths = ethcom.imported_paths([b.dbc for b in self.t.ecu("ZoneB").gateway.buses], {}, None, "ZoneB",
+                                          extension_data(own))
+        self.assertEqual(paths, self.zoneb_import)
+        self.assertNotIn("/ISignal/DoorOpen_oDoorState_oBodyCAN", paths)     # fed from Ethernet: Com does not send it
+
+    def test_rows_in_network_file(self):
+        from ecucstudio.gateway import ethcom, zonal
+        self.assertEqual(ethcom.com_ecus(self.t), ["ZoneB", "ZoneC"])
+        rows = {(r["direction"], r["message"]): r for r in ethcom.rows_of(self.t, "ZoneC")}
+        self.assertEqual(sorted(rows), [("RX", "BattState"), ("RX", "GwOwnBody"), ("TX", "DoorState"),
+                                        ("TX", "DoorToLamp"), ("TX", "GwBodyInfo")])
+        self.assertEqual((rows[("RX", "BattState")]["peers"], rows[("RX", "BattState")]["bus"]), (["ZoneA"],
+                                                                                                    "PowerCAN"))
+        self.assertEqual(rows[("RX", "GwOwnBody")]["peers"], ["Central"])          # the old gateway's own message
+        self.assertEqual(rows[("TX", "DoorState")]["nodes"], ["DoorCtl"])
+        self.assertEqual((rows[("TX", "GwBodyInfo")]["bus"], rows[("TX", "GwBodyInfo")]["peers"]),
+                         ("InfoCAN", ["ZoneB"]))          # built by the old gateway: ZoneB takes it as it is
+        self.assertIn("built by the old gateway from signals of DoorState", rows[("TX", "GwBodyInfo")]["note"])
+        self.assertEqual(sorted((r["direction"], r["message"], r["peers"][0]) for r in ethcom.rows_of(self.t, "ZoneB")),
+                         [("RX", "BattState", "ZoneA"), ("RX", "DoorState", "ZoneC")])
+        self.assertEqual([os.path.basename(p) for p in self.t.com_dbcs],
+                         ["power.dbc", "chassis.dbc", "info.dbc", "body.dbc"])
+        # the window: ZoneC (no CAN bus) can be generated, into a file of its own
+        self.assertEqual(os.path.basename(zonal.default_output(self.t, "ZoneC")), "ZoneC_EthCom.arxml")
+        self.assertEqual(os.path.basename(zonal.default_output(self.t, "ZoneB")), "ZoneB_Gateway.arxml")
+        t = self.t
+        old = t.target
+        t.target = "ZoneC"
+        try:
+            self.assertEqual(zonal.missing(t), "")
+        finally:
+            t.target = old
+        self.assertIn("Com PDU(s) on Ethernet of merged nodes (ZoneB, ZoneC)", " ".join(self.g.infos))
+        self.assertIn("ZoneC has no CAN bus", " ".join(self.g.infos))
+
+    def test_gateway_of_the_others_matches(self):
+        # what ZoneC's Com sends, ZoneB takes from ZoneC (ETH -> CAN); what it receives, ZoneA sends to it
+        p = self.tp["ZoneB"]
+        zb = {(r.direction, r.message.name): r for r in p.plans["ZoneB"].enabled_routes}
+        self.assertEqual(zb[("ETH->CAN", "DoorState")].peers, ["ZoneC"])
+        self.assertEqual(zb[("ETH->CAN", "GwBodyInfo")].peers, ["ZoneC"])
+        za = {(r.direction, r.message.name): r for r in p.plans["ZoneA"].enabled_routes}
+        self.assertIn("ZoneC", za[("CAN->ETH", "BattState")].peers)
+        self.assertIn("ZoneB", za[("CAN->ETH", "BattState")].peers)
+        self.assertNotIn("ZoneC", p.plans)          # no CAN bus: an Ethernet node for the gateway planner
+
+    def test_plan_without_can_bus(self):
+        cp = self.com_plan("ZoneC")
+        self.assertEqual((cp.errors, cp.warnings), ([], []))
+        rows = {(r.direction, r.name): r for r in cp.enabled_rows}
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(cp.ids[("RX", "BattState")], {"ZoneA": 0x100})
+        self.assertEqual(rows[("RX", "BattState")].header_note, "as ZoneA sends it (CAN->ETH)")
+        self.assertEqual(rows[("RX", "BattState")].bus, "PowerCAN")             # the frame ZoneA routes
+        self.assertEqual(cp.ids[("TX", "DoorState")], {"ZoneB": 0x300})
+        self.assertEqual(rows[("TX", "DoorState")].members, ["DoorCtl"])
+        self.assertTrue(rows[("TX", "GwBodyInfo")].whole)      # no merged node sends it in the old DBC
+        self.assertEqual(cp.ids[("RX", "GwOwnBody")], {"Central": 0x330})        # from the HPC: the CAN id
+        self.assertEqual(cp.shared, {})
+
+    def test_file_without_can_bus(self):
+        from ecucstudio.arxml import q
+        from ecucstudio.gateway import ethcom
+        from ecucstudio.gateway.base import Base
+        cp = self.com_plan("ZoneC")
+        res = ethcom.generate_alone(cp, os.path.join(self.tmp, "ZoneC_EthCom.arxml"))
+        b = Base(res.output)
+        self.assertEqual(b.ecus(), ["/Topology/HardwareComponents/ZoneC"])
+        pdus = sorted(p.rsplit("/", 1)[-1] for p in b.of_type("I-SIGNAL-I-PDU"))
+        self.assertEqual(pdus, ["BattState_oPowerCAN", "DoorState_oBodyCAN", "DoorToLamp_oBodyCAN",
+                                "GwBodyInfo_oInfoCAN", "GwOwnBody_oBodyCAN"])
+        ids = {b.el(p).findtext(q("HEADER-ID")) for p in b.of_type("SO-CON-I-PDU-IDENTIFIER")}
+        self.assertEqual(ids, {str(x) for x in (0x100, 0x330, 0x300, 0x340, 0x400)})
+        conns = sorted(p.rsplit("/", 1)[-1] for p in b.of_type("STATIC-SOCKET-CONNECTION"))
+        self.assertEqual(conns, ["SC_ZoneC_Central", "SC_ZoneC_ZoneA", "SC_ZoneC_ZoneB"])
+        ports = {b.el(p).findtext(q("TCP-UDP-CONFIG") + "/" + q("UDP-TP") + "/" + q("UDP-TP-PORT") + "/" +
+                                  q("PORT-NUMBER")) for p in b.of_type("SOCKET-ADDRESS")} - {None}
+        self.assertTrue(ports <= {"50000"}, ports)
+        self.assertIn("/Signal/DoorOpen", b.of_type("SYSTEM-SIGNAL"))          # names of the old DBC import
+
+    def test_gateway_file_with_com(self):
+        from ecucstudio.arxml import q
+        from ecucstudio.gateway import ethcom
+        from ecucstudio.gateway.base import Base
+        from ecucstudio.gateway.topology.writer import generate_topology
+        cp = self.com_plan("ZoneB")
+        self.assertEqual(cp.errors, [])
+        self.assertEqual(sorted(cp.shared), ["DoorState"])          # one PDU with the gateway route from ZoneC
+        self.assertEqual(cp.ids[("RX", "DoorState")], {"ZoneC": 0x300})
+        tp = self.tp["ZoneB"]
+        res = generate_topology(tp, ["ZoneB"], {"ZoneB": ethcom.gateway_writer(cp)})[0][1]
+        b = Base(res.output)
+        pdus = sorted(p.rsplit("/", 1)[-1] for p in b.of_type("I-SIGNAL-I-PDU"))
+        self.assertIn("BattState_oPowerCAN", pdus)                   # copied: not in ZoneB's DBC import
+        self.assertNotIn("DoorState_oBodyCAN", pdus)                # the DBC import has it
+        # DoorState is fed from Ethernet (Com of ZoneB does not send it, .vsde): DaVinci's ECU extract of ZoneB has no
+        # signals of it, so they are copied too
+        self.assertEqual(sorted(b.of_type("SYSTEM-SIGNAL")),
+                         ["/Signal/BattSoc", "/Signal/BattVolt", "/Signal/DoorLocked", "/Signal/DoorOpen"])
+        eth_pdu = next(p for p in b.of_type("I-SIGNAL-I-PDU") if p.endswith("/DoorState_oBodyCAN_Eth"))
+        path = f"{q('I-SIGNAL-TO-PDU-MAPPINGS')}/{q('I-SIGNAL-TO-I-PDU-MAPPING')}"     # schema names
+        maps = [m.findtext(q("SHORT-NAME")) for m in b.el(eth_pdu).findall(path)]
+        self.assertEqual(sorted(maps), ["DoorLocked", "DoorOpen"])      # Com receives the gateway's PDU
+        sig_refs = {r.text for r in b.el(eth_pdu).iter(q("I-SIGNAL-REF"))}
+        self.assertEqual(sig_refs, {"/ISignal/DoorLocked_oDoorState_oBodyCAN", "/ISignal/DoorOpen_oDoorState_oBodyCAN"})
+        # one socket per node: the Com PDU from ZoneA uses the gateway's connection to ZoneA
+        conns = {p.rsplit("/", 1)[-1]: p for p in b.of_type("STATIC-SOCKET-CONNECTION")}
+        to_a = b.el(conns["SA_ZoneB_CanGw_to_SA_ZoneA_CanGw"])
+        id_refs = [r.text.rsplit("/", 1)[-1] for r in to_a.iter(q("SO-CON-I-PDU-IDENTIFIER-REF"))]
+        self.assertTrue(any(x.startswith("PT_BattState") for x in id_refs), id_refs)
+        ports = [p.rsplit("/", 1)[-1] for p in b.of_type("I-SIGNAL-PORT")]
+        self.assertIn("SP_BattSoc_oBattState_Rx", ports)
+        groups = [p.rsplit("/", 1)[-1] for p in b.of_type("I-SIGNAL-I-PDU-GROUP")]
+        self.assertTrue(groups and all("_Eth_" in g or "_oPowerCAN_" in g for g in groups), groups)
+        # the generation can be repeated (regeneration keeps the names)
+        res2 = generate_topology(tp, ["ZoneB"], {"ZoneB": ethcom.gateway_writer(self.com_plan("ZoneB"))})[0][1]
+        with open(res.output, "rb") as a, open(res2.output, "rb") as c:
+            self.assertEqual(a.read(), c.read())
+
+    def test_switched_off_and_kept(self):
+        from ecucstudio.gateway import ethcom
+        from ecucstudio.gateway.migration import generate
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        t = TopologyConfig.load(self.g.network_path)
+        row = next(r for r in t.ecu("ZoneC").com if r["message"] == "DoorToLamp")
+        row["enabled"] = False
+        cp = self.com_plan("ZoneC", t)
+        self.assertNotIn("DoorToLamp", [r.name for r in cp.enabled_rows])
+        self.assertIn("DoorToLamp", [r.name for r in cp.rows])
+        self.assertEqual(ethcom.row_values(cp)[[r.name for r in cp.rows].index("DoorToLamp")][0], "no")
+        p = os.path.join(self.tmp, "kept.json")
+        t.save(p)
+        t2 = TopologyConfig.load(self.g.network_path)
+        generate.keep_user_settings(t2, p)
+        self.assertEqual([r.get("enabled") for r in t2.ecu("ZoneC").com if r["message"] == "DoorToLamp"], [False])
+
+    def test_header_id_twice_on_a_link(self):
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        t = TopologyConfig.load(self.g.network_path)
+        t.ecu("ZoneB").com.append({"message": "SteerAngle", "direction": "RX", "bus": "BodyCAN", "peers": ["ZoneC"],
+                                   "nodes": ["Radio"]})
+        cp = self.com_plan("ZoneB", t)
+        # SteerAngle (0x210) is fine; a second PDU with DoorState's id from ZoneC is not
+        self.assertEqual(cp.errors, [])
+        t.ecu("ZoneB").com.append({"message": "LampReq", "direction": "RX", "bus": "InfoCAN", "peers": ["ZoneC"],
+                                   "nodes": ["Radio"]})
+        cp = self.com_plan("ZoneB", t)
+        lamp = next((r for r in cp.rows if r.name == "LampReq"), None)
+        if lamp is not None and lamp.message.can_id == 0x300:      # pragma: no cover - fixture dependent
+            self.assertTrue(any("twice on the link ZoneC -> ZoneB" in e for e in cp.errors))
 
 
 if __name__ == "__main__":

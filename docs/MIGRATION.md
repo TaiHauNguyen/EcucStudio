@@ -169,14 +169,39 @@ ra CAN lấy từ HPC, trừ khi routing table ghi nguồn khác. Thêm theo t�
 
 Message zonal ECU nhận mà một node đã merge vào zonal ECU khác cần: CAN → ETH tới zonal ECU đó và HPC.
 
+**Com PDU trên Ethernet của node đã merge** (sheet *Ethernet Com* của báo cáo): phần mềm của node đã merge vào zonal
+ECU giờ gửi / nhận message qua Ethernet (tới / từ zonal ECU khác hoặc HPC), không qua gateway. Tool ghi các dòng này vào
+`ZonalNetwork.json` (theo từng zonal ECU) cùng với các DBC cũ. Trong cửa sổ CAN Gateway, tab **4 Generate** liệt kê
+mọi zonal ECU, cả zonal ECU không có bus CAN:
+
+| Zonal ECU | File sinh ra |
+|---|---|
+| Có bus CAN | `<ECU>_Gateway.arxml`: gateway như trước + Com PDU trên Ethernet, trên cùng socket gateway (một socket / node) |
+| Không có bus CAN | `<ECU>_EthCom.arxml`: chỉ Com PDU trên Ethernet (như ETH Database), import vào DaVinci như system extract |
+
+- PDU, I-SIGNAL, SYSTEM-SIGNAL, kiểu dữ liệu chép từ output của bộ convert DBC của Vector trên DBC cũ, nên **tên giống
+  hệt khi import DBC cũ** (`<msg>_o<bus>`, `<sig>_o<msg>_o<bus>`): mapping SWC của node cũ giữ nguyên. Cần DaVinci
+  (bộ convert) trên máy, như ETH Database.
+- Phần tử mà DaVinci đã có từ DBC của chính ECU thì tham chiếu, không chép lại. Tool chạy bộ convert như DaVinci
+  (DBC của ECU + file `.vsde`, ECU extract): signal của message gateway route ETH → CAN mà Com không gửi thì DaVinci
+  không có, nên được chép.
+- Header id: lấy theo route gateway của ECU bên kia (ví dụ zonal ECU A route CAN → ETH message X tới zonal ECU này với
+  id 0x123 thì Com RX X dùng 0x123), nếu không có thì CAN id. Một header id chỉ được dùng một lần trên một link (một
+  chiều): trùng thì báo lỗi, tắt một dòng Com.
+- Com RX một message mà chính gateway của ECU cũng route ETH → CAN từ cùng ECU bên kia: chỉ một PDU trên Ethernet
+  (PDU gateway), Com nhận signal từ PDU đó.
+- Message gateway cũ ghép từ signal (cột *Note*): phần mềm của node đã merge phải tự ghi signal của nó.
+- Các dòng Com hiện trong kết quả của tab 4 (hướng `Com TX (ETH)` / `Com RX (ETH)`), tắt được như route; dòng đã tắt
+  được giữ khi sinh lại.
+
 **Sinh lại:** nếu `ZonalNetwork.json` đã có, những gì bạn chỉnh trong cửa sổ CAN Gateway được giữ: IP, port, MAC,
 socket, project / output / tên của từng ECU, kênh và tuỳ chọn của từng DBC, cài đặt message bạn tự đặt, routes, links,
 ECU đang chọn. Cài đặt message do tool sinh (đánh dấu `"migration": true`) được tính lại.
 
 **Chưa sinh ở bước này** (có trong báo cáo):
 
-- Com PDU trên Ethernet của node đã merge vào zonal ECU (sheet *Ethernet Com*): làm bằng ETH Database.
-- Bus LIN, HPC.
+- Bus LIN, HPC (HPC chỉ là peer).
+- PDU collection cho Com PDU trên Ethernet.
 - Một bus mới không tạo từ bus cũ nào: header lấy từ DBC cũ có nhiều message nhất; kiểm tra attribute baud rate
   (nhất là CAN FD) trước khi import.
 - Gateway cũ ghép message B từ A mà giờ A và B ở cùng một bus: routing table không có dòng nguồn = đích trên cùng

@@ -306,8 +306,12 @@ def _path(r, d, owner, t) -> str:
 
 # ---------------------------------------------------------------------------- planning
 def default_output(t: TopologyConfig, ecu: str) -> str:
+    """<ECU>_Gateway.arxml next to the network file; <ECU>_EthCom.arxml for an ECU without CAN bus (only the Com PDUs
+    on Ethernet of the DBC nodes merged into it)."""
     folder = os.path.dirname(t.path) if t.path else os.getcwd()
-    return os.path.join(folder, f"{ecu}_Gateway.arxml")
+    e = t.ecu(ecu)
+    alone = e is not None and not e.gateway.buses and getattr(e, "com", None)
+    return os.path.join(folder, f"{ecu}_EthCom.arxml" if alone else f"{ecu}_Gateway.arxml")
 
 
 def instance_name(e: EcuNode, dbs: dict) -> str:
@@ -396,6 +400,6 @@ def missing(t: TopologyConfig) -> str:
         return f"3. Routing table: {t.routing_table} does not exist."
     if not t.target or t.ecu(t.target) is None:
         return "4. Generate: choose the ECU to generate."
-    if not t.ecu(t.target).gateway.buses:
+    if not t.ecu(t.target).gateway.buses and not t.ecu(t.target).com:
         return f"4. Generate: {t.target} has no DBC file."
     return ""

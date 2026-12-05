@@ -42,6 +42,13 @@ cần làm tiếp (nút **Show** mở đúng trang). Mọi thứ lưu trong mộ
 | **3 Routing table** | file Excel (hoặc CSV) của khách hàng. Bảng *Network columns*: cột mạng nào là bus nào của ECU nào; bảng *Rows*: mỗi dòng đi đường nào (CAN → CAN trong một ECU, ECU → ECU qua Ethernet, LIN, lỗi …), có ô lọc |
 | **4 Generate** | ECU cần sinh file, tên *ECU instance in DaVinci*, file ra, **PDU collection** của ECU đó (gom PDU CAN → ETH vào một gói UDP: timeout, buffer, gửi ngay message event / chu kỳ ngắn; mục 16), **cờ header ID khi trùng CAN ID** (*Same CAN id twice on one link …*, bảng header ID dưới đây); **Analyze**, **Generate**, **Message report**, **CANoe test** |
 
+**File network từ Zonal Migration** (*Generate files…*, xem [MIGRATION.md](MIGRATION.md) mục 4): mỗi zonal ECU có thể
+có thêm **Com PDU trên Ethernet** của node đã merge vào nó (phần mềm của node đó gửi / nhận message qua Ethernet, không
+qua gateway). Trang 4 khi đó liệt kê mọi zonal ECU, cả ECU **không có bus CAN**: ECU có CAN → `<ECU>_Gateway.arxml` =
+gateway + Com PDU trên cùng socket; ECU không có CAN → `<ECU>_EthCom.arxml`, chỉ Com PDU (không có `.vsde`). Kết quả
+Analyze có thêm dòng `Com TX (ETH)` / `Com RX (ETH)` (tắt được như route). PDU / signal chép từ output của bộ convert DBC
+của Vector trên DBC cũ (tên như khi import DBC cũ): cần DVCfgCmd.exe trong cài đặt project của EcucStudio.
+
 **Node mặc định**: *Save as my default nodes* lưu danh sách node (kèm vai trò HPC) vào cài đặt người dùng
 (`%APPDATA%\EcucStudio\settings.json`), không vào file mạng; mạng mới (*New*) bắt đầu bằng danh sách đó, *Load my
 default nodes* lấy lại. Đổi vai trò: chọn node → *Set as HPC*, hoặc *Edit…*.

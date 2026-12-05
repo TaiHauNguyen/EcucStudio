@@ -31,9 +31,11 @@ def write_contract(tplan: TopologyPlan, path: str | None = None) -> str:
     return path
 
 
-def generate_topology(tplan: TopologyPlan, only: list[str] | None = None) -> list[tuple[str, Result]]:
+def generate_topology(tplan: TopologyPlan, only: list[str] | None = None, writers: dict | None = None
+                      ) -> list[tuple[str, Result]]:
     """Write the gateway file of the selected ECUs (default: those with generate = True), then the lock file and
-    the contract next to the topology file."""
+    the contract next to the topology file. *writers*: ECU -> make_writer(plan, base) for an ECU whose file gets more
+    than the gateway (Com PDUs on Ethernet, gateway/ethcom.py)."""
     if not tplan.ok:
         raise ValueError("The topology plan has errors:\n" + "\n".join(
             tplan.errors + [f"[{n}] {e}" for n, p in tplan.plans.items() for e in p.errors]))
@@ -45,7 +47,7 @@ def generate_topology(tplan: TopologyPlan, only: list[str] | None = None) -> lis
     results = []
     for name in names:
         plan = tplan.plans[name]
-        results.append((name, generate(plan, load_base(plan.cfg))))
+        results.append((name, generate(plan, load_base(plan.cfg), make_writer=(writers or {}).get(name))))
     if cfg.path:
         cfg.save_lock(tplan.header_ids)
         write_contract(tplan)

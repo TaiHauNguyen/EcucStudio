@@ -52,8 +52,17 @@ def cache_dir() -> str:
     return os.path.join(root, "EcucStudio", "vlc")
 
 
-def _key(exe: str, dbcs: list[str]) -> str:
+def ecu_output(out: str, ecu: str) -> str:
+    """The ECU extract of ECU *ecu* next to output *out* of convert(..., extracts=True) (<output>_<ECU>.arxml: the part
+    DaVinci loads for that ECU instance), else *out*."""
+    p = os.path.splitext(out)[0] + f"_{ecu}.arxml"
+    return p if ecu and os.path.isfile(p) else out
+
+
+def _key(exe: str, dbcs: list[str], extracts: bool = False) -> str:
     h = hashlib.sha1()
+    if extracts:
+        h.update(b"-e")
     h.update(os.path.abspath(exe).lower().encode())
     h.update(str(os.path.getsize(exe)).encode())
     for p in dbcs:
@@ -64,9 +73,10 @@ def _key(exe: str, dbcs: list[str]) -> str:
     return h.hexdigest()[:16]
 
 
-def convert(dbcs: list[str], exe: str, log=None) -> tuple[str, list[str]]:
+def convert(dbcs: list[str], exe: str, log=None, extracts: bool = False) -> tuple[str, list[str]]:
     """Run the converter on all *dbcs* together (as DaVinci does). Returns (output .arxml, warning / error lines).
-    A cached result of the same DBC files is reused.
+    A cached result of the same DBC files is reused. *extracts*: also write the ECU extracts (option -e, as DaVinci
+    runs it), see ecu_output(). *dbcs* may end with a .vsde file.
 
     The converter's checks of the DBC content ("[error] ECU X without CAN NM is receiving N NM messages", "ECU X is
     sending 2 NM messages", ...) are errors in its log, but it still writes the whole output (exit code 0), as in a
@@ -78,7 +88,7 @@ def convert(dbcs: list[str], exe: str, log=None) -> tuple[str, list[str]]:
     missing = [p for p in dbcs if not os.path.isfile(p)]
     if missing:
         raise RuntimeError("DBC file not found: " + ", ".join(missing))
-    out_dir = os.path.join(cache_dir(), _key(exe, dbcs))
+    out_dir = os.path.join(cache_dir(), _key(exe, dbcs, extracts))
     done = os.path.join(out_dir, "done.txt")
     if os.path.isfile(done):
         with open(done, encoding="utf-8") as fh:
@@ -89,7 +99,7 @@ def convert(dbcs: list[str], exe: str, log=None) -> tuple[str, list[str]]:
     for f in os.listdir(out_dir):
         if f.lower().endswith(".arxml"):
             os.remove(os.path.join(out_dir, f))
-    cmd = [exe, "-r", RELEASE, "-o", out_dir] + [os.path.abspath(p) for p in dbcs]
+    cmd = [exe, "-r", RELEASE] + (["-e"] if extracts else []) + ["-o", out_dir] + [os.path.abspath(p) for p in dbcs]
     if log:
         log(f"Vector DBC converter: {len(dbcs)} DBC file(s) ...")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -97,7 +107,7 @@ def convert(dbcs: list[str], exe: str, log=None) -> tuple[str, list[str]]:
                        timeout=600, creationflags=flags)
     text = (r.stdout or "") + (r.stderr or "")
     notes = _messages(text)
-    outs = [os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.lower().endswith(".arxml")]
+    outs = sorted(os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.lower().endswith(".arxml"))
     errors = [n for n in notes if n.startswith("[error]")]
     if not outs:
         raise RuntimeError("The Vector DBC converter failed:\n" + "\n".join(errors or notes[-15:] or [text[-1500:]]))

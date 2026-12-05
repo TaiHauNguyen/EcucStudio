@@ -268,7 +268,9 @@ class TopologyPlanner:
             except (OSError, ValueError) as exc:
                 self.err(f"[{node.name}] cannot read {gc.base or 'the base'}: {exc}")
                 return None
-        return Planner(gc, base, self.dbc_cache)
+        pl = Planner(gc, base, self.dbc_cache)
+        pl.extra_sides = com_sides(self.cfg, node)      # Com PDUs on Ethernet use the gateway's sockets
+        return pl
 
     # ------------------------------------------------------------------ pairing between ECUs
     @staticmethod
@@ -693,6 +695,20 @@ class TopologyPlanner:
                                    f"{sp.remote_ip or (other.ip if other else '?')}:{sp.remote_port}")
                     link.receivers.append((node.name, f"{node.ip}:{sp.local_port}", f"{r.bus.name}/{r.message.name}"))
                     plan.links.append(link)
+
+
+def com_sides(cfg: TopologyConfig, node) -> set:
+    """(direction, peer) of the Com PDUs on Ethernet of ECU *node* (EcuNode.com): what it sends goes out like a
+    CAN -> ETH route, what it receives comes in like an ETH -> CAN route."""
+    out = set()
+    for row in getattr(node, "com", None) or []:
+        if not row.get("enabled", True):
+            continue
+        d = CAN_TO_ETH if row.get("direction") == "TX" else ETH_TO_CAN
+        for p in row.get("peers") or []:
+            if p != node.name and cfg.node(p) is not None:
+                out.add((d, sanitize(p)))
+    return out
 
 
 def make_topology_plan(cfg: TopologyConfig, bases: dict | None = None, dbc_cache: dict | None = None) -> TopologyPlan:

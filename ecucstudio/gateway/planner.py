@@ -261,6 +261,7 @@ class Plan:
     packages: dict = field(default_factory=dict)
     buses: list[BusPlan] = field(default_factory=list)
     sides: dict = field(default_factory=dict)          # (direction, peer) -> SidePlan
+    extra_sides: set = field(default_factory=set)      # (direction, peer) needed without a route (Com on Ethernet)
     default_peer: str = "default"                      # name of the peer of ethernet.can_to_eth / eth_to_can
     routes: list[Route] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -388,6 +389,7 @@ class Planner:
             self.previous = load_previous(cfg.previous)
         self._prev_used: set = set()
         self._remotes: list = []            # (ECU, database, node) of the buses of other ECUs
+        self.extra_sides: set = set()       # (direction, peer) wanted without a route (Com PDUs on Ethernet)
         self.dbc_cache = dbc_cache if dbc_cache is not None else {}
         self.plan = Plan(cfg)
         self._taken: set[str] = set()          # planned paths (to keep new names unique)
@@ -508,7 +510,8 @@ class Planner:
             self._plan_vsde_tx()
         if plan.errors:
             return False
-        if eth and plan.enabled_routes:
+        plan.extra_sides = set(self.extra_sides) if eth else set()
+        if eth and (plan.enabled_routes or plan.extra_sides):
             self._resolve_sides()
             self._resolve_id_set()
         if eth and plan.enabled_routes and not plan.errors:
@@ -1803,7 +1806,7 @@ class Planner:
     # ------------------------------------------------------------------ sockets
     def _resolve_sides(self):
         plan = self.plan
-        need = {(r.direction, p) for r in plan.enabled_routes for p in r.peers}
+        need = {(r.direction, p) for r in plan.enabled_routes for p in r.peers} | set(plan.extra_sides)
         default_sides = self._peer_cfg[plan.default_peer]
         one = self.cfg.ethernet.one_socket
         for peer, sides in self._peer_cfg.items():          # default peer first, then in configuration order

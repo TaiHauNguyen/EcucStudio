@@ -5,7 +5,9 @@ One page per step, in the order of the work:
     1 Network        the Ethernet nodes: the central computer (HPC) and the zonal ECUs (MAC, IPv4, port)
     2 CAN buses      the DBC files: the gateway node in each and the zonal ECU it belongs to
     3 Routing table  the routing table (Excel) of the customer and what it means for this network
-    4 Generate       the ECU to generate: its gateway file (+ .vsde), the message report
+    4 Generate       the ECU to generate: its gateway file (+ .vsde), the message report; with the Com PDUs on
+                     Ethernet of the DBC nodes merged into it (zonal migration, gateway/ethcom.py); an ECU without
+                     CAN bus gets a file with only those
 
 The work is saved as a network file (topology JSON, gateway/zonal.py describes the model and its rules). The other
 windows (one-ECU generator, topology editor, gateway editor) are in the Advanced menu; "ETH Database…" opens the
@@ -14,6 +16,7 @@ writes new DBC files without the messages that became internal (gateway/dbcmerge
 """
 from __future__ import annotations
 
+import copy
 import os
 import queue
 import threading
@@ -23,7 +26,8 @@ from tkinter import filedialog, messagebox, ttk
 
 from ..gui.theme import COLORS, init_style
 from ..gui.widgets import Tooltip, dialog_header
-from . import dbcread, nodes, report, routing_table, start, zonal
+from . import dbcread, ethcom, nodes, report, routing_table, start, zonal
+from .ethdb.planner import MessagePlan
 from .planner import CAN_TO_ETH, COLLISION_FLAG_HELP, CanRoute, Route, SignalRoute
 from .topology import TopologyConfig, generate_topology, make_topology_plan
 
@@ -162,6 +166,8 @@ class GatewayApp:
         self.table = None
         self._table_key = None
         self.tplan = None
+        self.cplan = None               # Com PDUs on Ethernet of the target ECU (ethcom.ComPlan)
+        self.com_cache: dict = {}       # converter outputs / DBC files of the Com PDUs (ethcom)
         self._q: queue.Queue = queue.Queue()
         self._busy = False
         self._route_by_iid: dict = {}
@@ -698,7 +704,7 @@ class GatewayApp:
         self.fill_results()
 
     def show_target(self):
-        names = [e.name for e in self.cfg.ecus if e.gateway.buses]
+        names = [e.name for e in self.cfg.ecus if e.gateway.buses or e.com]
         self.c_target.configure(values=names)
         if self.cfg.target not in names:
             self.cfg.target = names[0] if len(names) == 1 else ""
@@ -725,7 +731,9 @@ class GatewayApp:
         self.out_hint.config(text=(f"empty = {out}. " if not e.gateway.output else "") + (
             "The file exists: it is written again, DaVinci keeps the configuration of what did not change."
             if os.path.isfile(out) else "A new file: add it and its .vsde file to the Input Files of the DaVinci "
-                                        "project (next to the DBC files)."))
+                                        "project (next to the DBC files)." if e.gateway.buses else
+            "A new file (only the Com PDUs on Ethernet, no CAN bus): add it to the Input Files of the DaVinci "
+            "project."))
 
     def _cards(self, items):
         for w in self.cards.winfo_children():
@@ -743,9 +751,16 @@ class GatewayApp:
         self._route_by_iid = {}
         tp = self.tplan
         plan = tp.plans.get(self.cfg.target) if tp is not None else None
+        cp = self.cplan if tp is not None else None
+        com_items = list(zip(cp.rows, ethcom.row_values(cp))) if cp is not None else []
+        com_card = []
+        if cp is not None and cp.rows:
+            n_tx = sum(1 for r in cp.enabled_rows if r.direction == "TX")
+            com_card = [(n_tx, "Com -> Ethernet (merged nodes)", "#8a5a00"),
+                        (len(cp.enabled_rows) - n_tx, "Ethernet -> Com (merged nodes)", "#8a5a00")]
         if plan is None:
-            self._cards([])
-            self._route_items = []
+            self._cards(com_card)
+            self._route_items = com_items
             self.fill_route_rows()
             return
         hpc = zonal.hpc(self.cfg)
@@ -762,8 +777,8 @@ class GatewayApp:
                      (from_hpc, f"{hname or 'HPC'} -> CAN", "#0b7a5c"), (from_ecu, "other ECU -> CAN", "#0b7a5c"),
                      (len(plan.enabled_can_routes), "CAN -> CAN (message)", "#6a1b9a"),
                      (len(plan.enabled_signal_routes), "CAN -> CAN (signal)", "#6a1b9a"),
-                     (bad, "table rows to check", COLORS["warning"] if bad else "#444444")])
-        self._route_items = list(report.route_items(plan))
+                     (bad, "table rows to check", COLORS["warning"] if bad else "#444444")] + com_card)
+        self._route_items = list(report.route_items(plan)) + com_items
         self.fill_route_rows()
 
     def fill_route_rows(self):
@@ -779,7 +794,8 @@ class GatewayApp:
             text = " ".join(str(x) for x in row).lower()
             if any(w not in text for w in words) or (only != "all" and row[0] != only):
                 continue
-            off = isinstance(r, (Route, CanRoute, SignalRoute)) and not r.enabled
+            off = ((isinstance(r, (Route, CanRoute, SignalRoute)) and not r.enabled)
+                   or (isinstance(r, MessagePlan) and row[0] == "no"))
             bad = isinstance(r, Route) and r.enabled and r.header_clash      # header id twice on one link
             t.insert("", "end", iid=str(i), values=row, tags=("off",) if off else (("bad",) if bad else ()))
             self._route_by_iid[str(i)] = r
@@ -851,6 +867,12 @@ class GatewayApp:
                     e.gateway.can_gateway.pop(r.key, None)
                 else:
                     e.gateway.can_gateway[r.key] = {"enabled": value}
+            elif isinstance(r, MessagePlan):          # Com PDU on Ethernet of a merged node
+                for row in e.com:
+                    if (row.get("direction"), row.get("message")) == (r.direction, r.name):
+                        row.pop("enabled", None)
+                        if value is False:
+                            row["enabled"] = False
             elif isinstance(r, Route):
                 bus = next((b for b in e.gateway.buses
                             if os.path.normcase(os.path.abspath(b.dbc)) == os.path.normcase(
@@ -877,37 +899,64 @@ class GatewayApp:
             self.update_hint()
             return
         cfg = zonal.planning_config(self.cfg, self.dbc_cache)
+        net = copy.deepcopy(self.cfg)       # the Com PDUs on Ethernet are planned in the worker thread
+        target = self.cfg.target
 
-        def done(tp):
-            self.tplan = tp
+        def work():
+            tp = make_topology_plan(cfg, self.bases, self.dbc_cache)
+            cp = ethcom.make_com_plan(net, tp, target, self.com_cache) if ethcom.rows_of(net, target) else None
+            return tp, cp
+
+        def done(res):
+            tp, cp = res
+            self.tplan, self.cplan = tp, cp
             self.fill_results()
-            self.show_messages(*self._messages_of(tp))
+            errors, warnings, infos = self._messages_of(tp)
+            if cp is not None:
+                errors, warnings, infos = (list(errors) + cp.errors, list(warnings) + cp.warnings,
+                                           list(infos) + cp.infos)
+            self.show_messages(errors, warnings, infos)
             plan = tp.plans.get(self.cfg.target)
             n = report.count_text(len(plan.enabled_routes), len(plan.enabled_can_routes),
-                                  len(plan.enabled_signal_routes)) if plan is not None else "-"
-            self.status.config(text=f"{self.cfg.target}: {n}; {len(tp.errors)} error(s), "
-                                    f"{len(tp.warnings)} warning(s) in the network")
-            if then is not None and tp.ok:
+                                  len(plan.enabled_signal_routes)) if plan is not None else "no CAN bus"
+            if cp is not None:
+                n += f", {len(cp.enabled_rows)} Com PDU(s) on Ethernet"
+            self.status.config(text=f"{self.cfg.target}: {n}; {len(tp.errors) + len(cp.errors if cp else [])} "
+                                    f"error(s), {len(tp.warnings)} warning(s) in the network")
+            if then is not None and tp.ok and (cp is None or cp.ok):
                 then(tp)
-        self._run("Analyzing the network", lambda: make_topology_plan(cfg, self.bases, self.dbc_cache), done)
+        self._run("Analyzing the network", work, done)
 
     def generate(self):
         if not self.path and not self.save_as():
             return
 
         def write(tp):
+            target, cp = self.cfg.target, self.cplan
+            com = cp is not None and bool(cp.enabled_rows)
+            e = self.cfg.ecu(target)
+            alone = target not in tp.plans          # no CAN bus: only the Com PDUs on Ethernet
+            out = (e.gateway.output if e is not None else "") or zonal.default_output(self.cfg, target)
+
             def work():
-                return generate_topology(tp)
+                if alone:
+                    return [(target, ethcom.generate_alone(cp, out))]
+                return generate_topology(tp, writers={target: ethcom.gateway_writer(cp)} if com else None)
 
             def done(results):
                 name, res = results[0]
                 files = [res.output] + ([res.extension] if res.extension else [])
                 stem = os.path.splitext(self.path)[0]
                 self._report = stem + "_message_paths.html"
-                self.show_messages(warnings=res.warnings, infos=[f"Written {f}" for f in files] + [
-                    f"Message report: {self._report}", f"Contract (every Ethernet PDU): {stem}_contract.csv",
-                    f"Header ids of the network: {stem}.lock.json (keep it with the network file: the other ECUs "
-                    f"get the same values)"])
+                more = [f"{len(cp.enabled_rows)} Com PDU(s) on Ethernet of the merged nodes"] if com else []
+                if alone:
+                    more.append("Header ids: those of the gateway routes of the other zonal ECUs (generate them "
+                                "with the same network file), else the CAN id")
+                else:
+                    more += [f"Message report: {self._report}", f"Contract (every Ethernet PDU): {stem}_contract.csv",
+                             f"Header ids of the network: {stem}.lock.json (keep it with the network file: the other "
+                             f"ECUs get the same values)"]
+                self.show_messages(warnings=res.warnings, infos=[f"Written {f}" for f in files] + more)
                 self.status.config(text=f"Written {os.path.basename(res.output)}")
                 messagebox.showinfo(TITLE, f"Written for {name}:\n\n" + "\n".join(files) + (
                     "\n\nIn DaVinci: add both files to the Input Files of the project (next to the DBC files) once, "
