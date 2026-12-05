@@ -33,7 +33,7 @@ from .ethdb import vlc
 from .ethdb.config import EthDbConfig, EthDbNode
 from .ethdb.planner import RX, TX, MessagePlan, Source
 from .ethdb.writer import GROUP_PKG, ComMixin, EthDbWriter, _strip_ws
-from .planner import CAN_TO_ETH, ETH_TO_CAN, sanitize
+from .planner import APP, CAN_TO_ETH, ETH_TO_CAN, NOT_ROUTED, OFF, sanitize
 from .writer import Writer, extension_data
 from .xmlorder import E, R
 
@@ -279,11 +279,12 @@ def row_values(cp: ComPlan) -> list[tuple]:
         on = r.enabled and not r.blocked
         ids = cp.ids.get((r.direction, r.name), {})
         hid = ", ".join(sorted({f"0x{v:08X}" for v in ids.values()}))
-        out.append(("yes" if on else "no", "", DIRECTION_TEXT[r.direction], r.bus, r.name, m.id_text,
+        out.append((APP if on else (OFF if not r.enabled else NOT_ROUTED), "", DIRECTION_TEXT[r.direction], r.bus, r.name, m.id_text,
                     ("EXT" if m.extended else "STD") + (" FD" if m.fd else ""), m.length, m.cycle_ms or "",
                     "", (r.pdu or "").rsplit("/", 1)[-1], ", ".join(r.peers) if on else "", "",
                     hid if on else "", r.header_note if on else "",
-                    "; ".join(([r.reason] if not on and r.reason else []) + r.notes)))
+                    "; ".join(([r.reason] if not on and r.reason else []) + ([r.blocked] if r.blocked else [])
+                              + r.notes)))
     return out
 
 
