@@ -761,6 +761,11 @@ def com_sides(cfg: TopologyConfig, node) -> set:
         for p in row.get("peers") or []:
             if p != node.name and cfg.node(p) is not None:
                 out.add((d, sanitize(p)))
+    hpc = getattr(cfg, "default_peer", "")
+    if getattr(node, "lin", None) and hpc and cfg.node(hpc) is not None:     # LIN frames to / from the HPC
+        from .. import lineth
+        for d in lineth.directions(cfg, node.name):
+            out.add((CAN_TO_ETH if d == lineth.TX else ETH_TO_CAN, sanitize(hpc)))
     return out
 
 

@@ -38,7 +38,7 @@ cần làm tiếp (nút **Show** mở đúng trang). Mọi thứ lưu trong mộ
 | Trang | Làm gì |
 |---|---|
 | **1 Network** | các node Ethernet: một HPC và các ECU zonal (tên, MAC, IPv4, port base); VLAN, netmask. Mỗi node gửi **và** nhận trên port base của nó (một socket / node): A → B là `port A → port B`, ví dụ HPC 50100 → zone 50200 |
-| **2 CAN buses (DBC)** | *Add DBC files…* (chọn nhiều file một lần). Tool tìm node gateway và ECU của từng DBC (node trùng tên ECU, thuộc tính `ECU` của node, tên ECU là một từ của tên node, hoặc node đã gán ở DBC khác); double-click để sửa node / ECU / cột routing table. Dòng màu cam là chưa đủ |
+| **2 Buses (DBC / LDF)** | *Add DBC / LDF files…* (chọn nhiều file một lần). Tool tìm node gateway và ECU của từng DBC (node trùng tên ECU, thuộc tính `ECU` của node, tên ECU là một từ của tên node, hoặc node đã gán ở DBC khác); double-click để sửa node / ECU / cột routing table. Dòng màu cam là chưa đủ. File **LDF** = bus LIN của ECU (ECU là LIN master): xem *Bus LIN* bên dưới |
 | **3 Routing table** | file Excel (hoặc CSV) của khách hàng. Bảng *Network columns*: cột mạng nào là bus nào của ECU nào; bảng *Rows*: mỗi dòng đi đường nào (CAN → CAN trong một ECU, ECU → ECU qua Ethernet, LIN, lỗi …), có ô lọc (cả theo tên signal của message trong dòng) |
 | **4 Generate** | ECU cần sinh file (hoặc **`<All ECUs>`**: mọi ECU một lần, bên dưới), tên *ECU instance in DaVinci*, file ra, **PDU collection** của ECU đó (gom PDU CAN → ETH vào một gói UDP: timeout, buffer, gửi ngay message event / chu kỳ ngắn; mục 16), **cờ header ID khi trùng CAN ID** (*Same CAN id twice on one link …*, bảng header ID dưới đây); **Analyze**, **Generate**, **Message report**, **CANoe test** |
 
@@ -78,6 +78,32 @@ qua gateway). Trang 4 khi đó liệt kê mọi zonal ECU, cả ECU **không có
 gateway + Com PDU trên cùng socket; ECU không có CAN → `<ECU>_EthCom.arxml`, chỉ Com PDU (không có `.vsde`). Kết quả
 Analyze có thêm dòng `Com TX (ETH)` / `Com RX (ETH)` (tắt được như route). PDU / signal chép từ output của bộ convert DBC
 của Vector trên DBC cũ (tên như khi import DBC cũ): cần DVCfgCmd.exe trong cài đặt project của EcucStudio.
+
+**Bus LIN (LDF) → Com PDU trên Ethernet**: LIN không route qua PduR. Một SWC của zonal ECU chép signal (Com_ReceiveSignal /
+Com_SendSignal) giữa frame LIN (import LDF trong project DaVinci của ECU) và **Com PDU trên Ethernet** tới / từ HPC.
+Tool tạo các PDU Ethernet đó trong file gateway của ECU, trên socket của gateway. ECU không có bus CAN thì ghi vào
+`<ECU>_EthCom.arxml`.
+
+| Frame LIN | Trên Ethernet |
+|---|---|
+| slave publish, master (ECU) nhận ít nhất một signal | **ETH TX**: ECU gửi lên HPC, **cyclic** theo chu kỳ của frame trong schedule table (bảng đầu tiên có frame; event triggered / sporadic tính cho các frame nó chở) |
+| master (ECU) publish | **ETH RX**: ECU nhận từ HPC |
+| chỉ giữa các slave (master không nhận signal nào), MasterReq / SlaveResp | không lên Ethernet (ghi trong thông báo) |
+
+- **Layout giống frame LIN**: cùng signal, vị trí, độ dài, init value, encoding (little endian). Tên: PDU
+  `<frame>_o<bus>_Eth`, I-SIGNAL `<signal>_o<frame>_o<bus>_Eth` (tên Com signal trong DaVinci), nhóm PDU
+  `<ECU>_o<bus>_Eth_Tx / _Rx`. SYSTEM-SIGNAL, compu method, base type dùng chung với import LDF (không chép lại).
+- **Header id** (4 byte): `<type: 0x00 CAN, 0x01 LIN> <LIN channel id> <frame id (2 byte)>`, ví dụ channel 0x02,
+  frame 0x2B → `0x0102002B`. Channel id mặc định 0x00. Hai bus LIN của một ECU có frame cùng id thì phải đặt channel
+  id khác nhau, nếu không tool báo lỗi trùng header id.
+- Trang 2: double-click dòng LIN để đổi ECU, **tên bus** (mặc định: `Channel_name` của LDF nếu dài từ 3 ký tự, không
+  thì tên file), **LIN channel id**, node là ECU (mặc định master của LDF). Bus = tên trong file mạng (`"lin"` của ECU).
+- Trang 4: các frame hiện như Com PDU (`App`, *Com TX (ETH)* / *Com RX (ETH)*, cột Bus `<bus> (LIN)`).
+- Cách làm: mỗi bus LIN được mô tả bằng một DBC tạm (`<bus>_Eth`, trong `%LOCALAPPDATA%\EcucStudio\lin_eth`) rồi
+  chạy bộ convert DBC của Vector như các Com PDU khác. Frame trùng tên với frame của bus LIN khác của ECU, hoặc với
+  message CAN của Com PDU trên Ethernet, thì bị bỏ (cảnh báo). LDF mà bộ convert không mở được là lỗi (DaVinci cũng
+  không import được).
+- Trong DaVinci: thêm các file LDF vào Input Files của project ECU (ECU instance = node master), cùng với file gateway.
 
 **Node mặc định**: *Save as my default nodes* lưu danh sách node (kèm vai trò HPC) vào cài đặt người dùng
 (`%APPDATA%\EcucStudio\settings.json`), không vào file mạng; mạng mới (*New*) bắt đầu bằng danh sách đó, *Load my

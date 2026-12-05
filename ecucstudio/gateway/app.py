@@ -26,7 +26,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from ..gui.theme import COLORS, init_style
 from ..gui.widgets import Tooltip, dialog_header
-from . import dbcread, ethcom, nodes, report, routing_table, start, zonal
+from . import dbcread, ethcom, ldfread, lineth, nodes, report, routing_table, start, zonal
 from .ethdb.planner import MessagePlan
 from .planner import APP, CAN_TO_ETH, COLLISION_FLAG_HELP, ON_APP, ON_GATEWAY, CanRoute, Route, SignalRoute
 from .topology import TopologyConfig, generate_topology, make_topology_plan
@@ -156,6 +156,62 @@ class BusEditDialog(tk.Toplevel):
         self.destroy()
 
 
+class LinEditDialog(tk.Toplevel):
+    """ECU, bus name, LIN channel id and master node of one LDF file."""
+
+    def __init__(self, master, entry: dict, db, ecu: str, ecus: list[str]):
+        super().__init__(master)
+        self.title("LIN bus")
+        self.transient(master)
+        self.resizable(False, False)
+        self.result = None
+        inp = lineth.LinInput.from_dict(entry)
+        dialog_header(self, os.path.basename(inp.ldf), "The ECU is the LIN master of this bus: the frames a slave "
+                                                       "publishes go to the HPC on Ethernet (ETH TX), the frames the "
+                                                       "master publishes come from it (ETH RX); a software component "
+                                                       "of the ECU copies the signals.")
+        f = ttk.Frame(self, padding=12)
+        f.pack(fill="both")
+        ttk.Label(f, text="ECU:").grid(row=0, column=0, sticky="w", pady=3)
+        self.v_ecu = tk.StringVar(value=ecu)
+        ttk.Combobox(f, textvariable=self.v_ecu, values=ecus, width=24, state="readonly").grid(row=0, column=1,
+                                                                                             sticky="w")
+        ttk.Label(f, text="Bus name:").grid(row=1, column=0, sticky="w", pady=3)
+        self.v_name = tk.StringVar(value=inp.name)
+        ttk.Entry(f, textvariable=self.v_name, width=26).grid(row=1, column=1, sticky="w")
+        ttk.Label(f, text=f"empty = {lineth.bus_name(lineth.LinInput(inp.ldf), db)} (PDUs <frame>_o<bus>_Eth)",
+                  foreground="#666666").grid(row=2, column=1, sticky="w")
+        ttk.Label(f, text="LIN channel id:").grid(row=3, column=0, sticky="w", pady=3)
+        self.v_channel = tk.StringVar(value=f"0x{inp.channel:02X}")
+        ttk.Entry(f, textvariable=self.v_channel, width=8).grid(row=3, column=1, sticky="w")
+        ttk.Label(f, text="header id 0x01 <channel id> <frame id, 2 bytes>", foreground="#666666").grid(
+            row=4, column=1, sticky="w")
+        nodes_ = ([db.master] + list(db.slaves)) if db is not None else []
+        ttk.Label(f, text="The ECU is node:").grid(row=5, column=0, sticky="w", pady=3)
+        self.v_master = tk.StringVar(value=inp.master or (db.master if db is not None else ""))
+        ttk.Combobox(f, textvariable=self.v_master, values=nodes_, width=24, state="readonly").grid(
+            row=5, column=1, sticky="w")
+        ttk.Label(f, text="the master of the LDF file (normally)", foreground="#666666").grid(row=6, column=1,
+                                                                                           sticky="w")
+        self.default_master = db.master if db is not None else ""
+        b = ttk.Frame(self, padding=(12, 0, 12, 12))
+        b.pack(fill="x")
+        ttk.Button(b, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(b, text="OK", command=self.ok).pack(side="right", padx=6)
+        self.grab_set()
+        self.geometry("+%d+%d" % (master.winfo_rootx() + 120, master.winfo_rooty() + 120))
+
+    def ok(self):
+        ch = nodes.parse_channel(self.v_channel.get())
+        if self.v_channel.get().strip() not in ("", "0", "0x0", "0x00", "00") and ch is None:
+            messagebox.showerror("LIN bus", "LIN channel id: 0x00..0xFF", parent=self)
+            return
+        master = self.v_master.get()
+        self.result = (self.v_ecu.get(), self.v_name.get().strip(), ch or 0,
+                       "" if master == self.default_master else master)
+        self.destroy()
+
+
 APP_COLOR = "#8a5a00"        # rows / cards of messages the ECU's software (Com) handles
 
 
@@ -191,6 +247,7 @@ class GatewayApp:
         self.cfg: TopologyConfig = zonal.new_network()
         self.path = ""
         self.dbc_cache: dict = {}
+        self.ldf_cache: dict = {}           # LDF path -> ldfread.LinDatabase (None: unreadable)
         self.bases: dict = {}
         self.table = None
         self._table_key = None
@@ -405,14 +462,16 @@ class GatewayApp:
     # ------------------------------------------------------------------ page 2: CAN buses
     def _page_buses(self):
         f = ttk.Frame(self.nb, padding=10)
-        self.nb.add(f, text="  2  CAN buses (DBC)  ")
+        self.nb.add(f, text="  2  Buses (DBC / LDF)  ")
         top = ttk.Frame(f)
         top.pack(fill="x")
-        ttk.Button(top, text="Add DBC files…", command=self.add_dbcs).pack(side="left")
+        ttk.Button(top, text="Add DBC / LDF files…", command=self.add_dbcs).pack(side="left")
         ttk.Button(top, text="Edit…", command=self.edit_dbc).pack(side="left", padx=4)
         ttk.Button(top, text="Remove", command=self.remove_dbcs).pack(side="left")
         ttk.Label(top, text="   Several files at once: hold Ctrl in the file dialog. Double-click a row to change its "
-                            "gateway node, ECU or routing table column.", foreground="#666666").pack(side="left")
+                            "gateway node, ECU or routing table column (LIN: ECU, name, channel id). LDF: the ECU "
+                            "is the LIN master, its frames go to / come from the HPC on Ethernet (Com).",
+                  foreground="#666666").pack(side="left")
         holder, self.t_bus = self._tree(f, (("dbc", "DBC file"), ("bus", "Bus"), ("node", "Gateway node"),
                                             ("ecu", "ECU"), ("net", "Routing table column"), ("rx", "Receives"),
                                             ("tx", "Sends")), (320, 140, 180, 120, 170, 80, 80), height=14,
@@ -442,12 +501,45 @@ class GatewayApp:
                      tags=("todo",) if todo else ())
             self._bus_by_iid[str(i)] = (ecu, b)
             per_ecu.setdefault(ecu or "no ECU", []).append(zonal.bus_name(b, db))
+        for ecu, k, entry in zonal.lin_rows(self.cfg):
+            inp = lineth.LinInput.from_dict(entry)
+            db = self._ldf(inp.ldf)
+            name = lineth.bus_name(inp, db)
+            master = inp.master or (db.master if db is not None else "?")
+            rx = tx = ""
+            if db is not None:
+                frames, _n = lineth.eth_frames(db, master)
+                tx = sum(1 for x in frames if x.direction == lineth.RX)     # it publishes them on LIN
+                rx = len(frames) - tx
+            iid = f"lin:{ecu}:{k}"
+            t.insert("", "end", iid=iid, values=(os.path.basename(inp.ldf), f"{name} (LIN)", f"{master} (master)",
+                                                 ecu, f"LIN channel 0x{inp.channel:02X}", rx, tx),
+                     tags=() if db is not None else ("todo",))
+            self._bus_by_iid[iid] = (ecu, ("lin", k))
+            per_ecu.setdefault(ecu, []).append(f"{name} (LIN)")
         self.bus_summary.config(text="   ".join(f"{e}: {', '.join(v)}" for e, v in per_ecu.items()) or
                                 "No DBC file yet.")
 
+    def _ldf(self, path: str):
+        p = os.path.abspath(path) if path else ""
+        if p and p not in self.ldf_cache:
+            try:
+                self.ldf_cache[p] = ldfread.load(p)
+            except (OSError, ValueError, IndexError):
+                self.ldf_cache[p] = None
+        return self.ldf_cache.get(p)
+
     def add_dbcs(self):
-        paths = filedialog.askopenfilenames(parent=self.win, title="DBC files of the network",
-                                            filetypes=[("CAN database", "*.dbc"), ("All files", "*.*")])
+        paths = filedialog.askopenfilenames(parent=self.win, title="DBC / LDF files of the network",
+                                            filetypes=[("CAN / LIN database", "*.dbc *.ldf"),
+                                                       ("CAN database", "*.dbc"), ("LIN database", "*.ldf"),
+                                                       ("All files", "*.*")])
+        if not paths:
+            return
+        ldfs = [p for p in paths if p.lower().endswith(".ldf")]
+        if ldfs:
+            self.add_ldfs(ldfs)
+        paths = [p for p in paths if not p.lower().endswith(".ldf")]
         if not paths:
             return
         have = {os.path.normcase(os.path.abspath(b.dbc)) for _e, b in zonal.dbc_rows(self.cfg)}
@@ -475,6 +567,53 @@ class GatewayApp:
             self.changed()
         self._run(f"Reading {len(todo)} DBC file(s)", work, done)
 
+    def add_ldfs(self, paths):
+        """LDF files: the ECU named like the master (else asked); one entry per file and ECU."""
+        have = {os.path.normcase(os.path.abspath(x.get("ldf", ""))) for _e, _k, x in zonal.lin_rows(self.cfg)}
+        errors = []
+        for p in paths:
+            p = os.path.abspath(p)
+            if os.path.normcase(p) in have:
+                continue
+            db = self._ldf(p)
+            if db is None:
+                errors.append(f"{os.path.basename(p)}: not a readable LDF file")
+                continue
+            ecu = zonal.guess_lin_ecu(self.cfg, db.master)
+            entry = {"ldf": p}
+            if not ecu:
+                d = LinEditDialog(self.win, entry, db, "", [e.name for e in self.cfg.ecus])
+                self.win.wait_window(d)
+                if d.result is None or not d.result[0]:
+                    continue
+                ecu, name, ch, master = d.result
+                entry.update({k: v for k, v in (("name", name), ("channel", ch), ("master", master)) if v})
+            e = self.cfg.ecu(ecu)
+            if e is not None:
+                e.lin.append(entry)
+        if errors:
+            messagebox.showerror(TITLE, "\n".join(errors), parent=self.win)
+        self.changed()
+
+    def edit_ldf(self, ecu: str, k: int):
+        e = self.cfg.ecu(ecu)
+        if e is None or not 0 <= k < len(e.lin):
+            return
+        entry = e.lin[k]
+        d = LinEditDialog(self.win, entry, self._ldf(entry.get("ldf", "")), ecu, [x.name for x in self.cfg.ecus])
+        self.win.wait_window(d)
+        if d.result is None:
+            return
+        new_ecu, name, ch, master = d.result
+        for key, v in (("name", name), ("channel", ch), ("master", master)):
+            if v:
+                entry[key] = v
+            else:
+                entry.pop(key, None)
+        if new_ecu and new_ecu != ecu:
+            zonal.move_ldf(self.cfg, ecu, k, new_ecu)
+        self.changed()
+
     def _selected_buses(self):
         return [self._bus_by_iid[i] for i in self.t_bus.selection() if i in getattr(self, "_bus_by_iid", {})]
 
@@ -483,6 +622,9 @@ class GatewayApp:
         if not sel:
             return
         ecu, b = sel[0]
+        if isinstance(b, tuple):            # a LIN bus
+            self.edit_ldf(ecu, b[1])
+            return
         db = self._db(b)
         nets = self.table.networks if self.table is not None else []
         auto = zonal.table_network(BusLike(b), db, nets)[0]
@@ -497,8 +639,12 @@ class GatewayApp:
                 self.status.config(text=f"{more} other DBC file(s) with gateway node {b.node} also given to {new_ecu}.")
 
     def remove_dbcs(self):
-        for _ecu, b in self._selected_buses():
-            zonal.remove_dbc(self.cfg, b)
+        sel = self._selected_buses()
+        for ecu, b in sorted((x for x in sel if isinstance(x[1], tuple)), key=lambda x: -x[1][1]):
+            zonal.remove_ldf(self.cfg, ecu, b[1])       # LIN buses: highest index first
+        for _ecu, b in sel:
+            if not isinstance(b, tuple):
+                zonal.remove_dbc(self.cfg, b)
         self.changed()
 
     # ------------------------------------------------------------------ page 3: routing table
@@ -826,8 +972,8 @@ class GatewayApp:
         if any(cp.rows for _n, cp in cps):
             n_tx = sum(1 for _n, cp in cps for r in cp.enabled_rows if r.direction == "TX")
             n_com = sum(len(cp.enabled_rows) for _n, cp in cps)
-            com_card = [(n_tx, "Com -> Ethernet (merged nodes)", "#8a5a00"),
-                        (n_com - n_tx, "Ethernet -> Com (merged nodes)", "#8a5a00")]
+            com_card = [(n_tx, "Com -> Ethernet (merged nodes, LIN)", "#8a5a00"),
+                        (n_com - n_tx, "Ethernet -> Com (merged nodes, LIN)", "#8a5a00")]
         if not plans:
             self._cards(com_card)
             self.fill_route_rows()
@@ -988,7 +1134,7 @@ class GatewayApp:
 
         def work():
             tp = make_topology_plan(cfg, self.bases, self.dbc_cache)
-            cps = {n: ethcom.make_com_plan(net, tp, n, self.com_cache) for n in names if ethcom.rows_of(net, n)}
+            cps = {n: ethcom.make_com_plan(net, tp, n, self.com_cache) for n in names if ethcom.has_com(net, n)}
             return tp, cps
 
         def done(res):
@@ -1048,7 +1194,7 @@ class GatewayApp:
                                                                                else [])]
                 warnings = [f"[{n}] {m}" if many else m for n, res in results for m in res.warnings]
                 n_com = sum(len(cps[n].enabled_rows) for n, _res in results if n in cps)
-                more = [f"{n_com} Com PDU(s) on Ethernet of the merged nodes"] if n_com else []
+                more = [f"{n_com} Com PDU(s) on Ethernet (merged nodes, LIN frames)"] if n_com else []
                 if alone:
                     more.append("Header ids of the Com PDUs of an ECU without CAN bus: those of the gateway routes of "
                                 "the other zonal ECUs (generate them with the same network file), else the CAN id")

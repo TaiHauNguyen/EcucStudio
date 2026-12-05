@@ -344,7 +344,7 @@ def write_csv(rep: PathReport, path: str) -> str:
             w.writerows(rep.burst)
         if rep.com:
             w.writerow(())
-            w.writerow(("Com PDUs on Ethernet (software of the merged nodes, no gateway)",))
+            w.writerow(("Com PDUs on Ethernet (software of the merged nodes, LIN frames copied by a SWC; no gateway)",))
             w.writerow(COM_COLUMNS)
             w.writerows(rep.com)
         if rep.table:
@@ -440,9 +440,10 @@ def write_html(rep: PathReport, path: str) -> str:
              + (f"<h2>ETH -> CAN bursts</h2>{burst}" if burst else ""))
     if rep.com:
         body = "".join("<tr>" + "".join(f"<td>{html.escape(str(v))}</td>" for v in row) + "</tr>" for row in rep.com)
-        extra += ("<h2>Com PDUs on Ethernet (merged nodes)</h2><div class=\"meta\">Messages the software of the old "
+        extra += ("<h2>Com PDUs on Ethernet (merged nodes, LIN frames)</h2><div class=\"meta\">Messages the software of the old "
                   "nodes merged into a zonal ECU sends / receives over Ethernet (Com of that ECU, no gateway), with "
-                  "the names of the old DBC import.</div><div class=\"wrap\"><table id=\"com\"><thead><tr>" +
+                  "the names of the old DBC import; and the frames of the LIN buses of the ECU (bus '... (LIN)'): a "
+                  "SWC copies their signals between LIN and these PDUs (to / from the HPC).</div><div class=\"wrap\"><table id=\"com\"><thead><tr>" +
                   "".join(f"<th>{c}</th>" for c in COM_COLUMNS) + f"</tr></thead><tbody>{body}</tbody></table></div>")
     if rep.table:
         def st_class(s):

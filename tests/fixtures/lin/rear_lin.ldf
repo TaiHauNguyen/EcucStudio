@@ -1,0 +1,31 @@
+// Second synthetic LIN bus of ZoneA: frame id 0x21 as on BodyLIN
+LIN_description_file;
+LIN_protocol_version = "2.0";
+LIN_language_version = "2.0";
+LIN_speed = 19.2 kbps;
+
+Nodes {
+  Master: ZoneA, 10 ms, 0.1 ms;
+  Slaves: Window;
+}
+
+Signals {
+  WindowPos: 8, 0, Window, ZoneA;
+  WindowCmd: 2, 0, ZoneA, Window;
+}
+
+Frames {
+  Window_Status: 0x21, Window, 1 {
+    WindowPos, 0;
+  }
+  Window_Cmd: 0x11, ZoneA, 1 {
+    WindowCmd, 0;
+  }
+}
+
+Schedule_tables {
+  Main {
+    Window_Cmd delay 20 ms;
+    Window_Status delay 20 ms;
+  }
+}

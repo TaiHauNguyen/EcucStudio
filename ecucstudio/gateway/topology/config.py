@@ -42,6 +42,9 @@ class EcuNode:
     # message {"message", "direction": "TX" | "RX", "bus" (old bus whose DBC file defines it), "peers", "nodes",
     # "note", "enabled"}; their DBC files are TopologyConfig.com_dbcs
     com: list = field(default_factory=list)
+    # LIN buses of the ECU (it is their master): their frames go to / come from the HPC as Com PDUs on Ethernet
+    # (gateway/lineth.py): one dict per LDF file {"ldf", "name", "channel", "master", "disabled"}
+    lin: list = field(default_factory=list)
 
 
 @dataclass
@@ -110,6 +113,10 @@ class TopologyConfig:
         for e in self.ecus:
             x = {k: v for k, v in dataclasses.asdict(e).items() if k != "gateway"}
             x["gateway"] = e.gateway.to_dict(rel_to)
+            if not e.lin:
+                x.pop("lin", None)
+            elif rel_to:
+                x["lin"] = [dict(i, ldf=_rel(i.get("ldf", ""), rel_to)) for i in e.lin]
             d["ecus"].append(x)
         if rel_to:
             d["routing_table"] = _rel(self.routing_table, rel_to)
@@ -133,6 +140,8 @@ class TopologyConfig:
             node = build(EcuNode, {k: v for k, v in x.items() if k != "gateway"})
             node.gateway = GatewayConfig.from_dict(x.get("gateway") or {}, rel_to)
             node.sockets = dict(x.get("sockets") or {})
+            node.lin = [dict(i, ldf=_abs(i.get("ldf", ""), rel_to) if rel_to else i.get("ldf", ""))
+                        for i in x.get("lin") or [] if isinstance(i, dict)]
             ecus.append(node)
         cfg = cls(name=d.get("name", ""), ethernet=build(TopoEthernet, d.get("ethernet")),
                   tx_port=int(d.get("tx_port") or 50000), rx_port=int(d.get("rx_port") or 50001),

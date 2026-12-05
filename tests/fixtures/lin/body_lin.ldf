@@ -1,0 +1,132 @@
+/* Synthetic LIN description file for the tests: ZoneA is the master */
+LIN_description_file;
+LIN_protocol_version = "2.1";
+LIN_language_version = "2.1";
+LIN_speed = 19.2 kbps;
+Channel_name = "BodyLIN";
+
+Nodes {
+  Master: ZoneA, 10 ms, 0.1 ms;
+  Slaves: Seat, Mirror, Sensor;
+}
+
+Signals {
+  LampCmd: 2, 0, ZoneA, Mirror;
+  MirrorPos: 8, 128, ZoneA, Mirror;
+  SeatHeat: 3, 0, ZoneA, Seat;
+  MirrorState: 4, 15, Mirror, ZoneA;
+  MirrorTemp: 8, 0, Mirror, ZoneA;
+  SeatState: 2, 0, Seat, ZoneA;
+  SeatSerial: 32, {0x01, 0x02, 0x03, 0x04}, Seat, ZoneA;
+  SensorRaw: 8, 0, Sensor, Seat;
+}
+
+Diagnostic_signals {
+  MasterReqB0: 8, 0;
+  MasterReqB1: 8, 0;
+  MasterReqB2: 8, 0;
+  MasterReqB3: 8, 0;
+  MasterReqB4: 8, 0;
+  MasterReqB5: 8, 0;
+  MasterReqB6: 8, 0;
+  MasterReqB7: 8, 0;
+  SlaveRespB0: 8, 0;
+  SlaveRespB1: 8, 0;
+  SlaveRespB2: 8, 0;
+  SlaveRespB3: 8, 0;
+  SlaveRespB4: 8, 0;
+  SlaveRespB5: 8, 0;
+  SlaveRespB6: 8, 0;
+  SlaveRespB7: 8, 0;
+}
+
+Frames {
+  ZoneA_Cmd: 0x10, ZoneA, 3 {
+    LampCmd, 0;
+    MirrorPos, 8;
+    SeatHeat, 16;
+  }
+  Mirror_Status: 0x21, Mirror, 2 {
+    MirrorState, 0;
+    MirrorTemp, 8;
+  }
+  Seat_Status: 0x22, Seat, 5 {
+    SeatState, 0;
+    SeatSerial, 8;
+  }
+  Sensor_Data: 0x23, Sensor, 1 {
+    SensorRaw, 0;
+  }
+}
+
+Event_triggered_frames {
+  Status_Event: Normal, 0x30, Mirror_Status, Seat_Status;
+}
+
+Diagnostic_frames {
+  MasterReq: 0x3c {
+    MasterReqB0, 0;
+    MasterReqB1, 8;
+    MasterReqB2, 16;
+    MasterReqB3, 24;
+    MasterReqB4, 32;
+    MasterReqB5, 40;
+    MasterReqB6, 48;
+    MasterReqB7, 56;
+  }
+  SlaveResp: 0x3d {
+    SlaveRespB0, 0;
+    SlaveRespB1, 8;
+    SlaveRespB2, 16;
+    SlaveRespB3, 24;
+    SlaveRespB4, 32;
+    SlaveRespB5, 40;
+    SlaveRespB6, 48;
+    SlaveRespB7, 56;
+  }
+}
+
+Node_attributes {
+  Mirror {
+    LIN_protocol = "2.1";
+    configured_NAD = 0x02;
+    product_id = 0x0001, 0x0002, 0;
+    response_error = MirrorState;
+    configurable_frames {
+      ZoneA_Cmd;
+      Mirror_Status;
+    }
+  }
+}
+
+Schedule_tables {
+  Normal {
+    ZoneA_Cmd delay 10 ms;
+    Status_Event delay 10 ms;
+    Seat_Status delay 10 ms;
+    Sensor_Data delay 10 ms;
+    ZoneA_Cmd delay 10 ms;
+  }
+  Diag {
+    MasterReq delay 10 ms;
+    SlaveResp delay 10 ms;
+    AssignNAD { Mirror } delay 10 ms;
+  }
+}
+
+Signal_encoding_types {
+  LampEnc {
+    logical_value, 0, "Off";
+    logical_value, 1, "On";
+    logical_value, 2, "Blink";
+  }
+  TempEnc {
+    physical_value, 0, 250, 0.5, -40, "degC";
+    logical_value, 255, "Invalid";
+  }
+}
+
+Signal_representation {
+  LampEnc: LampCmd;
+  TempEnc: MirrorTemp;
+}

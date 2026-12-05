@@ -64,9 +64,10 @@ def output_of(t: TopologyConfig, name: str) -> str:
 
 
 def generate_names(t: TopologyConfig) -> list[str]:
-    """ECUs page 4 generates: the target, or (target ALL) every ECU with DBC files or Com PDUs on Ethernet."""
+    """ECUs page 4 generates: the target, or (target ALL) every ECU with DBC files, Com PDUs on Ethernet or LIN
+    buses."""
     if t.target == ALL:
-        return [e.name for e in t.ecus if e.gateway.buses or e.com]
+        return [e.name for e in t.ecus if e.gateway.buses or e.com or e.lin]
     return [t.target] if t.target and t.ecu(t.target) is not None else []
 
 
@@ -213,6 +214,47 @@ def place_dbc(t: TopologyConfig, b: BusInput, ecu: str):
 def remove_dbc(t: TopologyConfig, b: BusInput):
     place_dbc(t, b, "")
     t.unassigned.remove(b)
+
+
+def lin_rows(t: TopologyConfig) -> list[tuple[str, int, dict]]:
+    """(ECU, index in EcuNode.lin, entry) of every LDF file of the network."""
+    return [(e.name, i, x) for e in t.ecus for i, x in enumerate(e.lin or [])]
+
+
+def _norm(s: str) -> str:
+    return "".join(c for c in (s or "").lower() if c.isalnum())
+
+
+def guess_lin_ecu(t: TopologyConfig, master: str) -> str:
+    """ECU of an LDF file: the one named like its master node, or whose gateway node it is; else the only ECU."""
+    for e in t.ecus:
+        if _norm(e.name) == _norm(master) or any(_norm(b.node) == _norm(master) for b in e.gateway.buses):
+            return e.name
+    return t.ecus[0].name if len(t.ecus) == 1 else ""
+
+
+def add_ldf(t: TopologyConfig, path: str, ecu: str) -> dict | None:
+    e = t.ecu(ecu)
+    if e is None:
+        return None
+    entry = {"ldf": os.path.abspath(path)}
+    e.lin.append(entry)
+    return entry
+
+
+def move_ldf(t: TopologyConfig, ecu: str, index: int, new_ecu: str) -> tuple[str, int]:
+    """Give LDF entry *index* of *ecu* to *new_ecu*; returns its new (ECU, index)."""
+    e, n = t.ecu(ecu), t.ecu(new_ecu)
+    if e is None or n is None or e is n or not 0 <= index < len(e.lin):
+        return ecu, index
+    n.lin.append(e.lin.pop(index))
+    return new_ecu, len(n.lin) - 1
+
+
+def remove_ldf(t: TopologyConfig, ecu: str, index: int):
+    e = t.ecu(ecu)
+    if e is not None and 0 <= index < len(e.lin):
+        e.lin.pop(index)
 
 
 def bus_name(b: BusInput, db: dbcread.Database | None) -> str:
