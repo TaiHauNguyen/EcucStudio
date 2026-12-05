@@ -34,6 +34,8 @@ class NewBus:
     ecu: str = ""                   # Ethernet node that owns the bus ('' = not chosen yet)
     old: str = ""                   # old bus whose nodes are on this bus unless placed elsewhere
     fd: bool | None = None          # CAN FD bus; None = like its old bus
+    channel_id: int | None = None   # CAN channel id 1..255 (header id <channel id><CAN id> when a CAN id is twice on
+                                    # one Ethernet link with another layout); None = the one remembered for the name
 
 
 @dataclass
@@ -80,6 +82,18 @@ class MigrationConfig:
         used = {b.old for b in out} | {b.name for b in out} | set(self.dropped)
         out += [NewBus(n, old=n) for n in old_buses if n not in used]
         return out
+
+    def channel_of(self, b: NewBus, table: dict) -> int | None:
+        """Channel id of new bus *b*: set in tab 2, else the one the user gave a bus of that name (or of its old bus)
+        before (*table*: gateway/nodes.load_channels)."""
+        from .. import nodes
+        return b.channel_id if b.channel_id is not None else nodes.channel_for(table, b.name, b.old)
+
+    def old_channel(self, old: str, old_buses, table: dict) -> int | None:
+        """Channel id for a message defined by the DBC file of old bus *old*: the one of the new bus made from it."""
+        from .. import nodes
+        b = next((x for x in self.effective_buses(old_buses) if x.old == old or x.name == old), None)
+        return self.channel_of(b, table) if b is not None else nodes.channel_for(table, old)
 
     def materialize(self, old_buses):
         """Keep the automatic buses as set ones (before the user changes one of them)."""
@@ -164,9 +178,10 @@ class MigrationConfig:
         for b in d.get("can_buses") or []:
             name = str(b.get("name", "")).strip()
             if name:
-                fd = b.get("fd")
+                fd, ch = b.get("fd"), b.get("channel_id")
                 buses.append(NewBus(name, str(b.get("ecu") or "").strip(), str(b.get("old") or "").strip(),
-                                    None if fd is None else bool(fd)))
+                                    None if fd is None else bool(fd),
+                                    int(ch) if str(ch).strip().isdigit() and 1 <= int(ch) <= 255 else None))
         places = {}
         for k, v in (d.get("places") or {}).items():
             v = str(v).strip()

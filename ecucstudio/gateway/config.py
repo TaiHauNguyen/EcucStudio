@@ -120,6 +120,8 @@ class BusInput:
     # The Ethernet peer with this name gives its IP address and ports.
     remote_ecu: str = ""
     table_network: str = ""         # network column of the routing table (empty = the column named like the bus / DBC)
+    channel_id: int | None = None   # CAN channel id 1..255: header id <channel id><CAN id> when the CAN id is twice on
+                                    # one Ethernet link with another layout (planner.channel_choice)
     messages: dict = field(default_factory=dict)   # name -> {"enabled": bool, "header_id": "0x..", "eth_pdu": "..",
                                                    #   "eth_peers": [..] (CAN -> ETH destinations),
                                                    #   "eth_peer": ".." (ETH -> CAN source)}

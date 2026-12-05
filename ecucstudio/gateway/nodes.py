@@ -9,9 +9,11 @@ the port base. A socket per direction: it sends from the port base and receives 
 """
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
 
 SETTINGS_KEY = "gateway_nodes"
+CHANNEL_KEY = "gateway_can_channels"   # CAN bus name -> channel id (header id <channel id><CAN id>), set by the user
 
 
 @dataclass
@@ -138,3 +140,44 @@ def fill_topology(t, nodes: list[EthNode]) -> list[str]:
         if done:
             out.append(f"{n.name}: " + ", ".join(done))
     return out
+
+
+# ---------------------------------------------------------------------------- CAN channel ids
+def bus_key(name: str) -> str:
+    """Bus name without case, '_', '-' and blanks: 'Rear_CAN' and 'REARCAN' are one bus."""
+    return re.sub(r"[^A-Z0-9]", "", (name or "").upper())
+
+
+def load_channels(settings=None) -> dict:
+    """The channel ids the user gave CAN buses (bus_key -> 1..255), kept in the user settings like the node table:
+    the defaults of the next migration files."""
+    if settings is None:
+        from ..settings import Settings
+        settings = Settings()
+    out = {}
+    for k, v in (settings.get(CHANNEL_KEY) or {}).items():
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            continue
+        if bus_key(k) and 1 <= v <= 255:
+            out[bus_key(k)] = v
+    return out
+
+
+def remember_channel(name: str, value: int | None, settings=None):
+    if settings is None:
+        from ..settings import Settings
+        settings = Settings()
+    table = dict(settings.get(CHANNEL_KEY) or {})
+    if value is None:
+        table.pop(bus_key(name), None)
+    else:
+        table[bus_key(name)] = int(value)
+    settings[CHANNEL_KEY] = dict(sorted(table.items()))
+    settings.save()
+
+
+def channel_for(table: dict, *names: str) -> int | None:
+    """Channel id of the first of *names* the table knows."""
+    return next((table[bus_key(n)] for n in names if n and bus_key(n) in table), None)

@@ -129,6 +129,7 @@ class EthCom:
     message: str
     can_id: str
     old_bus: str                    # old bus whose DBC file defines it (converter names: <message>_o<old_bus>)
+    length: int = 0                 # in that DBC file
     peers: list[str] = field(default_factory=list)       # TX: receiving Ethernet nodes; RX: the sending one
     nodes: list[str] = field(default_factory=list)       # merged nodes that send / receive it
     notes: list[str] = field(default_factory=list)
@@ -139,8 +140,9 @@ class EthCom:
 
     def row(self) -> dict:
         """The entry in EcuNode.com of the network file."""
-        return {"message": self.message, "direction": self.direction, "bus": self.old_bus, "peers": list(self.peers),
-                "nodes": list(self.nodes), "note": "; ".join(self.notes)}
+        return {"message": self.message, "direction": self.direction, "bus": self.old_bus, "can_id": self.can_id,
+                "length": self.length, "peers": list(self.peers), "nodes": list(self.nodes),
+                "note": "; ".join(self.notes)}
 
 
 @dataclass
@@ -151,6 +153,7 @@ class Generation:
     nodes: dict = field(default_factory=dict)            # bus -> [node] (the zonal ECU last)
     origin: dict = field(default_factory=dict)           # (bus, node) -> old bus of the node
     base: dict = field(default_factory=dict)             # bus -> old bus of the header
+    old_buses: list = field(default_factory=list)        # buses of the old network
     rows: list[NewRow] = field(default_factory=list)
     eth_com: list[EthCom] = field(default_factory=list)
     dbc_files: dict = field(default_factory=dict)        # bus -> path
@@ -339,7 +342,8 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
              f"(merged node): add {', '.join(far)} by hand in the CAN Gateway window")
         if far and any(zb[d].ecu != zb[r.src_bus].ecu for d in r.dests) and w not in g.warnings:
             g.warnings.append(w)
-    _eth_com(g, plan, roles, zb)
+    _eth_com(g, plan, roles, zb, msg)
+    g.old_buses = olds
     for b in g.buses:
         g.base[b.name] = _base_bus(rep, b, g.frames[b.name])
         if not g.frames[b.name]:
@@ -426,7 +430,7 @@ def _table_rows(g: Generation, rep, plan, zb):
                                                   r.signal, r.dst_msg))
 
 
-def _eth_com(g: Generation, plan, roles, zb):
+def _eth_com(g: Generation, plan, roles, zb, msg):
     """Com PDUs on Ethernet of the nodes merged into the zonal ECUs. Between a merged node and a node on a CAN bus of
     a zonal ECU they follow the frames of that bus (what the network file tells its gateway: eth_from / eth_to); the
     others (merged node <-> merged node of another Ethernet node, merged node <-> CAN bus of the HPC) follow the new
@@ -439,7 +443,8 @@ def _eth_com(g: Generation, plan, roles, zb):
         k = (ecu, action, name)
         e = found.get(k)
         if e is None:
-            e = found[k] = EthCom(ecu, action, name, id_text, old_bus)
+            m = msg(old_bus, name)
+            e = found[k] = EthCom(ecu, action, name, id_text, old_bus, m.length if m is not None else 0)
         elif e.can_id != id_text:
             w = (f"{ecu}: {name} is {e.can_id} on {e.old_bus} and {id_text} on {old_bus}: the Com PDU on Ethernet is "
                  f"the one of {e.old_bus}")
@@ -712,11 +717,13 @@ def write_table(g: Generation, path: str) -> str:
 
 
 # ---------------------------------------------------------------------------- network file of the main window
-def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None):
-    """TopologyConfig of the CAN Gateway main window for the new network (not saved)."""
+def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None, channels: dict | None = None):
+    """TopologyConfig of the CAN Gateway main window for the new network (not saved). *channels*: the channel ids the
+    user gave bus names before (default: user settings)."""
     from .. import nodes as node_table
     from .. import zonal as zmodel
     table = list(eth_nodes) if eth_nodes is not None else node_table.load()
+    channels = channels if channels is not None else node_table.load_channels()
     rows = []
     for e in cfg.ethernet:
         known = node_table.find(table, e.name)
@@ -729,6 +736,7 @@ def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None):
             continue
         bi = zmodel.add_dbc(t, path, None, b.ecu, b.ecu)
         bi.table_network = b.name
+        bi.channel_id = cfg.channel_of(b, channels)
         over = {}
         for fr in g.frames[b.name].values():
             if b.ecu not in fr.senders:
@@ -752,7 +760,11 @@ def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None):
     for e in g.eth_com:                         # Com PDUs on Ethernet of the merged nodes (gateway/ethcom.py)
         node = t.ecu(e.ecu)
         if node is not None:
-            node.com.append(e.row())
+            row = e.row()
+            ch = cfg.old_channel(e.old_bus, g.old_buses, channels)
+            if ch is not None:
+                row["channel"] = ch
+            node.com.append(row)
     if g.eth_com:
         t.com_dbcs = list(cfg.dbc_paths())
     first = next((b.ecu for b in g.buses if g.dbc_files.get(b.name)), "")
@@ -762,7 +774,7 @@ def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None):
 
 # ---------------------------------------------------------------------------- write everything
 def generate(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, folder: str = "",
-             eth_nodes: list | None = None, force: bool = False) -> Generation:
+             eth_nodes: list | None = None, force: bool = False, channels: dict | None = None) -> Generation:
     """Build the new network and write its files into *folder* (default: <migration file>_zonal). With problems in
     the new paths nothing is written unless *force*."""
     g = build(cfg, rep, plan)
@@ -794,7 +806,16 @@ def generate(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, folder
         g.problems.append(f"{g.table_path} is the routing table of the old network: choose another folder")
         return g
     write_table(g, g.table_path)
-    t = network(cfg, g, eth_nodes)
+    t = network(cfg, g, eth_nodes, channels)
+    by_ch = collections.defaultdict(list)
+    for e in t.ecus:
+        for b in e.gateway.buses:
+            if b.channel_id is not None:
+                by_ch[b.channel_id].append(b.table_network or os.path.basename(b.dbc))
+    for ch, names in sorted(by_ch.items()):
+        if len(names) > 1:
+            g.warnings.append(f"CAN channel id {ch} is used by {', '.join(names)}: header ids <channel id><CAN id> "
+                              f"can clash; give each bus its own channel id (2 Zonal network)")
     g.network_path = os.path.join(g.folder, NETWORK_NAME)
     if keep_user_settings(t, g.network_path):
         g.infos.append(f"{NETWORK_NAME} existed: the settings made in the CAN Gateway window are kept")
