@@ -51,6 +51,22 @@ ECU của từng dòng. Lựa chọn được lưu trong file network (`"target"
 **Ô lọc** của bảng route (trang 4) và của bảng *Rows* (trang 3) tìm cả theo **tên signal** của message: gõ tên signal để
 thấy mọi route / Com PDU / dòng routing table chở nó. Nhiều từ = phải có tất cả.
 
+**Cột đầu *Handled by*** của bảng route (trang 4): mỗi message của bus CAN (và mỗi Com PDU trên Ethernet) do ai xử lý
+trong ECU. Nút chọn cạnh ô lọc: *all* / *gateway* / *app* / *other*.
+
+| Handled by | Nghĩa |
+|---|---|
+| `Gateway` | gateway route nó (route này được sinh) |
+| `Gateway + App` | gateway route nó lên Ethernet, phần mềm (Com) của ECU cũng nhận nó |
+| `Gateway (CAN->CAN)` / `Gateway (signals)` / `Gateway (base file)` / `HW accelerator` | gateway lo bằng một route khác (CAN → CAN, signal routing, route đã có trong base, HW accelerator): dòng này không sinh thêm |
+| `App` (chữ nâu) | phần mềm (Com) của ECU gửi / nhận nó (ví dụ node đã merge vào zonal ECU): **không cần gateway** |
+| `Not needed` | không node Ethernet nào cần nó (chỉ đi CAN → CAN trong ECU) |
+| `NM` / `Diagnostic` | CanNm / chẩn đoán: không route |
+| `Later` | đi tới / từ mạng LIN chưa có file: để sau |
+| `Off` / `Not routed` | bạn đã tắt / không route được: xem cột *Remark* |
+
+Dòng xám là message không ai route và không phải của App. Enable / Disable (chuột phải) vẫn đổi được từng dòng.
+
 **File network từ Zonal Migration** (*Generate files…*, xem [MIGRATION.md](MIGRATION.md) mục 4): mỗi zonal ECU có thể
 có thêm **Com PDU trên Ethernet** của node đã merge vào nó (phần mềm của node đó gửi / nhận message qua Ethernet, không
 qua gateway). Trang 4 khi đó liệt kê mọi zonal ECU, cả ECU **không có bus CAN**: ECU có CAN → `<ECU>_Gateway.arxml` =
@@ -493,7 +509,7 @@ Bảng route (một dòng là một message):
 
 | Cột | Ý nghĩa |
 |---|---|
-| Enabled | `yes` / `no` (dòng xám là route bị tắt) |
+| Handled by | `Gateway` (route được sinh), `Gateway + App`, `App` (Com của ECU gửi / nhận, không route), `NM`, `Diagnostic`, `Not needed`, `Off` … (dòng xám = không route; bảng ở mục *Cột đầu Handled by* phía trên) |
 | Direction | `CAN->ETH`, `ETH->CAN` hoặc `CAN->CAN` (cột Bus ghi `Body -> Chassis`) |
 | CAN ID, Frame, Length, Cycle ms | thông tin từ DBC (hoặc từ base nếu frame đã có) |
 | CAN PDU / Ethernet PDU | tên PDU hai đầu gateway |
@@ -729,7 +745,10 @@ python -m ecucstudio gateway generate gateway.json
 - `header.extended_flag`: đặt bit 31 cho CAN ID extended; `header.flag_shift`: chỉ dùng để nhận ra header ID có cờ
   chống trùng của phiên bản cũ (được đổi lại thành CAN ID).
 - `messages`: chỉnh từng message theo tên trong DBC. `enabled` tắt/bật route, `header_id` đặt header ID tay,
-  `eth_pdu` đổi tên PDU Ethernet, `eth_peers` (CAN->ETH, danh sách) / `eth_peer` (ETH->CAN) chọn node Ethernet.
+  `eth_pdu` đổi tên PDU Ethernet, `eth_peers` (CAN->ETH, danh sách) / `eth_peer` (ETH->CAN) chọn node Ethernet,
+  `app` (danh sách node) = phần mềm (Com) của ECU gửi / nhận message (cột *Handled by*: `App` / `Gateway + App`),
+  `"ethernet": false` (+ `reason`) = không node Ethernet nào cần message (CAN->ETH tắt, `Not needed` / `App`; bật lại
+  khi ECU khác cần, hoặc bằng `enabled`). Zonal Migration ghi `app` / `ethernet` cho từng message.
 - `default_peer` / `peers` (mục 3.3): tên node của `can_to_eth` / `eth_to_can`, và các node khác. Trường local
   của một peer bỏ trống = dùng chung local socket của node mặc định.
 - `naming` (không ghi thì dùng mặc định): các mẫu tên như ở tab Options & Naming.

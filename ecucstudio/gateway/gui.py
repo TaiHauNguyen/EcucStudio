@@ -1163,7 +1163,7 @@ class GatewayWindow:
         top.pack(fill="both", expand=True)
         cols = report.COLUMNS
         self.t_routes = ttk.Treeview(top, columns=cols, show="headings", selectmode="extended", height=8)
-        widths = (60, 65, 75, 120, 200, 90, 70, 55, 65, 200, 220, 90, 130, 95, 220, 380)
+        widths = (125, 65, 75, 120, 200, 90, 70, 55, 65, 200, 220, 90, 130, 95, 220, 380)
         for c, wd in zip(cols, widths):
             self.t_routes.heading(c, text=c, anchor="w")
             self.t_routes.column(c, width=wd, anchor="w", stretch=c == "Remark")

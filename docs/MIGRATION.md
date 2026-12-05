@@ -158,12 +158,22 @@ ECU, attribute `ECU` = tên zonal ECU để bộ convert DBC của Vector tạo 
 zonal ECU kia (qua Ethernet): dòng message, hoặc dòng signal khi gateway cũ ghép message từ signal. Route từ / tới bus
 của HPC không cần dòng nào (luật của cửa sổ CAN Gateway, bên dưới).
 
-**File network:** luật của cửa sổ CAN Gateway: message zonal ECU nhận trên CAN cũng gửi lên HPC; message zonal ECU gửi
-ra CAN lấy từ HPC, trừ khi routing table ghi nguồn khác. Thêm theo từng message:
+**File network:** luật của cửa sổ CAN Gateway: message zonal ECU gửi ra CAN lấy từ HPC, trừ khi routing table ghi nguồn
+khác. Message zonal ECU **nhận** trên CAN: tool xem đường mới của nó (tab 3) để biết **có cần gateway lên Ethernet
+không**:
+
+| Message zonal ECU nhận trên CAN đi tới | Trong file network / cột *Handled by* (CAN Gateway trang 4) |
+|---|---|
+| Node trong HPC (kể cả gateway cũ), node / bus của zonal ECU khác | CAN → ETH tới các ECU đó (tới zonal ECU khác thì cũng gửi HPC): `Gateway` |
+| Chỉ phần mềm của node đã merge vào chính zonal ECU đó (Com RX trên CAN) | không lên Ethernet (`"ethernet": false`, `app`): `App` |
+| Chỉ bus CAN khác của chính zonal ECU đó (CAN → CAN, signal) | không lên Ethernet: `Not needed`; route CAN → CAN là dòng riêng |
+| Cả Ethernet lẫn phần mềm của node đã merge | CAN → ETH + Com RX: `Gateway + App` |
+
+Message zonal ECU gửi ra CAN, theo từng message:
 
 | Message zonal ECU gửi ra CAN | Trong file network |
 |---|---|
-| Phần mềm của node đã merge vào chính zonal ECU đó gửi | không route (Com của ECU: DaVinci tạo Tx PDU khi import DBC) |
+| Phần mềm của node đã merge vào chính zonal ECU đó gửi | không route (Com của ECU: DaVinci tạo Tx PDU khi import DBC): `App` |
 | Từ node đã merge vào zonal ECU khác | ETH → CAN từ zonal ECU đó |
 | Từ mạng LIN (chưa có LDF) | không route (để sau) |
 

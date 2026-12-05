@@ -193,7 +193,7 @@ class TopologyWindow:
         self.t_cross = self._table(self.tabs, "  ECU -> ECU  ", treport.CROSS_COLUMNS,
                                    (55, 60, 260, 260, 110, 55, 230, 95, 420))
         self.t_routes = self._table(self.tabs, "  Routes of the selected ECU  ", report.COLUMNS,
-                                    (60, 65, 75, 120, 200, 90, 70, 55, 65, 200, 220, 110, 130, 95, 220, 380))
+                                    (125, 65, 75, 120, 200, 90, 70, 55, 65, 200, 220, 110, 130, 95, 220, 380))
         self.t_contract = self._table(self.tabs, "  Contract (Ethernet PDUs)  ", CONTRACT_COLUMNS,
                                       (80, 80, 160, 90, 55, 230, 95, 130, 80, 130, 160, 300))
         from ..paths import COLUMNS as PATH_COLUMNS

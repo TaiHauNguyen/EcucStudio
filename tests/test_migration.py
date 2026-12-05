@@ -492,7 +492,9 @@ class GenerateTest(unittest.TestCase):
         rows = {(r[0], r[3]): r for r in self.gen.frame_rows(self.g)}
         self.assertEqual(rows[("BodyCAN", "DoorState")][8], "Com TX (merged node), not routed")
         self.assertEqual(rows[("BodyCAN", "SteerAngle")][7], "SteerAngle @ Chassis_CAN (Ethernet from ZoneA)")
-        self.assertEqual(rows[("PowerCAN", "BattState")][8], "CAN->ETH (HPC), ZoneB / CAN->CAN")
+        self.assertEqual(rows[("PowerCAN", "BattState")][8], "CAN->ETH (ZoneB, Central)")
+        self.assertEqual(rows[("Chassis_CAN", "BrakeInfo")][8], "App / CAN->CAN only: CAN->CAN to PowerCAN")
+        self.assertEqual(rows[("ZoneB_Extra", "TeleStatus")][8], "CAN->ETH (Central)")    # Radio is in the HPC
         self.assertEqual([(e.ecu, e.action, e.message) for e in self.g.eth_com],
                          [("ZoneB", tobe.A_RX_ETH, "BattState"), ("ZoneB", tobe.A_RX_ETH, "GwOwnBody"),
                           ("ZoneB", tobe.A_TX_ETH, "DoorState")])
@@ -531,6 +533,45 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual((r.enabled, r.peers), (True, ["ZoneA"]))
         self.assertFalse(routes[("ETH->CAN", "BodyCAN", "DoorState")].enabled)     # Com of the merged node
         self.assertEqual(routes[("ETH->CAN", "BodyCAN", "LampCmd")].peers, ["Central"])
+
+    def test_gateway_or_app(self):
+        """Each message of a zonal ECU's bus: routed by the gateway only when an Ethernet node needs it; what only the
+        software of a merged node uses is handled by the App (Com), shown so in the route table."""
+        from ecucstudio.gateway import planner, report, zonal
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        from ecucstudio.gateway.topology.planner import make_topology_plan
+        t = TopologyConfig.load(self.g.network_path)
+        buses = {os.path.basename(b.dbc): b for e in t.ecus for b in e.gateway.buses}
+        brake = buses["Chassis_CAN.dbc"].messages["BrakeInfo"]        # only its signal goes to PowerCAN
+        self.assertEqual((brake["ethernet"], brake["reason"]),
+                         (False, "not needed on Ethernet: CAN->CAN to PowerCAN"))
+        self.assertEqual(buses["BodyCAN.dbc"].messages["DoorState"]["app"], ["DoorCtl"])
+        role = {}
+        for target in ("ZoneA", "ZoneB"):
+            t.target = target
+            plan = make_topology_plan(zonal.planning_config(t)).plans[target]
+            role.update({(row[3], row[4], row[2]): row[0] for row in report.route_rows(plan)})
+        self.assertEqual(role["Chassis_CAN", "BrakeInfo", "CAN->ETH"], planner.NOT_NEEDED)
+        self.assertEqual(role["Chassis_CAN", "SteerAngle", "CAN->ETH"], planner.GATEWAY)
+        self.assertEqual(role["BodyCAN", "DoorState", "ETH->CAN"], planner.APP)            # Com of DoorCtl
+        self.assertEqual(role["PowerCAN", "NM_Battery", "CAN->ETH"], planner.NM)
+        self.assertEqual(role["PowerCAN", "PwrToGw", "ETH->CAN"], planner.GATEWAY_SIG)     # built from signals
+        self.assertEqual(role["ZoneB_Extra", "TeleStatus", "CAN->ETH"], planner.GATEWAY)   # to Radio in the HPC
+        # Radio merged into ZoneB: TeleStatus stays in ZoneB (Com RX of Radio), not on Ethernet
+        from ecucstudio.gateway.migration import tobe as tobe_
+        cfg, rep = zonal_config(Radio="merge:ZoneB")
+        cfg.path = os.path.join(self.tmp, "radio", "Zonal.json")
+        os.makedirs(os.path.dirname(cfg.path))
+        g = self.gen.generate(cfg, rep, tobe_.plan(cfg, rep), "", self.table, force=True)
+        t = TopologyConfig.load(g.network_path)
+        tele = next(b for b in t.ecu("ZoneB").gateway.buses if b.dbc.endswith("ZoneB_Extra.dbc")).messages["TeleStatus"]
+        self.assertEqual({k: v for k, v in tele.items() if k != self.gen.MARK},
+                         {"app": ["Radio"], "ethernet": False,
+                          "reason": "not needed on Ethernet: Com of Radio in ZoneB (App)"})
+        t.target = "ZoneB"
+        plan = make_topology_plan(zonal.planning_config(t)).plans["ZoneB"]
+        r = next(r for r in plan.routes if r.message.name == "TeleStatus")
+        self.assertEqual((r.enabled, planner.handled_by(r)), (False, planner.APP))
 
     def test_again_keeps_user_settings(self):
         from ecucstudio.gateway.topology.config import TopologyConfig
@@ -804,7 +845,7 @@ class EthComTest(unittest.TestCase):
         cp = self.com_plan("ZoneC", t)
         self.assertNotIn("DoorToLamp", [r.name for r in cp.enabled_rows])
         self.assertIn("DoorToLamp", [r.name for r in cp.rows])
-        self.assertEqual(ethcom.row_values(cp)[[r.name for r in cp.rows].index("DoorToLamp")][0], "no")
+        self.assertEqual(ethcom.row_values(cp)[[r.name for r in cp.rows].index("DoorToLamp")][0], "Off")
         p = os.path.join(self.tmp, "kept.json")
         t.save(p)
         t2 = TopologyConfig.load(self.g.network_path)

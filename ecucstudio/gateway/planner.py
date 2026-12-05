@@ -112,6 +112,7 @@ class Route:
     eth_wanted: str = ""        # Ethernet PDU name before it was made unique (1:N: the owner of the PDU gets it)
     name_fields: dict = field(default_factory=dict)     # fields of the naming patterns of this route
     eth_send_why: str = ""
+    app: list[str] = field(default_factory=list)       # software (Com) of the ECU that also sends / receives it
 
     @property
     def can_side_new(self) -> bool:
@@ -795,6 +796,12 @@ class Planner:
             r.enabled, r.reason = False, "NM message"
         elif m.diag and not bp.cfg.include_diag:
             r.enabled, r.reason = False, "diagnostic message"
+        elif over.get("ethernet") is False and "enabled" not in over:
+            # the network file says no Ethernet node needs it (only the ECU's own software / CAN -> CAN)
+            r.enabled, r.reason = False, over.get("reason") or NOT_NEEDED_REASON
+        r.app = [str(x) for x in over.get("app") or []]
+        if r.app and direction == CAN_TO_ETH and over.get("ethernet") is not False:
+            r.notes.append(f"also received by the software (Com) of {', '.join(r.app)}")
         if "enabled" in over:
             r.enabled = bool(over["enabled"])
             if r.enabled:
@@ -1629,7 +1636,7 @@ class Planner:
         # a route that is off only because it is new in a regeneration or because Com sends the CAN PDU is switched
         # on when another ECU needs / feeds it (that ECU's DBC was added for this); NM, diagnostic, deselected and
         # CAN -> CAN fed routes stay off
-        revivable = ("not in the previous gateway file", "sent by Com of")
+        revivable = ("not in the previous gateway file", "sent by Com of", NOT_NEEDED_REASON)
 
         def switch_on(r, why):
             r.enabled, r.reason = True, ""
@@ -2131,6 +2138,53 @@ BURST_WARN = 0.5                    # share of the collection window a CAN burst
 def _seconds(ms: float) -> str:
     """AUTOSAR time value (seconds) of *ms*: 5 -> '0.005'."""
     return f"{ms / 1000.0:.6g}"
+
+
+# who handles the message of a route in the ECU (first column of the route table)
+GATEWAY, GATEWAY_APP, GATEWAY_BASE, APP = "Gateway", "Gateway + App", "Gateway (base file)", "App"
+GATEWAY_CAN, GATEWAY_SIG, HW = "Gateway (CAN->CAN)", "Gateway (signals)", "HW accelerator"
+NOT_NEEDED, NM, DIAG, LATER, OFF, NOT_ROUTED, REMOVED = ("Not needed", "NM", "Diagnostic", "Later", "Off",
+                                                        "Not routed", "Removed")
+NOT_NEEDED_REASON = "not needed on Ethernet"
+ON_GATEWAY = (GATEWAY, GATEWAY_APP, GATEWAY_BASE, GATEWAY_CAN, GATEWAY_SIG, HW)   # routed (this row or another)
+ON_APP = (APP, GATEWAY_APP)                             # the ECU's software (Com) sends / receives it
+
+
+def handled_by(r) -> str:
+    """Who handles the message of route *r* in the ECU: the gateway (the route is generated), its software (App:
+    Com sends / receives the PDU, no route needed), both, or nobody (NM, diagnostic, not needed on Ethernet, later,
+    switched off, not routable). *r* is a Route, CanRoute, SignalRoute or a removed route of the previous file."""
+    if isinstance(r, Route):
+        com = bool(r.app) or any(n.startswith(("also received by Com", "also sent by Com")) for n in r.notes)
+        if r.enabled:
+            return GATEWAY_APP if com else GATEWAY
+        why = r.reason
+        if r.app or why.startswith(("sent by Com of", "Com of ")):
+            return APP
+        if why == "NM message" or r.message.nm:
+            return NM
+        if why == "diagnostic message" or r.message.diag:
+            return DIAG
+        if why.startswith(NOT_NEEDED_REASON):
+            return NOT_NEEDED
+        if why.endswith(": later"):
+            return LATER
+        if why.startswith("already routed"):
+            return GATEWAY_BASE
+        if why.startswith("fed from "):
+            return GATEWAY_CAN
+        if why.startswith("Com sends it (signals routed"):
+            return GATEWAY_SIG
+        if why.startswith("routed by the HW accelerator"):
+            return HW
+        return OFF if why == "deselected" else NOT_ROUTED
+    if isinstance(r, (CanRoute, SignalRoute)):
+        if r.enabled:
+            return GATEWAY
+        if r.reason.startswith("already routed"):
+            return GATEWAY_BASE
+        return OFF if r.reason in ("", "deselected") else NOT_ROUTED
+    return REMOVED
 
 
 def eth_send_label(r: Route, plan: Plan) -> str:

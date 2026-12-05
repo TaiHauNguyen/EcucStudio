@@ -4,9 +4,9 @@ from __future__ import annotations
 import csv
 
 from .base import Base
-from .planner import Plan, eth_send_label
+from .planner import REMOVED, Plan, eth_send_label, handled_by
 
-COLUMNS = ("Enabled", "Change", "Direction", "Bus", "Message", "CAN ID", "Frame", "Length", "Cycle ms", "CAN PDU",
+COLUMNS = ("Handled by", "Change", "Direction", "Bus", "Message", "CAN ID", "Frame", "Length", "Cycle ms", "CAN PDU",
            "Ethernet PDU", "Peer", "ETH send", "Header ID", "Header note", "Remark")
 
 
@@ -24,7 +24,7 @@ def route_items(plan: Plan, removed: bool = True) -> list[tuple]:
     for r in plan.routes if eth else ():
         m = r.message
         rows.append((r, (
-            "yes" if r.enabled else "no", r.change if r.enabled else "", r.direction, r.bus.name, m.name, m.id_text,
+            handled_by(r), r.change if r.enabled else "", r.direction, r.bus.name, m.name, m.id_text,
             ("EXT" if m.extended else "STD") + (" FD" if m.fd else ""), r.length, m.cycle_ms or "",
             (r.can_pdu or "").rsplit("/", 1)[-1] or r.can_pdu, r.eth_pdu, ", ".join(r.peers) if r.enabled else "",
             eth_send_label(r, plan) if r.enabled else "",
@@ -36,14 +36,14 @@ def route_items(plan: Plan, removed: bool = True) -> list[tuple]:
         cid = s.id_text if s.can_id == d.can_id else f"{s.id_text} -> {d.id_text}"
         pdus = f"{(c.src.can_pdu or '').rsplit('/', 1)[-1]} -> {(c.dst.can_pdu or '').rsplit('/', 1)[-1]}"
         rows.append((c, (
-            "yes" if c.enabled else "no", c.change if c.enabled else "", "CAN->CAN",
+            handled_by(c), c.change if c.enabled else "", "CAN->CAN",
             f"{c.src.bus.name} -> {c.dst.bus.name}", msg, cid,
             ("EXT" if d.extended else "STD") + (" FD" if d.fd else ""), c.dst.length, s.cycle_ms or "", pdus,
             "", "", "", "", "", "; ".join(([c.reason] if c.reason else []) + c.notes))))
     for sr in plan.signal_routes:
         s, d = sr.src.message, sr.dst.message
         rows.append((sr, (
-            "yes" if sr.enabled else "no", sr.change if sr.enabled else "", "SIGNAL",
+            handled_by(sr), sr.change if sr.enabled else "", "SIGNAL",
             f"{sr.src.bus.name} -> {sr.dst.bus.name}",
             f"{s.name}.{sr.src_signal.name} -> {d.name}.{sr.dst_signal.name}",
             f"{s.id_text} -> {d.id_text}", ("EXT" if d.extended else "STD") + (" FD" if d.fd else ""),
@@ -53,7 +53,7 @@ def route_items(plan: Plan, removed: bool = True) -> list[tuple]:
         for p in plan.removed:
             can_id = "" if p.can_id is None else f"0x{p.can_id:X}"
             target = p.eth_pdu or p.dst_pt.rsplit("/", 1)[-1]
-            rows.append((p, ("-", "removed", p.direction, "", p.can_frame or p.can_pt.rsplit("/", 1)[-1], can_id, "",
+            rows.append((p, (REMOVED, "removed", p.direction, "", p.can_frame or p.can_pt.rsplit("/", 1)[-1], can_id, "",
                              "", "", p.can_pt.rsplit("/", 1)[-1], target, "", "",
                              "" if p.header_id is None else f"0x{p.header_id:08X}", "",
                              "in the previous file, not generated any more")))

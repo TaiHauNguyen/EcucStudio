@@ -28,7 +28,7 @@ from ..gui.theme import COLORS, init_style
 from ..gui.widgets import Tooltip, dialog_header
 from . import dbcread, ethcom, nodes, report, routing_table, start, zonal
 from .ethdb.planner import MessagePlan
-from .planner import CAN_TO_ETH, COLLISION_FLAG_HELP, CanRoute, Route, SignalRoute
+from .planner import APP, CAN_TO_ETH, COLLISION_FLAG_HELP, ON_APP, ON_GATEWAY, CanRoute, Route, SignalRoute
 from .topology import TopologyConfig, generate_topology, make_topology_plan
 
 TITLE = "CAN Gateway"
@@ -156,6 +156,21 @@ class BusEditDialog(tk.Toplevel):
         self.destroy()
 
 
+APP_COLOR = "#8a5a00"        # rows / cards of messages the ECU's software (Com) handles
+
+
+def _role_shown(role: str, only: str) -> bool:
+    """Page 4 filter: 'all', 'gateway' (the gateway routes it), 'app' (Com of the ECU sends / receives it) or
+    'other' (neither)."""
+    if only == "gateway":
+        return role in ON_GATEWAY
+    if only == "app":
+        return role in ON_APP
+    if only == "other":
+        return role not in ON_GATEWAY and role not in ON_APP
+    return True
+
+
 def _search_text(ecu: str, r, row) -> str:
     """Lower-case text the route filter of page 4 looks in: the row, the ECU and the signal names of the message(s)."""
     if isinstance(r, (CanRoute, SignalRoute)):
@@ -250,6 +265,7 @@ class GatewayApp:
         t.tag_configure("todo", foreground=COLORS["warning"])
         t.tag_configure("off", foreground="#9e9e9e")
         t.tag_configure("bad", foreground=COLORS["error"])
+        t.tag_configure("app", foreground=APP_COLOR)
         t.tag_configure("hpc", font=("Segoe UI", 9, "bold"))
         return holder, t
 
@@ -687,15 +703,20 @@ class GatewayApp:
         e_rf.pack(side="left", padx=4)
         ttk.Button(ff, text="Clear", command=lambda: self.v_rfilter.set("")).pack(side="left")
         self.v_ronly = tk.StringVar(value="all")
-        for text, val in (("all", "all"), ("enabled", "yes"), ("disabled", "no")):
-            ttk.Radiobutton(ff, text=text, value=val, variable=self.v_ronly,
-                            command=self.fill_route_rows).pack(side="left", padx=(12 if val == "all" else 4, 0))
+        for text, val, tip in (("all", "all", "every message of the ECU's CAN buses and Com PDUs on Ethernet"),
+                               ("gateway", "gateway", "routed by the gateway (CAN <-> Ethernet, CAN -> CAN, signal)"),
+                               ("app", "app", "sent / received by the ECU's software (Com): no route needed"),
+                               ("other", "other", "neither: NM, diagnostic, not needed on Ethernet, switched off, "
+                                                  "cannot be routed (see Remark)")):
+            rb = ttk.Radiobutton(ff, text=text, value=val, variable=self.v_ronly, command=self.fill_route_rows)
+            rb.pack(side="left", padx=(12 if val == "all" else 4, 0))
+            Tooltip(rb, tip)
         self.rcount = ttk.Label(ff, text="", foreground="#666666")
         self.rcount.pack(side="left", padx=12)
         Tooltip(e_rf, "Shows the routes whose row or message signals contain all words (case ignored), e.g. "
                       "'BusA ETH->CAN', '0x10A', 'ZoneB', 'fed from', a signal name")
         holder, self.t_routes = self._tree(rt, [(c, c) for c in ("ECU",) + report.COLUMNS],
-                                           (80, 60, 65, 75, 120, 200, 90, 70, 55, 65, 200, 220, 120, 90, 95, 200,
+                                           (80, 125, 65, 75, 120, 200, 90, 70, 55, 65, 200, 220, 120, 90, 95, 200,
                                             900), height=12)
         holder.pack(fill="both", expand=True)
         self.t_routes.bind("<Button-3>", self.route_menu)
@@ -817,6 +838,8 @@ class GatewayApp:
         from_ecu = sum(1 for r in on if r.direction != CAN_TO_ETH and set(r.peers[:1]) & ecus)
         rows = [s for _n, p in plans for s in p.table_rows if s.status != "not this ECU"]
         bad = sum(1 for s in rows if "problem" in s.status or "off" in s.status)
+        n_app = sum(1 for _e, r, row, _h in items if isinstance(r, Route) and row[0] == APP)
+        com_card = ([(n_app, "CAN messages of the App (Com, no route)", APP_COLOR)] if n_app else []) + com_card
         self._cards(([(len(names), "ECUs", "#444444")] if every else []) + [
             (to_hpc, f"CAN -> {hname or 'HPC'}", "#1f4e8c"), (to_ecu, "CAN -> other ECU", "#1f4e8c"),
             (from_hpc, f"{hname or 'HPC'} -> CAN", "#0b7a5c"), (from_ecu, "other ECU -> CAN", "#0b7a5c"),
@@ -836,17 +859,16 @@ class GatewayApp:
         only = self.v_ronly.get()
         shown = 0
         for i, (ecu, r, row, hay) in enumerate(items):
-            if any(w not in hay for w in words) or (only != "all" and row[0] != only):
+            role = row[0]
+            if any(w not in hay for w in words) or not _role_shown(role, only):
                 continue
-            off = ((isinstance(r, (Route, CanRoute, SignalRoute)) and not r.enabled)
-                   or (isinstance(r, MessagePlan) and row[0] == "no"))
             bad = isinstance(r, Route) and r.enabled and r.header_clash      # header id twice on one link
-            t.insert("", "end", iid=str(i), values=(ecu,) + tuple(row),
-                     tags=("off",) if off else (("bad",) if bad else ()))
+            tag = "bad" if bad else "app" if role == APP else "" if role in ON_GATEWAY else "off"
+            t.insert("", "end", iid=str(i), values=(ecu,) + tuple(row), tags=(tag,) if tag else ())
             self._route_by_iid[str(i)] = r
             self._route_ecu[str(i)] = ecu
             shown += 1
-        self.rcount.config(text=f"{shown} of {len(items)} route(s)" if items else "")
+        self.rcount.config(text=f"{shown} of {len(items)} message(s)" if items else "")
 
     def show_messages(self, errors=(), warnings=(), infos=()):
         t = self.t_msg

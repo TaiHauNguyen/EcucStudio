@@ -136,6 +136,31 @@ class ZonalTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "network_message_paths.html")))
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "network.lock.json")))
 
+    def test_handled_by_gateway_or_app(self):
+        """First column of the route table: who handles each message. The network file says which messages the
+        ECU's software (Com) uses ('app') and which ones no Ethernet node needs ('ethernet': false)."""
+        from ecucstudio.gateway import paths, planner, report
+        bus = self.cfg.ecus[0].gateway.buses[0]                 # ZoneA / BusA
+        bus.messages = {"Extra": {"ethernet": False, "app": ["Node"],
+                                  "reason": "not needed on Ethernet: Com of Node in ZoneA (App)"},
+                        "Wheel": {"app": ["Node"]}}
+        tplan = make_topology_plan(self.cfg)
+        self.assertEqual(tplan.errors, [])
+        a = self.routes(tplan, "ZoneA")
+        role = {k: planner.handled_by(r) for k, r in a.items()}
+        self.assertEqual(role["BusA/Extra", "CAN->ETH"], planner.APP)              # only the software: no route
+        self.assertFalse(a["BusA/Extra", "CAN->ETH"].enabled)
+        self.assertEqual(role["BusA/Wheel", "CAN->ETH"], planner.GATEWAY_APP)      # routed and used by Com
+        self.assertIn("also received by the software (Com) of Node", a["BusA/Wheel", "CAN->ETH"].notes)
+        self.assertEqual(role["BusA/EngineData", "CAN->ETH"], planner.GATEWAY)
+        self.assertEqual(role["BusB/EngineData", "ETH->CAN"], planner.GATEWAY_CAN)  # fed from BusA (CAN->CAN)
+        rows = {(row[3], row[4], row[2]): row for row in report.route_rows(tplan.plans["ZoneA"])}
+        self.assertEqual(rows["BusA", "Extra", "CAN->ETH"][0], planner.APP)
+        self.assertEqual(report.COLUMNS[0], "Handled by")
+        # the message report does not list a message of the software as 'not routed'
+        rep = paths.report_of_topology(tplan)
+        self.assertFalse(any(x[1] == "Extra" and x[2] == "ZoneA" for x in rep.not_routed), rep.not_routed)
+
     def test_every_ecu_and_signals_in_the_report(self):
         """Page 4 '<All ECUs>' (target zonal.ALL): every ECU is generated, one report; signals can be searched."""
         from ecucstudio.gateway import dbcread, paths, routing_table, zonal

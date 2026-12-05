@@ -12,7 +12,7 @@ import datetime
 import html
 from dataclasses import dataclass, field
 
-from .planner import CAN_TO_ETH, Plan, eth_send_label
+from .planner import APP, CAN_TO_ETH, NOT_NEEDED, Plan, eth_send_label, handled_by
 
 COLUMNS = ("CAN ID", "Message", "From", "Via", "To", "Gateways", "Header ID", "ETH send", "Length", "Cycle ms")
 NOT_ROUTED_COLUMNS = ("CAN ID", "Message", "Gateway", "Bus / route", "Reason")
@@ -22,7 +22,7 @@ LOAD_COLUMNS = ("Gateway", "To Ethernet node", "Socket", "PDUs", "Collected", "I
 BURST_COLUMNS = ("Gateway", "CAN bus", "ETH -> CAN PDUs", "Frames / window", "Bus busy ms", "Window ms", "Busy %",
                  "Note")
 TABLE_COLUMNS = ("Row", "Type", "From", "Message / signal", "To", "Gateway", "Status", "Detail")
-COM_COLUMNS = ("ECU", "Enabled", "Direction", "Old bus", "Message", "CAN ID", "Length", "Cycle ms", "Ethernet PDU",
+COM_COLUMNS = ("ECU", "Handled by", "Direction", "Old bus", "Message", "CAN ID", "Length", "Cycle ms", "Ethernet PDU",
                "Peer", "Header ID", "Header note", "Remark")
 _COM_FROM_ROW = (0, 2, 3, 4, 5, 7, 8, 10, 11, 13, 14, 15)   # report.COLUMNS indexes of the COM_COLUMNS after "ECU"
 _ARROW = " → "
@@ -249,12 +249,14 @@ def build_report(plans: dict, cross=(), title: str = "") -> PathReport:
 
 
 def _not_routed(plans: dict, cross, routed: set) -> list[tuple]:
-    """Messages a gateway could route but does not, with the reason (deselected, layout differs, N:1 ...)."""
+    """Messages a gateway could route but does not, with the reason (deselected, layout differs, N:1 ...); not the
+    ones the ECU's software handles (App) or no Ethernet node needs."""
     rows, seen = [], set()
     skip = ("CAN <-> Ethernet routing is off", "fed from ", "NM message", "diagnostic message")
     for ecu, plan in plans.items():
         for r in plan.routes:
-            if r.enabled or not r.reason or r.reason.startswith(skip) or _mid(r.message) in routed:
+            if (r.enabled or not r.reason or r.reason.startswith(skip) or _mid(r.message) in routed
+                    or handled_by(r) in (APP, NOT_NEEDED)):
                 continue
             key = (ecu, r.key, r.direction)
             if key not in seen:

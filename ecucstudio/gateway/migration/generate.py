@@ -18,9 +18,11 @@ For every CAN bus of a zonal ECU (the HPC is not generated):
   signal rows where the old gateway built a message from routed signals.
 * **one network file** of the CAN Gateway main window: the HPC and the zonal ECUs (addresses from the Ethernet node
   table), each zonal ECU with its DBC files, and the routing table. Its rules: what a zonal ECU receives also goes to
-  the HPC; what it sends comes from the HPC unless the routing table names another source. Per message: sent by the
-  software of a node merged into the ECU -> not routed (Com); from a node merged into another zonal ECU -> from that
-  ECU; from a LIN network -> not routed yet.
+  the Ethernet nodes that need it (the HPC, another zonal ECU; a message for another zonal ECU also goes to the HPC);
+  what only the software of its merged nodes (App, Com RX) or its other CAN buses (CAN->CAN) use is not sent on
+  Ethernet ("ethernet": false). What it sends comes from the HPC unless the routing table names another source. Per
+  message: sent by the software of a node merged into the ECU -> not routed (App, Com TX); from a node merged into
+  another zonal ECU -> from that ECU; from a LIN network -> not routed yet.
 
 The network file also lists, per zonal ECU, the **Com PDUs on Ethernet** of the nodes merged into it (what their
 software sends to / receives from another Ethernet node), with the DBC files of the old network that define them: the
@@ -78,6 +80,12 @@ class Frame:
     eth_from_nodes: list[str] = field(default_factory=list)   # merged nodes of eth_from that send it
     eth_from_notes: list[str] = field(default_factory=list)   # about the Com TX at eth_from (built message ...)
     eth_to_nodes: dict = field(default_factory=dict)           # zonal ECU of eth_to -> its merged receivers
+    # where a message the zonal ECU receives goes (from the new paths): it is sent on Ethernet only when an Ethernet
+    # node needs it; what only the ECU's own software or its other CAN buses use stays in the ECU
+    app_rx: list[str] = field(default_factory=list)     # merged nodes of the zonal ECU that receive it (Com RX on CAN)
+    eth_need: list[str] = field(default_factory=list)   # Ethernet nodes that need it (HPC, other zonal ECU)
+    can_to: list[str] = field(default_factory=list)     # other CAN buses of the zonal ECU it goes to (CAN->CAN)
+    later_to: list[str] = field(default_factory=list)   # LIN networks it goes to (later)
 
     @property
     def raw_id(self) -> int:
@@ -263,6 +271,7 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
                 receive(fr, x.leg.node, x.leg.bus, x.leg.message)
                 continue
             receive(fr, z, f.origin_bus)
+            _destination(fr, x)
             if x.dst.kind == tobe.MERGED and x.dst.ecu != z and roles.get(x.dst.ecu) == ZONAL:
                 if x.dst.ecu not in fr.eth_to:
                     fr.eth_to.append(x.dst.ecu)
@@ -723,11 +732,17 @@ def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None):
         over = {}
         for fr in g.frames[b.name].values():
             if b.ecu not in fr.senders:
+                o = {"app": list(fr.app_rx)} if fr.app_rx else {}
                 if fr.eth_to:
-                    over[fr.name] = {"eth_peers": list(fr.eth_to) + ([cfg.hpc()] if cfg.hpc() else [])}
+                    o["eth_peers"] = list(fr.eth_to) + ([cfg.hpc()] if cfg.hpc() else [])
+                elif not fr.eth_need and fr.kind == asis.APP and b.ecu in fr.receiver_list:
+                    o.update({"ethernet": False, "reason": f"not needed on Ethernet: {_local_text(fr, b.ecu)}"})
+                if o:
+                    over[fr.name] = o
                 continue
             if fr.com:
-                over[fr.name] = {"enabled": False, "reason": f"Com of {', '.join(fr.com)} in {b.ecu} (merged node)"}
+                over[fr.name] = {"enabled": False, "reason": f"Com of {', '.join(fr.com)} in {b.ecu} (merged node)",
+                                 "app": list(fr.com)}
             elif fr.later:
                 over[fr.name] = {"enabled": False, "reason": f"from {fr.later}: later"}
             elif fr.eth_from:
@@ -874,7 +889,12 @@ def gateway_text(fr: Frame, ecu: str) -> str:
     if ecu not in fr.senders:
         if ecu not in fr.receiver_list:
             return ""
-        return "CAN->ETH (HPC)" + (f", {', '.join(fr.eth_to)}" if fr.eth_to else "") + " / CAN->CAN"
+        if fr.kind != asis.APP:
+            return f"{fr.kind}: not routed"
+        if not fr.eth_need:
+            return f"App / CAN->CAN only: {_local_text(fr, ecu)}"
+        return ("CAN->ETH (" + ", ".join(fr.eth_need) + ")" + (f" + {_local_text(fr, ecu)}" if fr.app_rx or fr.can_to
+                                                               else ""))
     if fr.kind != asis.APP:
         return f"{fr.kind}: not routed"
     if fr.com:
@@ -884,6 +904,28 @@ def gateway_text(fr: Frame, ecu: str) -> str:
     if fr.eth_from:
         return f"ETH->CAN from {fr.eth_from}"
     return "ETH->CAN (HPC) / CAN->CAN (table)"
+
+
+def _destination(fr: Frame, x) -> None:
+    """Note where the zonal ECU sends a message it receives on CAN (leg *x* of the new paths)."""
+    def add(items, v):
+        if v and v not in items:
+            items.append(v)
+    if x.case == tobe.COM_CAN:
+        add(fr.app_rx, x.leg.node)
+    elif x.case == tobe.ETH:
+        add(fr.eth_need, x.dst.ecu)
+    elif x.case == tobe.CAN_CAN:
+        add(fr.can_to, x.dst.bus)
+    elif x.case == tobe.LATER:
+        add(fr.later_to, x.dst.note or "LIN")
+
+
+def _local_text(fr: Frame, ecu: str) -> str:
+    """'Com of N1, N2 in ECU; CAN->CAN to BusX; to LIN Y: later' (what the zonal ECU does with a received message
+    besides Ethernet)."""
+    parts = ([f"Com of {', '.join(fr.app_rx)} in {ecu} (App)"] if fr.app_rx else []) +             ([f"CAN->CAN to {', '.join(fr.can_to)}"] if fr.can_to else []) +             [f"to {x}: later" for x in fr.later_to]
+    return "; ".join(parts) or "no receiver outside the bus"
 
 
 def frame_rows(g: Generation) -> list[tuple]:
