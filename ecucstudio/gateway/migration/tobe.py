@@ -17,7 +17,9 @@ each pair becomes one case:
 A receiver that got a message the old gateway built from routed signals (signal routing) needs that message on its
 CAN bus: the Ethernet node that sends it there gets a signal gateway step (unless its own software sends it).
 NM, diagnostic and XCP messages are not converted (listed). Pairs with an ignored node, a node without place, a
-CAN bus without owner, or a LIN / Ethernet network of the old table are listed, not converted.
+CAN bus without owner, or a LIN / Ethernet network of the old table are listed, not converted, except a message from
+such a network to a CAN bus of a zonal ECU: the HPC will have the old gateway's LIN networks, so the zonal ECU gets it
+from the HPC (ETH -> CAN) already now.
 
 The CAN buses of the new network are checked: two messages with one CAN id, CAN FD frames on a classic bus, nodes
 from a classic bus on a CAN FD bus, nodes from a bus with another baud rate.
@@ -207,10 +209,18 @@ def _same_frame(rep, f: asis.Flow, leg: asis.Leg) -> bool:
     return m is not None and m.can_id == f.can_id and m.extended == f.extended and m.length == f.length
 
 
-def _classify(rep, f: asis.Flow, leg: asis.Leg, src: Place, dst: Place) -> NewLeg:
+def _classify(rep, f: asis.Flow, leg: asis.Leg, src: Place, dst: Place, hpc: str = "") -> NewLeg:
     x = NewLeg(f, leg, src, dst, PROBLEM, "")
     if f.kind != asis.APP:
         x.case, x.text = NOT_CONVERTED, f"{f.kind}: not converted"
+        return x
+    if src.kind == EXTERNAL and hpc and dst.kind == ON_CAN and dst.ecu and dst.ecu != hpc:
+        # from a LIN network of the old gateway to a CAN bus of a zonal ECU: the HPC takes the old gateway's LIN
+        # networks over (later); the zonal ECU already gets the message from the HPC on Ethernet (ETH->CAN), so
+        # nothing changes on the zonal ECU when the HPC gets the LIN network
+        x.case = ETH
+        x.steps = [Step(dst.ecu, A_ETH_CAN, leg.message, dst.bus)]
+        x.text = f"{src.note} at {hpc} (LIN later) -> {dst.ecu}: ETH->CAN on {dst.bus}"
         return x
     if src.kind == EXTERNAL or dst.kind == EXTERNAL:
         x.case, x.text = LATER, f"{(src if src.kind == EXTERNAL else dst).note}: later (no DBC file)"
@@ -317,7 +327,7 @@ def plan(cfg: MigrationConfig, rep: asis.FlowReport) -> ToBe:
                     dst = Place(EXTERNAL, note=f"{kind} {leg.bus}")
             else:
                 dst = place(leg.node, leg.bus)
-            out.legs.append(_classify(rep, f, leg, src, dst))
+            out.legs.append(_classify(rep, f, leg, src, dst, cfg.hpc()))
     _check_buses(cfg, rep, buses, out)
     _summaries(cfg, buses, out)
     return out

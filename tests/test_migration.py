@@ -612,6 +612,36 @@ class GenerateTest(unittest.TestCase):
         r = next(r for r in plan.routes if r.message.name == "TeleStatus")
         self.assertEqual((r.enabled, planner.handled_by(r)), (False, planner.APP))
 
+    def test_from_lin_comes_from_the_hpc(self):
+        """A message the old gateway sent from a LIN network onto a CAN bus: the zonal ECU of that bus gets it from the
+        HPC on Ethernet (ETH->CAN) already now, so nothing changes on the zonal ECU when the HPC gets the LIN network
+        (later)."""
+        from ecucstudio.gateway import planner, zonal
+        from ecucstudio.gateway.migration import tobe as tobe_
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        from ecucstudio.gateway.topology.planner import make_topology_plan
+        cfg, rep = zonal_config(DoorCtl=None)           # DoorCtl stays on BodyCAN (ZoneB)
+        plan = tobe_.plan(cfg, rep)
+        x = next(x for x in plan.legs if x.flow.message == "LinSwitch" and x.leg.node == "DoorCtl")
+        self.assertEqual((x.case, [(s.ecu, s.action, s.message) for s in x.steps]),
+                         (tobe_.ETH, [("ZoneB", tobe_.A_ETH_CAN, "BodyLinInfo")]))
+        self.assertIn("at Central (LIN later)", x.text)
+        cfg.path = os.path.join(self.tmp, "lin", "Zonal.json")
+        os.makedirs(os.path.dirname(cfg.path))
+        g = self.gen.generate(cfg, rep, plan, "", self.table, force=True)
+        fr = g.frames["BodyCAN"]["BodyLinInfo"]
+        self.assertEqual((fr.later, self.gen.gateway_text(fr, "ZoneB")), ("", "ETH->CAN (HPC) / CAN->CAN (table)"))
+        t = TopologyConfig.load(g.network_path)
+        bus = next(b for b in t.ecu("ZoneB").gateway.buses if b.dbc.endswith("BodyCAN.dbc"))
+        self.assertNotIn("BodyLinInfo", bus.messages)                 # no override: routed as from the HPC
+        t.target = "ZoneB"
+        r = next(r for r in make_topology_plan(zonal.planning_config(t)).plans["ZoneB"].routes
+                 if r.message.name == "BodyLinInfo" and r.direction == planner.ETH_TO_CAN)
+        self.assertEqual((r.enabled, r.peers, planner.handled_by(r)), (True, ["Central"], planner.GATEWAY))
+        # merged into a zonal ECU (Com RX on Ethernet): still later
+        self.assertEqual(self.plan.legs[[i for i, x in enumerate(self.plan.legs) if x.flow.message == "LinSwitch"
+                                         and x.leg.node == "DoorCtl"][0]].case, tobe_.LATER)
+
     def test_again_keeps_user_settings(self):
         from ecucstudio.gateway.topology.config import TopologyConfig
         folder = os.path.join(self.tmp, "again")

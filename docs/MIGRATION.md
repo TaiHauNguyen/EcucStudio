@@ -111,7 +111,10 @@ Ngoài ra:
   của bus đích, sau khi message nguồn được gửi nguyên qua Ethernet. Nếu chính phần mềm của ECU gửi M2 (Com TX) thì
   không cần bước này.
 - **not converted:** NM, Diag, XCP (mỗi zonal tự làm NM trên bus của nó; chẩn đoán chưa làm).
-- **later:** nguồn hoặc đích là LIN / network không có DBC.
+- **later:** nguồn hoặc đích là LIN / network không có DBC. Riêng message **từ LIN tới một node trên bus CAN của zonal
+  ECU** (gateway cũ chuyển từ LIN ra CAN) thì thành **Ethernet**: zonal ECU nhận nó từ HPC qua Ethernet (ETH->CAN)
+  ngay từ bây giờ, vì HPC sẽ nhận các mạng LIN của gateway cũ. Khi HPC có LIN thì zonal ECU không phải sửa gì. Phần
+  LIN ở HPC vẫn là "later".
 - **ignored:** node gửi hoặc nhận đang *Ignore for now*.
 - **no place** (lỗi): node chưa có chỗ, bus chưa thuộc Ethernet node nào, message nguồn không có trong DBC …
 
@@ -176,7 +179,7 @@ Message zonal ECU gửi ra CAN, theo từng message:
 |---|---|
 | Phần mềm của node đã merge vào chính zonal ECU đó gửi | không route (Com của ECU: DaVinci tạo Tx PDU khi import DBC): `App` |
 | Từ node đã merge vào zonal ECU khác | ETH → CAN từ zonal ECU đó |
-| Từ mạng LIN (chưa có LDF) | không route (để sau) |
+| Từ mạng LIN (chưa có LDF) | ETH → CAN từ HPC như message của HPC (HPC lo phần LIN sau): `Gateway` |
 
 Message zonal ECU nhận mà một node đã merge vào zonal ECU khác cần: CAN → ETH tới zonal ECU đó và HPC.
 

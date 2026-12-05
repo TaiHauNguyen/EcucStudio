@@ -296,6 +296,8 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
         receive(fr, x.leg.node, x.leg.bus)
         if x.case == tobe.NOT_CONVERTED:
             note(fr, f"{f.kind} from {f.from_text} (not routed)")
+        elif x.src.kind == tobe.EXTERNAL and x.case == tobe.ETH:    # from LIN: the HPC sends it (LIN later)
+            note(fr, f"{x.src.note} at {cfg.hpc()} (HPC, LIN later)")
         elif x.src.kind == tobe.EXTERNAL:
             fr.later = x.src.note
             note(fr, f"{x.src.note} (later)")
@@ -945,7 +947,9 @@ def _destination(fr: Frame, x) -> None:
 def _local_text(fr: Frame, ecu: str) -> str:
     """'Com of N1, N2 in ECU; CAN->CAN to BusX; to LIN Y: later' (what the zonal ECU does with a received message
     besides Ethernet)."""
-    parts = ([f"Com of {', '.join(fr.app_rx)} in {ecu} (App)"] if fr.app_rx else []) +             ([f"CAN->CAN to {', '.join(fr.can_to)}"] if fr.can_to else []) +             [f"to {x}: later" for x in fr.later_to]
+    parts = ([f"Com of {', '.join(fr.app_rx)} in {ecu} (App)"] if fr.app_rx else []) + \
+        ([f"CAN->CAN to {', '.join(fr.can_to)}"] if fr.can_to else []) + \
+        [f"to {x}: later" for x in fr.later_to]
     return "; ".join(parts) or "no receiver outside the bus"
 
 
