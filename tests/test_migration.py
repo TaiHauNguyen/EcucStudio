@@ -524,16 +524,48 @@ class DiagramTest(unittest.TestCase):
         texts = [s.text for s in diagram.layout(m).shapes if s.kind == "text"]
         self.assertIn("Ethernet: " + m.eth_problems[0], texts)
 
-    def test_message_search(self):
+    def test_path_search(self):
         from ecucstudio.gateway.migration import diagram
-        idx = diagram.message_index(self.rep)
-        self.assertEqual(diagram.find_messages(idx, "0x210"), ["SteerAngle"])         # CAN id
-        self.assertEqual(diagram.find_messages(idx, "braketemp"), ["BrakeInfo"])      # signal
-        self.assertEqual(diagram.find_messages(idx, "DoorState"), ["DoorState", "GwBodyInfo"])  # built from it
-        self.assertEqual(diagram.choose_message(idx, "doorstate"), "DoorState")       # exact name
-        self.assertEqual(diagram.choose_message(idx, "angle"), "SteerAngle")          # the only one found
-        self.assertEqual(diagram.choose_message(idx, "door"), "")                     # several: choose
-        self.assertEqual(diagram.choose_message(idx, "nothing"), "")
+        idx = diagram.path_index(self.rep)
+        labels = lambda text: [e.label for e in diagram.find_paths(idx, text)]   # noqa: E731
+        self.assertEqual(labels("0x210"), ["SteerAngle"])                         # CAN id
+        self.assertEqual(labels("braketemp"), ["BrakeTemp  (signal of BrakeInfo)", "BrakeInfo"])  # exact name first
+        self.assertEqual(labels("DoorOpen"), ["DoorOpen  (signal of GwBodyInfo, DoorState)", "DoorState",
+                                              "GwBodyInfo"])
+        self.assertEqual(labels("DoorState")[:2], ["DoorState", "GwBodyInfo"])     # built from it
+        pick = lambda text: (lambda e: e and (e.kind, e.name))(diagram.choose_path(idx, text))  # noqa: E731
+        self.assertEqual(pick("doorstate"), ("message", "DoorState"))             # exact message name
+        self.assertEqual(pick("doorlocked"), ("signal", "DoorLocked"))            # exact signal name
+        self.assertEqual(pick("BrakeTemp  (signal of BrakeInfo)"), ("signal", "BrakeTemp"))   # an entry of the list
+        self.assertEqual(pick("0x210"), ("message", "SteerAngle"))                # the only one found
+        self.assertIsNone(pick("door"))                                           # several: choose
+        self.assertIsNone(pick("nothing"))
+
+    def test_signal_path(self):
+        """A signal goes only where the routing carries it and to the nodes that receive it (DBC)."""
+        from ecucstudio.gateway.migration import diagram
+        rx = lambda hl: sorted(n for c in hl.copies for _e, _b, n in c.rx)        # noqa: E731
+        # BrakePressed: Steering (direct), the old gateway (HPC), Battery by signal routing into PwrToGw
+        hl = diagram.highlight(self.cfg, self.rep, self.plan, "BrakePressed", diagram.SIGNAL)
+        self.assertEqual((hl.kind, hl.title), ("signal", "signal BrakePressed"))
+        c = hl.copies[0]
+        self.assertEqual(c.label, "signal BrakePressed in 0x200 BrakeInfo from Brake @ Chassis_CAN")
+        self.assertEqual((rx(hl), c.arrows), (["Battery", "Steering"], [("ZoneA", "Central")]))
+        self.assertEqual(c.ecus["Central"]["rx"], ["CGW"])
+        # BrakeTemp: only Steering receives it, and it is not routed: no Ethernet, no ECU step
+        hl = diagram.highlight(self.cfg, self.rep, self.plan, "BrakeTemp", diagram.SIGNAL)
+        c = hl.copies[0]
+        self.assertEqual((rx(hl), c.arrows, c.ecus), (["Steering"], [], {}))
+        self.assertEqual(c.lines, ["Brake @ Chassis_CAN (ZoneA) → Steering @ Chassis_CAN (ZoneA): direct on "
+                                   "Chassis_CAN"])
+        # DoorOpen / DoorLocked: one signal routing hop carries both into GwBodyInfo, each has its own receivers
+        c = diagram.highlight(self.cfg, self.rep, self.plan, "DoorOpen", diagram.SIGNAL).copies[0]
+        self.assertEqual((c.rx, c.ecus["Central"]["rx"]), ([("ZoneB", "BodyCAN", "LampCtl")], ["Radio", "CGW"]))
+        c = diagram.highlight(self.cfg, self.rep, self.plan, "DoorLocked", diagram.SIGNAL).copies[0]
+        self.assertEqual((c.rx, c.ecus["Central"]["rx"]), ([("ZoneB", "ZoneB_Extra", "Telematics")], ["CGW"]))
+        self.assertIsNone(diagram.highlight(self.cfg, self.rep, self.plan, "NoSignal", diagram.SIGNAL))
+        pic = diagram.picture(self.cfg, self.rep, self.plan, None, {}, signal="DoorLocked")
+        self.assertIn("Path of signal DoorLocked:", [x.text for x in pic.shapes if x.kind == "text"])
 
     def test_message_path(self):
         from ecucstudio.gateway.migration import diagram

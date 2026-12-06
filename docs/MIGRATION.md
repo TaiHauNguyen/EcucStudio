@@ -158,8 +158,9 @@ Hình vẽ lại mỗi khi tab 2 / 3 đổi (vẽ khi mở tab):
   các mạng LIN của gateway cũ trong routing table.
 - Cuối hình: node bị *Ignore*, node chưa có chỗ (đỏ).
 
-**Message path** (ô trên hình): gõ tên message, CAN ID (ví dụ `0x210`) hoặc tên signal, chọn trong danh sách (▼), Enter.
-Hình tô đường đi của message đó, phần còn lại mờ đi:
+**Path of** (ô trên hình): gõ tên message, CAN ID (ví dụ `0x210`) hoặc tên signal, chọn trong danh sách (▼), Enter.
+Danh sách có cả message và signal (dòng signal ghi `Tên  (signal of Message1, Message2)`); gõ đúng tên một message hay
+một signal thì không cần chọn. Hình tô đường đi của message / signal đó, phần còn lại mờ đi:
 
 - **node gửi** nền xanh lá, **node nhận** nền đỏ nhạt, viền và bus đi qua theo màu của đường;
 - đoạn trunk từ hộp ECU xuống bus mà ECU đó nhận / gửi message;
@@ -169,11 +170,14 @@ Hình tô đường đi của message đó, phần còn lại mờ đi:
   giữa chuyển tiếp: phần đó tool không vẽ);
 - message có nhiều bản (cùng tên từ nhiều bus, ví dụ bus dự phòng): mỗi bản một màu;
 - message gateway cũ ghép từ signal của message khác: tìm theo tên của nó, đường đi là của message nguồn tới các nơi
-  nhận message ghép.
+  nhận message ghép;
+- **signal:** đường đi của mọi message gửi signal đó, nhưng **chỉ tới các node nhận signal đó** (receiver của signal
+  trong DBC) và chỉ qua các bước signal routing có mang signal đó. Ví dụ hai signal được route chung vào một message
+  ghép: mỗi signal chỉ tô node nhận của nó. Message gateway cũ tự ghép: chỉ tính các signal riêng của gateway.
 
 Khung dưới hình (và cuối file SVG): mỗi nơi nhận một dòng, như cột *New path* của tab 3, kể cả nơi nhận không vẽ được
 (NM không chuyển đổi, LIN *later*, *ignored*, lỗi). Escape hoặc xoá ô: về hình thường. *Save as SVG…* lưu hình đang
-xem (có đường đi thì tên file có tên message).
+xem (có đường đi thì tên file có tên message / signal).
 
 Ctrl + lăn chuột: phóng to / thu nhỏ; kéo chuột: di chuyển; lăn chuột: cuộn dọc (Shift: ngang). Rê chuột lên một đường
 / node: chi tiết hiện dưới hình (bus cũ của node, hai đầu và tốc độ của cáp Ethernet). **Save as SVG…** lưu hình

@@ -5,9 +5,10 @@
                  network file of the CAN Gateway window (master, slaves), the Ethernet cables between the Ethernet
                  nodes (config: by default a ring), the messages between the Ethernet nodes (new paths of tobe.plan,
                  one per message and direction, end to end) and the nodes that are ignored or have no place yet
-    highlight()  the path of one message (every copy of it: same name from several buses) through the new network:
-                 the sender, the buses, what each Ethernet node does with it, the Ethernet hops (end to end: which
-                 switches forward it on the cables is not modelled) and the receivers
+    highlight()  the path of one message (every copy of it: same name from several buses) or of one signal (every
+                 message that sends it, only the receivers that get it: DBC receivers, signal routing) through the
+                 new network: the sender, the buses, what each Ethernet node does with it, the Ethernet hops (end to
+                 end: which switches forward it on the cables is not modelled) and the receivers
     layout()     where everything goes: one column per Ethernet node (the HPC in the middle), its box on top and its
                  buses below as combs (a line per bus, the nodes hanging from it); the Ethernet cables as brackets
                  above the boxes; with a highlight the path in colour, the rest faded
@@ -230,17 +231,25 @@ class HCopy:
     lines: list = field(default_factory=list)               # one sentence per receiver
 
 
+MESSAGE, SIGNAL = "message", "signal"
+
+
 @dataclass
 class Highlight:
     name: str
     copies: list[HCopy] = field(default_factory=list)
+    kind: str = MESSAGE             # MESSAGE | SIGNAL
+
+    @property
+    def title(self) -> str:
+        return f"signal {self.name}" if self.kind == SIGNAL else self.name
 
     def lines(self) -> list[tuple[str, str]]:
         """(text, colour) of the path, for a text view: per copy its label and one line per receiver."""
         out = []
         for c in self.copies:
             out.append((c.label, c.color))
-            out += [("    " + t, C_TEXT) for t in c.lines]
+            out += [("    " + t, C_TEXT) for t in c.lines] or [("    (no receiver)", C_GRAY)]
         return out
 
 
@@ -269,22 +278,54 @@ def _add(lst: list, item):
         lst.append(item)
 
 
-def highlight(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, name: str) -> Highlight | None:
-    """The path of message *name* (every copy) in the new network, or None (no such message)."""
+def _signal_of(rep: asis.FlowReport, bus: str, message: str, name: str):
+    m = tobe._msg(rep, bus, message)
+    return next((x for x in m.signals if x.name == name), None) if m is not None else None
+
+
+def _sends_signal(rep: asis.FlowReport, f: asis.Flow, name: str) -> bool:
+    """The sender of flow *f* sends signal *name* (a gateway message built by signal routing: only its own signals)."""
+    if _signal_of(rep, f.origin_bus, f.message, name) is None:
+        return False
+    return not (f.own and f.own_signals) or name in f.own_signals
+
+
+def _gets_signal(rep: asis.FlowReport, leg: asis.Leg, name: str) -> bool:
+    """Receiver *leg* gets signal *name*: every signal routing hop on the way carries it, and the receiver receives
+    it in its message (DBC). A network without DBC file (LIN ...): the hops decide."""
+    if any(h.kind == asis.SIGNAL and name not in h.signals for h in leg.hops):
+        return False
+    if rep.bus(leg.bus) is None:
+        return True
+    sg = _signal_of(rep, leg.bus, leg.message, name)
+    if sg is None:
+        return False
+    return not leg.node or leg.node in sg.receivers
+
+
+def highlight(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, name: str,
+              kind: str = MESSAGE) -> Highlight | None:
+    """The path of message *name* (every copy) in the new network, or of signal *name* (kind SIGNAL: every message
+    that sends it, only the receivers that get the signal); None: no such message / signal."""
     if not name:
         return None
     hpc = cfg.hpc()
-    flows = [f for f in rep.flows if f.message == name]
-    flows += [f for f in rep.flows if f.message != name and any(h.dst_msg == name for h in f.hops)]
+    if kind == SIGNAL:
+        flows = [f for f in rep.flows if _sends_signal(rep, f, name)]
+    else:
+        flows = [f for f in rep.flows if f.message == name]
+        flows += [f for f in rep.flows if f.message != name and any(h.dst_msg == name for h in f.hops)]
     if not flows:
         return None
     by_flow: dict[int, list] = {}
     for x in plan.legs:
         by_flow.setdefault(id(x.flow), []).append(x)
-    hl = Highlight(name)
+    hl = Highlight(name, kind=kind)
     for i, f in enumerate(flows):
         label = f"{f.id_text} {f.message} from {f.from_text}".strip()
-        if f.message != name:
+        if kind == SIGNAL:
+            label = f"signal {name} in {label}"
+        elif f.message != name:
             label = f"{name}: built by the old gateway from {label}"
         c = HCopy(f, C_PATH[i % len(C_PATH)], label)
         hl.copies.append(c)
@@ -293,7 +334,10 @@ def highlight(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, name:
             if ecu:
                 _add(c.ecus.setdefault(ecu, {"tx": [], "steps": [], "rx": []})[part], text)
         for x in by_flow.get(id(f), []):
-            if f.message != name and x.leg.message != name:
+            if kind == SIGNAL:
+                if not _gets_signal(rep, x.leg, name):
+                    continue
+            elif f.message != name and x.leg.message != name:
                 continue
             s, d = x.src, x.dst
             sn = f.origin_nodes[0] if f.origin_kind == asis.CAN and f.origin_nodes else ""
@@ -328,38 +372,64 @@ def highlight(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, name:
     return hl
 
 
-def message_index(rep: asis.FlowReport) -> list[tuple[str, str]]:
-    """(message name, lower-case text to search in: name, CAN id, sender, bus, signals) per message name; a message
-    the old gateway built from another one: its name and the other's name."""
+@dataclass
+class PathEntry:
+    """A message or a signal whose path can be highlighted."""
+    label: str                      # shown in the list
+    kind: str                       # MESSAGE | SIGNAL
+    name: str
+    hay: str = ""                   # lower-case text to search in
+
+
+def path_index(rep: asis.FlowReport) -> list[PathEntry]:
+    """The messages (name, CAN id, sender, bus, signals; a message the old gateway built from another one: its name,
+    bus and signals and the other's name) and the signals (name, the messages and buses they are in), messages
+    first."""
     hay: dict[str, list] = {}
     for f in rep.flows:
-        text = " ".join([f.message, f.id_text, f.from_text] + asis.flow_signals(rep, f)).lower()
-        for n in dict.fromkeys([f.message] + [h.dst_msg for h in f.hops if h.dst_msg]):
-            hay.setdefault(n, []).append(text if n == f.message else f"{n.lower()} {f.message.lower()}")
-    return sorted(((n, " ".join(v)) for n, v in hay.items()), key=lambda kv: kv[0].lower())
+        hay.setdefault(f.message, []).append(
+            " ".join([f.message, f.id_text, f.from_text] + asis.flow_signals(rep, f)).lower())
+        for h in f.hops:
+            if h.dst_msg and h.dst_msg != f.message:
+                m = tobe._msg(rep, h.dst_bus, h.dst_msg)
+                hay.setdefault(h.dst_msg, []).append(" ".join([h.dst_msg, f.message, h.dst_bus] + (
+                    [x.name for x in m.signals] if m is not None else [])).lower())
+    out = [PathEntry(n, MESSAGE, n, " ".join(v)) for n, v in sorted(hay.items(), key=lambda kv: kv[0].lower())]
+    sigs: dict[str, dict] = {}
+    for b in rep.buses:
+        for m in b.db.messages if b.db is not None else []:
+            for sg in m.signals:
+                sigs.setdefault(sg.name, {}).setdefault(m.name, []).append(b.name)
+    for n, msgs in sorted(sigs.items(), key=lambda kv: kv[0].lower()):
+        names = list(msgs)
+        label = f"{n}  (signal of {', '.join(names[:3])}{' …' if len(names) > 3 else ''})"
+        text = " ".join([n] + [f"{m} {' '.join(bs)}" for m, bs in msgs.items()]).lower()
+        out.append(PathEntry(label, SIGNAL, n, text))
+    return out
 
 
-def find_messages(index: list[tuple[str, str]], text: str) -> list[str]:
-    """Message names whose name, CAN id, sender, bus or a signal contains every word of *text* (the exact name
-    first, then the names that start with it)."""
+def find_paths(index: list[PathEntry], text: str) -> list[PathEntry]:
+    """The messages and signals whose search text contains every word of *text*: the exact name first, then the
+    names that start with it, messages before signals."""
     words = text.lower().split()
-    if not words:
-        return [n for n, _ in index]
-    hits = [n for n, h in index if all(w in h for w in words)]
+    hits = [e for e in index if all(w in e.hay for w in words)] if words else list(index)
     t = text.strip().lower()
-    return sorted(hits, key=lambda n: (n.lower() != t, not n.lower().startswith(t)))
+    return sorted(hits, key=lambda e: (e.label.lower() != t and e.name.lower() != t,
+                                       not e.name.lower().startswith(t), e.kind != MESSAGE))
 
 
-def choose_message(index: list[tuple[str, str]], text: str) -> str:
-    """The message *text* means: its exact name, else the only message found; '' if none or several."""
+def choose_path(index: list[PathEntry], text: str) -> PathEntry | None:
+    """What *text* means: an entry of the list, a message name, a signal name, else the only one found."""
     t = text.strip().lower()
     if not t:
-        return ""
-    exact = next((n for n, _ in index if n.lower() == t), "")
-    if exact:
-        return exact
-    hits = find_messages(index, text)
-    return hits[0] if len(hits) == 1 else ""
+        return None
+    for test in (lambda e: e.label.lower() == t, lambda e: e.kind == MESSAGE and e.name.lower() == t,
+                 lambda e: e.kind == SIGNAL and e.name.lower() == t):
+        hit = next((e for e in index if test(e)), None)
+        if hit is not None:
+            return hit
+    hits = find_paths(index, text)
+    return hits[0] if len(hits) == 1 else None
 
 
 # ---------------------------------------------------------------------------- shapes
@@ -537,8 +607,8 @@ def layout(m: Model, hl: Highlight | None = None) -> Picture:
         y += LINE_H - 2
     if hl is not None:
         y += 4
-        add(Shape("text", (MARGIN, y), f"Path of {hl.name}:", bold=True, key=LEGEND))
-        x = MARGIN + text_w(f"Path of {hl.name}:", 9, True) + 12
+        add(Shape("text", (MARGIN, y), f"Path of {hl.title}:", bold=True, key=LEGEND))
+        x = MARGIN + text_w(f"Path of {hl.title}:", 9, True) + 12
         for c in hl.copies:
             t = c.label + ("" if c.arrows or c.buses or c.ecus else "  (not in the new network: see the lines below)")
             if x + 34 + text_w(t) > width - MARGIN:
@@ -575,7 +645,7 @@ def layout(m: Model, hl: Highlight | None = None) -> Picture:
     for k, (a, b, cp) in enumerate(arrows):
         ly = box_top - 20 - (n_c + a_lev[k]) * LEVEL_H
         xa, xb = arrow_x[(a, ("a", k))], arrow_x[(b, ("a", k))]
-        tip = f"{hl.name}: {a} → {b} over Ethernet (end to end; the switches on the way forward it)"
+        tip = f"{hl.title}: {a} → {b} over Ethernet (end to end; the switches on the way forward it)"
         add(Shape("line", (xa, box_top, xa, ly, xb, ly, xb, box_top), color=cp.color, width=3.5, arrow=True,
                   key=PATH, tip=tip))
         labels.append(((xa + xb) / 2, ly, f"{a} → {b}", cp.color, tip))
@@ -633,7 +703,7 @@ def layout(m: Model, hl: Highlight | None = None) -> Picture:
         y += LINE_H + 6
     if hl is not None:                            # the path in words (also in the SVG file)
         y += 6
-        add(Shape("text", (MARGIN, y), f"Path of {hl.name}, per receiver:", bold=True, key=LEGEND))
+        add(Shape("text", (MARGIN, y), f"Path of {hl.title}, per receiver:", bold=True, key=LEGEND))
         y += LINE_H + 2
         for t, color in hl.lines():
             add(Shape("text", (MARGIN, y), t, color=color, bold=not t.startswith(" "), key=LEGEND))
@@ -805,9 +875,10 @@ def write_svg(pic: Picture, path: str) -> str:
 
 
 def picture(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, network=None,
-            channels: dict | None = None, message: str = "") -> Picture:
-    """The picture of the new network; *message*: the one whose path is highlighted ('' = none)."""
-    return layout(model(cfg, rep, plan, network, channels), highlight(cfg, rep, plan, message))
+            channels: dict | None = None, message: str = "", signal: str = "") -> Picture:
+    """The picture of the new network; *message* / *signal*: the one whose path is highlighted ('' = none)."""
+    hl = highlight(cfg, rep, plan, signal, SIGNAL) if signal else highlight(cfg, rep, plan, message)
+    return layout(model(cfg, rep, plan, network, channels), hl)
 
 
 def network_of(cfg: MigrationConfig):

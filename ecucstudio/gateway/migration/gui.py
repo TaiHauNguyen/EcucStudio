@@ -10,9 +10,9 @@
     3 New paths       what every sender -> receiver pair becomes (Ethernet, CAN->CAN, Com in the same ECU, direct,
                       internal …), what each Ethernet node does, the checks of the new CAN buses
     4 Network diagram a picture of the new network (diagram.py): the HPC and the zonal ECUs with their merged nodes,
-                      the Ethernet cables, the CAN / LIN buses of each ECU with their nodes; Message path: the path of
-                      one message highlighted (sender, buses, what each Ethernet node does, receivers); Ctrl + wheel
-                      zooms, drag moves; Save as SVG…
+                      the Ethernet cables, the CAN / LIN buses of each ECU with their nodes; Path of: the path of
+                      one message or signal highlighted (sender, buses, what each Ethernet node does, receivers);
+                      Ctrl + wheel zooms, drag moves; Save as SVG…
 
 The old network is read again after a change of step 1 (in the background); step 2 changes only plan the new paths
 again. Excel report…: every table as an .xlsx file. Generate files…: the DBC file of every CAN bus of the zonal
@@ -452,16 +452,16 @@ class MigrationWindow:
         bar = ttk.Frame(page)
         bar.pack(fill="x")
         ttk.Button(bar, text="Save as SVG…", command=self.save_diagram).pack(side="right")
-        ttk.Label(bar, text="Message path:").pack(side="left")
+        ttk.Label(bar, text="Path of:").pack(side="left")
         self.path_var = tk.StringVar()
-        cb = self.path_cb = ttk.Combobox(bar, textvariable=self.path_var, width=34, postcommand=self._path_values)
+        cb = self.path_cb = ttk.Combobox(bar, textvariable=self.path_var, width=44, postcommand=self._path_values)
         cb.pack(side="left", padx=(4, 8))
         cb.bind("<<ComboboxSelected>>", lambda _e: self.show_path())
         cb.bind("<Return>", lambda _e: self.show_path())
         cb.bind("<Escape>", lambda _e: (self.path_var.set(""), self.show_path()))
         cb.bind("<KeyRelease>", self._path_typed)
-        ttk.Label(bar, text="name, CAN id or signal (▼: the list).   Ctrl + wheel: zoom · drag: move · point at a "
-                            "line / node: details · LIN buses: from the network file of Generate files…",
+        ttk.Label(bar, text="message (name, CAN id) or signal (▼: the list).   Ctrl + wheel: zoom · drag: move · "
+                            "point at a line / node: details · LIN buses: from the network file of Generate files…",
                   foreground=GRAY).pack(side="left", fill="x", expand=True)
         pv = ttk.PanedWindow(page, orient="vertical")
         pv.pack(fill="both", expand=True, pady=(4, 0))
@@ -527,15 +527,15 @@ class MigrationWindow:
                 self.log("[ERROR] Network diagram: " + _error_lines(exc)[0], "error")
         self.show_path()
 
-    def _message_index(self) -> list:
-        """Message names to search (name, CAN id, sender, signals), kept per report."""
+    def _path_index(self) -> list:
+        """The messages and signals to search (diagram.path_index), kept per report."""
         if self._index[0] is not self.rep:
-            self._index = (self.rep, diagram.message_index(self.rep) if self.rep is not None else [])
+            self._index = (self.rep, diagram.path_index(self.rep) if self.rep is not None else [])
         return self._index[1]
 
     def _path_values(self):
-        names = diagram.find_messages(self._message_index(), self.path_var.get())
-        self.path_cb.configure(values=names[:500])
+        hits = diagram.find_paths(self._path_index(), self.path_var.get())
+        self.path_cb.configure(values=[e.label for e in hits[:500]])
 
     def _path_typed(self, e):
         if e.keysym in ("Return", "Escape", "Up", "Down", "Left", "Right", "Tab"):
@@ -545,27 +545,27 @@ class MigrationWindow:
             self.show_path()
 
     def show_path(self):
-        """The picture with the path of the message of Message path (none: the plain picture)."""
+        """The picture with the path of the message or signal of Path of (none: the plain picture)."""
         self._pic = None
         text = self.path_var.get().strip()
-        name = diagram.choose_message(self._message_index(), text) if text else ""
+        entry = diagram.choose_path(self._path_index(), text) if text else None
         hl = None
         lines: list[tuple[str, str]] = []
         if self._model is not None:
             try:
-                hl = diagram.highlight(self.cfg, self.rep, self.plan, name) if name else None
+                hl = diagram.highlight(self.cfg, self.rep, self.plan, entry.name, entry.kind) if entry else None
                 self._pic = diagram.layout(self._model, hl)
             except Exception as exc:    # shown in the log
                 self.log("[ERROR] Network diagram: " + _error_lines(exc)[0], "error")
         if hl is not None:
             lines = hl.lines()
         elif text and self.rep is not None:
-            hits = diagram.find_messages(self._message_index(), text)
-            lines = [(f"No message '{text}'." if not hits else
-                      f"{len(hits)} messages match '{text}': choose one in the list (▼).", ORANGE)]
+            hits = diagram.find_paths(self._path_index(), text)
+            lines = [(f"No message or signal '{text}'." if not hits else
+                      f"{len(hits)} messages / signals match '{text}': choose one in the list (▼).", ORANGE)]
         else:
-            lines = [("Message path: choose a message (name, CAN id or signal) to see where it goes in the new "
-                      "network.", GRAY)]
+            lines = [("Path of: choose a message (name, CAN id) or a signal to see where it goes in the new network.",
+                      GRAY)]
         t = self.path_text
         t.configure(state="normal")
         t.delete("1.0", "end")
@@ -607,9 +607,9 @@ class MigrationWindow:
             return
         folder = os.path.dirname(self.cfg.path) if self.cfg.path else ""
         stem = os.path.splitext(os.path.basename(self.cfg.path))[0] if self.cfg.path else "ZonalNetwork"
-        name = diagram.choose_message(self._message_index(), self.path_var.get())
-        if name:
-            stem += "_" + "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in name)
+        entry = diagram.choose_path(self._path_index(), self.path_var.get())
+        if entry is not None:
+            stem += "_" + "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in entry.name)
         p = filedialog.asksaveasfilename(parent=self.win, title="Network diagram", defaultextension=".svg",
                                          initialdir=folder or None, initialfile=f"{stem}_diagram.svg",
                                          filetypes=[("SVG picture (browser)", "*.svg")])
