@@ -425,6 +425,8 @@ class ZonalTest(unittest.TestCase):
             self.assertEqual(back.bus("BodyCAN", olds).ecu, "")
             back.set_role("ZoneA", "hpc")
             self.assertEqual((back.hpc(), back.eth("Central").role), ("ZoneA", "zonal"))
+            self.assertIsNone(back.cables)                                     # not set: no "cables" in the file
+            self.assertNotIn("cables", back.to_dict())
             if HAVE_OPENPYXL:
                 from ecucstudio.gateway.migration import report
                 out = report.write_xlsx(rep, os.path.join(tmp, "z.xlsx"), None, tobe.plan(cfg, rep), cfg)
@@ -434,6 +436,45 @@ class ZonalTest(unittest.TestCase):
                 wb.close()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class CableTest(unittest.TestCase):
+    """The Ethernet cables between the Ethernet nodes (config.py): by default a ring in their order."""
+
+    def cfg(self, *names):
+        cfg = MigrationConfig()
+        for n in names:
+            cfg.add_eth(n)
+        return cfg
+
+    def test_default_ring(self):
+        self.assertEqual(self.cfg("Hpc", "Z1", "Z2", "Z3").effective_cables(),
+                         [("Hpc", "Z1"), ("Z1", "Z2"), ("Z2", "Z3"), ("Z3", "Hpc")])
+        self.assertEqual(self.cfg("Hpc", "Z1").effective_cables(), [("Hpc", "Z1")])     # two nodes: one cable
+        self.assertEqual(self.cfg("Hpc").effective_cables(), [])
+
+    def test_set_cables(self):
+        cfg = self.cfg("Hpc", "Z1", "Z2", "Z3")
+        cfg.set_cable("Z1", "Z2", False)            # the default ring becomes the set cables first
+        cfg.set_cable("Z3", "Z1", True)
+        cfg.set_cable("Z2", "Z1", False)            # gone already: nothing
+        cfg.set_cable("Z1", "Z3", True)             # there already (the other way round): once
+        self.assertEqual(cfg.effective_cables(), [("Hpc", "Z1"), ("Z2", "Z3"), ("Z3", "Hpc"), ("Z3", "Z1")])
+        self.assertEqual(cfg.cabled_to("Z3"), ["Z2", "Hpc", "Z1"])
+        cfg.rename_eth("Z3", "Rear")
+        self.assertEqual(cfg.cabled_to("Rear"), ["Z2", "Hpc", "Z1"])
+        cfg.eth_speed = 100
+        back = MigrationConfig.from_dict(cfg.to_dict())
+        self.assertEqual((back.cables, back.eth_speed), (cfg.cables, 100))
+        back.remove_eth("Rear")
+        self.assertEqual(back.effective_cables(), [("Hpc", "Z1")])
+        self.assertEqual(MigrationConfig.from_dict({"cables": [["A", "B"], ["bad"]], "eth_speed": "x"}).cables,
+                         [["A", "B"]])
+
+    def test_speed_text(self):
+        from ecucstudio.gateway.migration.config import speed_text
+        self.assertEqual([speed_text(v) for v in (100, 1000, 2500, 10000)],
+                         ["100 Mbit/s", "1 Gbit/s", "2.5 Gbit/s", "10 Gbit/s"])
 
 
 @unittest.skipUnless(HAVE_CANTOOLS and HAVE_OPENPYXL, "cantools / openpyxl is not installed")
@@ -460,15 +501,95 @@ class DiagramTest(unittest.TestCase):
         self.assertEqual([(lk.a, lk.b, lk.ab, lk.ba) for lk in m.links],
                          [("Central", "ZoneA", 0, 3), ("Central", "ZoneB", 2, 2), ("ZoneA", "ZoneB", 2, 0)])
         self.assertEqual((m.ignored, m.no_place, m.old_lin), (["Inverter"], [], ["BodyLIN1"]))
+        # Ethernet cables: not set, a ring in the order of the Ethernet nodes
+        self.assertEqual([(c.a, c.b) for c in m.cables], [("Central", "ZoneA"), ("ZoneA", "ZoneB"),
+                                                          ("ZoneB", "Central")])
+        self.assertEqual((m.speed, m.cables_assumed, m.eth_problems), (1000, True, []))
+
+    def test_cable_problems(self):
+        from ecucstudio.gateway.migration import diagram
+        cfg, rep = zonal_config()
+        cfg.add_eth("ZoneC")
+        cfg.cables = [["Central", "ZoneA"], ["ZoneB", "ZoneC"]]
+        m = diagram.model(cfg, rep, tobe.plan(cfg, rep))
+        self.assertFalse(m.cables_assumed)
+        self.assertEqual(m.eth_problems, [
+            "Central → ZoneB: 2 message(s), but no chain of Ethernet cables connects them",
+            "ZoneA → ZoneB: 2 message(s), but no chain of Ethernet cables connects them",
+            "ZoneB → Central: 2 message(s), but no chain of Ethernet cables connects them"])
+        cfg.cables = [["Central", "ZoneA"], ["ZoneA", "ZoneB"]]
+        m = diagram.model(cfg, rep, tobe.plan(cfg, rep))
+        self.assertEqual(m.eth_problems, ["ZoneC: no Ethernet cable (2 Zonal network: double-click its Ethernet "
+                                          "cables)"])
+        texts = [s.text for s in diagram.layout(m).shapes if s.kind == "text"]
+        self.assertIn("Ethernet: " + m.eth_problems[0], texts)
+
+    def test_message_search(self):
+        from ecucstudio.gateway.migration import diagram
+        idx = diagram.message_index(self.rep)
+        self.assertEqual(diagram.find_messages(idx, "0x210"), ["SteerAngle"])         # CAN id
+        self.assertEqual(diagram.find_messages(idx, "braketemp"), ["BrakeInfo"])      # signal
+        self.assertEqual(diagram.find_messages(idx, "DoorState"), ["DoorState", "GwBodyInfo"])  # built from it
+        self.assertEqual(diagram.choose_message(idx, "doorstate"), "DoorState")       # exact name
+        self.assertEqual(diagram.choose_message(idx, "angle"), "SteerAngle")          # the only one found
+        self.assertEqual(diagram.choose_message(idx, "door"), "")                     # several: choose
+        self.assertEqual(diagram.choose_message(idx, "nothing"), "")
+
+    def test_message_path(self):
+        from ecucstudio.gateway.migration import diagram
+        hl = diagram.highlight(self.cfg, self.rep, self.plan, "SteerAngle")
+        self.assertEqual(len(hl.copies), 1)
+        c = hl.copies[0]
+        self.assertEqual(c.label, "0x210 SteerAngle from Steering @ Chassis_CAN")
+        self.assertEqual(c.tx, [("ZoneA", "Chassis_CAN", "Steering")])
+        self.assertEqual(c.rx, [("ZoneA", "Chassis_CAN", "Brake"), ("ZoneB", "ZoneB_Extra", "Telematics"),
+                                ("ZoneB", "BodyCAN", "LampCtl")])
+        self.assertEqual(c.arrows, [("ZoneA", "ZoneB"), ("ZoneA", "Central")])
+        self.assertEqual(c.trunks, [("ZoneA", "Chassis_CAN"), ("ZoneB", "ZoneB_Extra"), ("ZoneB", "BodyCAN")])
+        self.assertEqual(c.ecus["ZoneA"]["steps"], ["CAN→ETH from Chassis_CAN"])
+        self.assertEqual(c.ecus["ZoneB"]["steps"], ["ETH→CAN on ZoneB_Extra", "ETH→CAN on BodyCAN"])
+        self.assertEqual(c.ecus["Central"], {"tx": [], "steps": ["Com RX from ETH (ZoneA)"], "rx": ["CGW"]})
+        self.assertIn("Steering @ Chassis_CAN (ZoneA) → Brake @ Chassis_CAN (ZoneA): direct on Chassis_CAN", c.lines)
+        # a merged sender: its Ethernet node sends it (Com), one line per receiver
+        c = diagram.highlight(self.cfg, self.rep, self.plan, "DoorState").copies[0]
+        self.assertEqual((c.tx, c.ecus["ZoneB"]["tx"], c.arrows), ([], ["DoorCtl"], [("ZoneB", "Central")]))
+        self.assertIn("DoorCtl in ZoneB → Radio in Central: ZoneB: Com TX on ETH -> Central: Com RX", c.lines)
+        # a message the old gateway built from another one
+        c = diagram.highlight(self.cfg, self.rep, self.plan, "GwBodyInfo").copies[0]
+        self.assertTrue(c.label.startswith("GwBodyInfo: built by the old gateway from 0x300 DoorState"), c.label)
+        self.assertEqual(c.rx, [("ZoneB", "ZoneB_Extra", "Telematics")])
+        self.assertIsNone(diagram.highlight(self.cfg, self.rep, self.plan, "Nothing"))
+
+    def test_highlight_layout(self):
+        import xml.etree.ElementTree as ET
+        from ecucstudio.gateway.migration import diagram
+        pic = diagram.picture(self.cfg, self.rep, self.plan, None, {}, "SteerAngle")
+        color = diagram.C_PATH[0]
+        arrows = [s for s in pic.shapes if s.kind == "line" and s.arrow and s.key == diagram.PATH]
+        self.assertEqual(len(arrows), 2)                                       # ZoneA -> ZoneB, ZoneA -> Central
+        self.assertTrue(all(s.color == color for s in arrows))
+        node = {(s.key, s.kind): s for s in pic.shapes if s.key.startswith("N:")}
+        self.assertEqual(node[("N:ZoneA/Chassis_CAN/Steering", "rect")].fill, diagram.C_TX_FILL)   # sender
+        self.assertEqual(node[("N:ZoneB/BodyCAN/LampCtl", "rect")].fill, diagram.C_RX_FILL)        # receiver
+        self.assertNotEqual(node[("N:ZoneA/PowerCAN/Battery", "rect")].color, "#9e9e9e")           # faded
+        texts = [s.text for s in pic.shapes if s.kind == "text"]
+        for t in ("▶ CAN→ETH from Chassis_CAN", "▶ ETH→CAN on BodyCAN", "Path of SteerAngle:", "ZoneA → ZoneB"):
+            self.assertIn(t, texts)
+        svg = diagram.to_svg(pic)
+        ET.fromstring(svg)                                                     # well-formed SVG
+        self.assertIn(f'marker-end="url(#head{color[1:]})"', svg)
 
     def test_layout_and_svg(self):
         import xml.etree.ElementTree as ET
         from ecucstudio.gateway.migration import diagram
         pic = diagram.picture(self.cfg, self.rep, self.plan, None, {})
         texts = [s.text for s in pic.shapes if s.kind == "text"]
-        for t in ("Central", "ZoneA", "ZoneB", "PowerCAN", "LampCtl", "Telematics", "ZoneA → Central: 3",
-                  "Central → ZoneB: 2  ·  ZoneB → Central: 2", "old gateway: CGW"):
+        for t in ("Central", "ZoneA", "ZoneB", "PowerCAN", "LampCtl", "Telematics", "old gateway: CGW",
+                  "Ethernet cable (1 Gbit/s)"):
             self.assertIn(t, texts)
+        self.assertIn("ZoneA → Central: 3  ·  Central → ZoneB: 2  ·  ZoneB → Central: 2", " ".join(texts))
+        cables = [s for s in pic.shapes if s.key.startswith("C:")]
+        self.assertEqual(sorted(s.key for s in cables), ["C:Central|ZoneA", "C:ZoneA|ZoneB", "C:ZoneB|Central"])
         x = {s.text: s.xy[0] for s in pic.shapes if s.kind == "text" and s.size == 11}
         self.assertLess(x["ZoneA"], x["Central"])                              # the HPC in the middle
         self.assertLess(x["Central"], x["ZoneB"])

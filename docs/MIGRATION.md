@@ -9,7 +9,8 @@ việc:
 2. **Zonal network:** mô tả mạng mới: HPC và các zonal ECU, bus CAN nào thuộc ECU nào, mỗi node cũ đi đâu.
 3. **New paths:** mỗi cặp *node gửi → node nhận* của mạng cũ trở thành gì trong mạng mới, và mỗi ECU Ethernet phải
    làm gì.
-4. **Network diagram:** hình của mạng mới, để nhìn cả kiến trúc network trên xe một lượt (mục 3.1).
+4. **Network diagram:** hình của mạng mới, để nhìn cả kiến trúc network trên xe một lượt, và đường đi của một
+   message (mục 3.1).
 
 Sau đó **Generate files…** sinh file của mạng mới cho các zonal ECU: một DBC cho mỗi bus CAN, routing table mới và
 file network của cửa sổ CAN Gateway. Cửa sổ CAN Gateway (đã kiểm chứng với DaVinci) dùng các file đó để sinh file
@@ -84,6 +85,7 @@ Thêm vài quy tắc:
 | Bảng | Nội dung | Cách sửa |
 |---|---|---|
 | **Ethernet nodes** | HPC và các zonal ECU. Lần đầu tool lấy sẵn từ bảng node Ethernet của cửa sổ CAN Gateway (nếu có). | *Add…*/*Remove*. Double-click *Name* để đổi tên (mọi chỗ dùng tên đó đổi theo), double-click *Role* để chọn HPC / Zonal ECU (chỉ một HPC). HPC **không được sinh file**: nó chỉ là đầu bên kia trên Ethernet. |
+| **Ethernet cables to** (cột của *Ethernet nodes*) | Các node mà node này có cáp Ethernet (link vật lý) tới. Chưa đặt: tool coi là một **ring theo thứ tự các dòng** (dòng cuối nối lại dòng đầu; hai node: một cáp). Chỉ dùng cho hình của tab 4 (và để kiểm tra mọi cặp trao đổi message có đường cáp). | Double-click: tick / bỏ tick *Ethernet cable A – B* (cáp có hai đầu: sửa ở node nào cũng được), *Speed of every Ethernet cable* (100 Mbit/s … 10 Gbit/s, mặc định 1 Gbit/s, chung cho mọi cáp), *Default* để về lại ring theo thứ tự. Ví dụ ring HPC – ZoneA – ZoneC – ZoneB – HPC: ở ZoneA bỏ tick ZoneB, tick ZoneC; ở ZoneB tick HPC … |
 | **CAN buses of the new network** | Mặc định mỗi bus cũ thành một bus mới **cùng tên**, chưa thuộc ECU nào (đỏ). | Double-click *Ethernet node* để chọn zonal ECU (hoặc HPC, ví dụ bus chẩn đoán). *Add…* một bus chưa có (ví dụ một bus cũ bị tách đôi), *Remove* một bus cũ bị giải tán. Double-click *CAN bus* để đổi tên, *Made from old bus* để chọn bus cũ mà node của nó mặc định nằm trên bus này, *CAN FD* để chọn auto / CAN FD / classic, *Channel id* để nhập channel id của bus (`0x01`..`0xFF` hoặc 1..255; trống = không có). **Ctrl+V** trên bảng: dán bảng hai cột *tên bus* / *channel id* (copy từ Excel, có hoặc không dòng tiêu đề): mọi bus cùng tên nhận channel id đó và bảng được nhớ cho các file sau. |
 | **Channel id** (cột của *CAN buses of the new network*) | Giá trị bạn đã nhập cho bus cùng tên trước đó (nhớ trong cài đặt người dùng của EcucStudio, như bảng node Ethernet; tên không phân biệt hoa thường, `_`, `-`), không có thì `-`. | Khi một CAN ID có hai lần trên cùng một link Ethernet (ví dụ zonal ECU → HPC) mà khác layout (message khác, hoặc cùng message khác độ dài: không gộp 1:N được), hoặc cùng message từ hai bus CAN của một zonal ECU (bus dự phòng: ví dụ message phanh gửi trên hai bus, gateway cũ nhận cả hai, HPC cũng nhận cả hai và tự chọn bản còn tốt), mỗi PDU đó có header ID = `<reserved 0x00 (1 byte)><channel id (1 byte)><CAN ID (2 byte)>`, ví dụ channel 0x03, CAN ID 0x49A → `0x0003049A` (cửa sổ CAN Gateway tính, hai đầu link cùng giá trị). Com PDU trên Ethernet của node đã merge dùng channel id của bus mới làm từ bus cũ định nghĩa message đó. Mỗi bus một channel id riêng (trùng: cảnh báo khi Generate files). Nhập (hoặc dán bằng Ctrl+V) một lần cho các bus của bạn: lần sau tool tự điền theo tên bus. Tên bus thật không có sẵn trong tool (tên nội bộ không đưa vào mã nguồn). Đổi xong thì *Generate files…* lại. |
 | **Nodes of the old network** | Mọi node của các DBC cũ: bus cũ, số message gửi/nhận, **nơi mới**, Ethernet node. | Chọn một hay nhiều node (Ctrl/Shift+click), **right-click** (hoặc double-click): *Merged into* (phần mềm của node chạy trên Ethernet node đó), *On the CAN bus* (chuyển sang bus mới khác), *Ignore for now* (chưa chuyển đổi, chỉ liệt kê), *default*. |
@@ -142,10 +144,11 @@ Hình vẽ lại mỗi khi tab 2 / 3 đổi (vẽ khi mở tab):
   node cũ đã merge vào (*merged*, dài quá thì `… +n more`), số message ECU đó route (*gateway: CAN→ETH · ETH→CAN ·
   CAN→CAN*) và số message Com của nó (*Com: TX ETH · RX ETH · TX CAN · RX CAN*), như bảng *What each Ethernet node does*
   của tab 3.
-- **Đường Ethernet** phía trên các hộp: xanh dương liền = với HPC, xanh ngọc nét đứt = zonal ↔ zonal. Nhãn ghi số
-  message mỗi chiều (mỗi message một lần, theo *New paths* trường hợp *Ethernet*), ví dụ `ZoneA → Central: 3 ·
-  Central → ZoneA: 1`. Hình chỉ cho biết ai trao đổi với ai và bao nhiêu message; đường vật lý (star, ring, switch)
-  không có trong file migration nên không vẽ.
+- **Cáp Ethernet** (link vật lý, cột *Ethernet cables to* của tab 2; chưa đặt thì ring theo thứ tự, có dòng cam nhắc)
+  phía trên các hộp, xanh dương, tốc độ ghi trong chú thích. Số message giữa các Ethernet node (đầu-cuối, mỗi chiều,
+  mỗi message một lần theo *New paths* trường hợp *Ethernet*) ghi ở dòng dưới chú thích, ví dụ `ZoneA → Central: 3 ·
+  Central → ZoneA: 1`: trên ring, frame đi qua switch của các node nằm giữa, tool không mô hình switch (VLAN, FRER).
+  Node không có cáp, hay hai node trao đổi message mà không có chuỗi cáp nối nhau: dòng đỏ *Ethernet: …* cuối hình.
 - **Bus** dưới mỗi hộp: tên bus, loại (CAN cam / CAN FD tím / LIN xanh lá nét đứt), baud rate của bus cũ, channel id,
   bus cũ làm ra nó, số lỗi / cảnh báo của bus (đỏ / cam, chi tiết ở *bus checks* của tab 3). Các node treo trên đường
   bus; viền xanh đậm = node đến từ một bus cũ khác (hoặc bus không làm từ bus cũ nào). Một node trên hai bus (ví dụ bus
@@ -155,8 +158,25 @@ Hình vẽ lại mỗi khi tab 2 / 3 đổi (vẽ khi mở tab):
   các mạng LIN của gateway cũ trong routing table.
 - Cuối hình: node bị *Ignore*, node chưa có chỗ (đỏ).
 
+**Message path** (ô trên hình): gõ tên message, CAN ID (ví dụ `0x210`) hoặc tên signal, chọn trong danh sách (▼), Enter.
+Hình tô đường đi của message đó, phần còn lại mờ đi:
+
+- **node gửi** nền xanh lá, **node nhận** nền đỏ nhạt, viền và bus đi qua theo màu của đường;
+- đoạn trunk từ hộp ECU xuống bus mà ECU đó nhận / gửi message;
+- trong hộp ECU, dòng `▶` ghi việc ECU làm với message: `CAN→ETH from …`, `ETH→CAN on …`, `CAN→CAN …`, `Com TX on ETH`,
+  `Com RX from ETH (…)`, `signal gateway into …`, `TX (merged): node` / `RX (merged): node` cho node đã merge;
+- **mũi tên Ethernet** phía trên cáp: từ ECU gửi tới ECU nhận, **đầu-cuối** (frame thật đi trên cáp, switch của node ở
+  giữa chuyển tiếp: phần đó tool không vẽ);
+- message có nhiều bản (cùng tên từ nhiều bus, ví dụ bus dự phòng): mỗi bản một màu;
+- message gateway cũ ghép từ signal của message khác: tìm theo tên của nó, đường đi là của message nguồn tới các nơi
+  nhận message ghép.
+
+Khung dưới hình (và cuối file SVG): mỗi nơi nhận một dòng, như cột *New path* của tab 3, kể cả nơi nhận không vẽ được
+(NM không chuyển đổi, LIN *later*, *ignored*, lỗi). Escape hoặc xoá ô: về hình thường. *Save as SVG…* lưu hình đang
+xem (có đường đi thì tên file có tên message).
+
 Ctrl + lăn chuột: phóng to / thu nhỏ; kéo chuột: di chuyển; lăn chuột: cuộn dọc (Shift: ngang). Rê chuột lên một đường
-/ node: chi tiết hiện dưới hình (bus cũ của node, số message mỗi chiều của đường Ethernet). **Save as SVG…** lưu hình
+/ node: chi tiết hiện dưới hình (bus cũ của node, hai đầu và tốc độ của cáp Ethernet). **Save as SVG…** lưu hình
 thành file `.svg` (mở bằng trình duyệt, chèn vào tài liệu); *Generate files…* cũng ghi `ZonalNetwork_diagram.svg`.
 
 ## 4. Sinh file (Generate files…)
@@ -274,7 +294,7 @@ ECU đang chọn. Cài đặt message do tool sinh (đánh dấu `"migration": t
 
 *Save* lưu: các DBC, routing table, tên gateway, cột chọn tay (`columns`), `ethernet` (tên, role `hpc`/`zonal`),
 `can_buses` (tên, `ecu`, `old`, `fd`), `dropped` (bus cũ đã bỏ), `places` (node → `merge:<ECU>` / `bus:<bus>` /
-`ignore`).
+`ignore`), `cables` (cáp Ethernet `[[A, B], …]`; không có = ring theo thứ tự `ethernet`), `eth_speed` (Mbit/s).
 
 ## 7. Command line
 

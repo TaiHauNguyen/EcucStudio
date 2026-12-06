@@ -7,6 +7,9 @@ Step 2, the zonal network: the Ethernet nodes (one HPC, the zonal ECUs), the CAN
 by one Ethernet node, by default made from one old bus with the same name) and where every node of the old network
 goes (places): merged into an Ethernet node, on a CAN bus of the new network, or ignored for now. A node without a
 place stays on the new bus made from its old bus; an old gateway node is merged into the HPC.
+
+The Ethernet cables between the Ethernet nodes (physical links, one speed for all): by default a ring in the order of
+the Ethernet nodes; only the network picture (tab 4) uses them.
 """
 from __future__ import annotations
 
@@ -20,6 +23,11 @@ from . import asis
 KIND = "ecucstudio-migration"
 HPC, ZONAL = "hpc", "zonal"
 MERGE, BUS, IGNORE = "merge:", "bus:", "ignore"
+SPEEDS = (100, 1000, 2500, 5000, 10000)                    # Ethernet cable speeds offered, Mbit/s
+
+
+def speed_text(mbps: int) -> str:
+    return f"{mbps / 1000:g} Gbit/s" if mbps >= 1000 else f"{mbps:g} Mbit/s"
 
 
 def _channel(v) -> int | None:
@@ -58,6 +66,9 @@ class MigrationConfig:
     can_buses: list[NewBus] = field(default_factory=list)   # step 2: CAN buses of the new network
     dropped: list[str] = field(default_factory=list)        # old buses that get no new bus of the same name
     places: dict = field(default_factory=dict)              # old node -> "merge:ECU" | "bus:BUS" | "ignore"
+    cables: list | None = None                              # Ethernet cables [[a, b], ...]; None = a ring in the
+                                                            # order of the Ethernet nodes
+    eth_speed: int = 1000                                   # Mbit/s, every Ethernet cable
     path: str = field(default="", repr=False, compare=False)
 
     def _base(self) -> str:
@@ -105,6 +116,36 @@ class MigrationConfig:
         b = next((x for x in self.effective_buses(old_buses) if x.old == old or x.name == old), None)
         return self.channel_of(b, table) if b is not None else nodes.channel_for(table, old)
 
+    def effective_cables(self) -> list[tuple[str, str]]:
+        """The Ethernet cables: the ones set (between existing nodes, each once), else a ring in the order of the
+        Ethernet nodes (two nodes: one cable)."""
+        names = [e.name for e in self.ethernet]
+        if self.cables is None:
+            pairs = list(zip(names, names[1:])) + ([(names[-1], names[0])] if len(names) > 2 else [])
+        else:
+            pairs = [(str(c[0]), str(c[1])) for c in self.cables if len(c) == 2]
+        out, seen = [], set()
+        for a, b in pairs:
+            key = frozenset((a, b))
+            if a != b and a in names and b in names and key not in seen:
+                seen.add(key)
+                out.append((a, b))
+        return out
+
+    def cabled_to(self, name: str) -> list[str]:
+        """The Ethernet nodes that *name* has a cable to."""
+        return [b if a == name else a for a, b in self.effective_cables() if name in (a, b)]
+
+    def set_cable(self, a: str, b: str, on: bool):
+        """Lay or remove the cable a - b (the default ring becomes the set cables first)."""
+        now = [list(c) for c in self.effective_cables()]
+        there = any(frozenset(c) == frozenset((a, b)) for c in now)
+        if on and not there and a != b:
+            now.append([a, b])
+        elif not on:
+            now = [c for c in now if frozenset(c) != frozenset((a, b))]
+        self.cables = now
+
     def materialize(self, old_buses):
         """Keep the automatic buses as set ones (before the user changes one of them)."""
         self.can_buses = self.effective_buses(old_buses)
@@ -134,6 +175,8 @@ class MigrationConfig:
         for e in self.ethernet:
             if e.name == old:
                 e.name = new
+        if self.cables is not None:
+            self.cables = [[new if x == old else x for x in c] for c in self.cables]
         for b in self.can_buses:
             if b.ecu == old:
                 b.ecu = new
@@ -141,6 +184,8 @@ class MigrationConfig:
 
     def remove_eth(self, name: str):
         self.ethernet = [e for e in self.ethernet if e.name != name]
+        if self.cables is not None:
+            self.cables = [c for c in self.cables if name not in c]
         for b in self.can_buses:
             if b.ecu == name:
                 b.ecu = ""
@@ -173,10 +218,14 @@ class MigrationConfig:
     def to_dict(self) -> dict:
         base = self._base() if self.path else None
         rel = (lambda p: _rel(p, base) if p else p) if base else (lambda p: p)
-        return {"kind": KIND, "dbcs": [rel(p) for p in self.dbc_paths()], "table": rel(self.table_path()),
-                "gateways": list(self.gateways), "columns": dict(sorted(self.columns.items())),
-                "ethernet": [asdict(e) for e in self.ethernet], "can_buses": [asdict(b) for b in self.can_buses],
-                "dropped": list(self.dropped), "places": dict(sorted(self.places.items()))}
+        d = {"kind": KIND, "dbcs": [rel(p) for p in self.dbc_paths()], "table": rel(self.table_path()),
+             "gateways": list(self.gateways), "columns": dict(sorted(self.columns.items())),
+             "ethernet": [asdict(e) for e in self.ethernet], "can_buses": [asdict(b) for b in self.can_buses],
+             "dropped": list(self.dropped), "places": dict(sorted(self.places.items()))}
+        if self.cables is not None:
+            d["cables"] = [list(c) for c in self.cables]
+        d["eth_speed"] = self.eth_speed
+        return d
 
     @classmethod
     def from_dict(cls, d: dict, path: str = "") -> "MigrationConfig":
@@ -192,6 +241,16 @@ class MigrationConfig:
                 buses.append(NewBus(name, str(b.get("ecu") or "").strip(), str(b.get("old") or "").strip(),
                                     None if fd is None else bool(fd),
                                     _channel(ch)))
+        cables = d.get("cables")
+        if isinstance(cables, list):
+            cables = [[str(c[0]).strip(), str(c[1]).strip()] for c in cables
+                      if isinstance(c, (list, tuple)) and len(c) == 2 and str(c[0]).strip() and str(c[1]).strip()]
+        else:
+            cables = None
+        try:
+            speed = int(d.get("eth_speed") or 1000)
+        except (TypeError, ValueError):
+            speed = 1000
         places = {}
         for k, v in (d.get("places") or {}).items():
             v = str(v).strip()
@@ -202,7 +261,7 @@ class MigrationConfig:
                    columns={str(k).strip(): str(v).strip() for k, v in (d.get("columns") or {}).items()
                             if str(k).strip() and str(v).strip()},
                    ethernet=eth, can_buses=buses, dropped=[str(x) for x in d.get("dropped") or []],
-                   places=places, path=path)
+                   places=places, cables=cables, eth_speed=speed if speed > 0 else 1000, path=path)
 
     @classmethod
     def load(cls, path: str) -> "MigrationConfig":

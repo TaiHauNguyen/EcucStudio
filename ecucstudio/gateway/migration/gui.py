@@ -3,14 +3,16 @@
     1 Old network     the DBC files of the old network (one per bus; double-click Table column to choose the routing
                       table column of a bus), the routing table of the old gateway, the gateway node name(s) (empty =
                       guessed) and every message: where it starts, the gateway routes, where it ends
-    2 Zonal network   the Ethernet nodes (HPC + zonal ECUs), the CAN buses of the new network (by default one per old
-                      bus, same name: choose its Ethernet node) and where every old node goes (right-click: merged
-                      into an Ethernet node, on another CAN bus, ignored)
+    2 Zonal network   the Ethernet nodes (HPC + zonal ECUs) and the Ethernet cables between them (default: a ring in
+                      their order), the CAN buses of the new network (by default one per old bus, same name: choose
+                      its Ethernet node) and where every old node goes (right-click: merged into an Ethernet node, on
+                      another CAN bus, ignored)
     3 New paths       what every sender -> receiver pair becomes (Ethernet, CAN->CAN, Com in the same ECU, direct,
                       internal …), what each Ethernet node does, the checks of the new CAN buses
     4 Network diagram a picture of the new network (diagram.py): the HPC and the zonal ECUs with their merged nodes,
-                      the Ethernet connections with the number of messages each way, the CAN / LIN buses of each ECU
-                      with their nodes; Ctrl + wheel zooms, drag moves; Save as SVG…
+                      the Ethernet cables, the CAN / LIN buses of each ECU with their nodes; Message path: the path of
+                      one message highlighted (sender, buses, what each Ethernet node does, receivers); Ctrl + wheel
+                      zooms, drag moves; Save as SVG…
 
 The old network is read again after a change of step 1 (in the background); step 2 changes only plan the new paths
 again. Excel report…: every table as an .xlsx file. Generate files…: the DBC file of every CAN bus of the zonal
@@ -31,7 +33,7 @@ from ...gui.widgets import FilterEntry
 from .. import nodes as eth_nodes
 from ..ethdb.gui import _edit_cell, _error_lines, _settings, _tree
 from . import asis, diagram, generate, report, tobe
-from .config import BUS, HPC, IGNORE, MERGE, ZONAL, MigrationConfig
+from .config import BUS, HPC, IGNORE, MERGE, SPEEDS, ZONAL, MigrationConfig, speed_text
 
 TITLE = "Zonal Migration"
 SETTINGS_KEY = "migration_file"
@@ -332,8 +334,10 @@ class MigrationWindow:
         bar.pack(fill="x")
         ttk.Button(bar, text="Add…", command=self.add_eth).pack(side="left")
         ttk.Button(bar, text="Remove", command=self.remove_eth).pack(side="left", padx=4)
-        ttk.Label(bar, text="Double-click: rename / HPC or zonal", foreground=GRAY).pack(side="left", padx=6)
+        ttk.Label(bar, text="Double-click: rename / role / Ethernet cables (default: a ring)",
+                  foreground=GRAY).pack(side="left", padx=6)
         f, self.eth_tv = _table(ef, (("name", "Name", 100, False), ("role", "Role", 120, False),
+                                    ("cables", "Ethernet cables to", 130, False),
                                     ("buses", "CAN buses", 160, True), ("merged", "Merged nodes", 160, True)),
                                height=5)
         f.pack(fill="x", pady=(4, 0))
@@ -443,14 +447,26 @@ class MigrationWindow:
         self._zoom = 1.0
         self._tips: dict = {}
         self._net_cache: tuple = (None, None)
+        self._model: diagram.Model | None = None
+        self._index: tuple = (None, [])
         bar = ttk.Frame(page)
         bar.pack(fill="x")
-        ttk.Label(bar, text="The new network as planned in 2 and 3 (LIN buses: from the network file of Generate "
-                            "files…). Ctrl + wheel: zoom, drag: move, point at a line / node: details.",
-                  foreground=GRAY).pack(side="left")
         ttk.Button(bar, text="Save as SVG…", command=self.save_diagram).pack(side="right")
-        f = ttk.Frame(page)
-        f.pack(fill="both", expand=True, pady=(4, 0))
+        ttk.Label(bar, text="Message path:").pack(side="left")
+        self.path_var = tk.StringVar()
+        cb = self.path_cb = ttk.Combobox(bar, textvariable=self.path_var, width=34, postcommand=self._path_values)
+        cb.pack(side="left", padx=(4, 8))
+        cb.bind("<<ComboboxSelected>>", lambda _e: self.show_path())
+        cb.bind("<Return>", lambda _e: self.show_path())
+        cb.bind("<Escape>", lambda _e: (self.path_var.set(""), self.show_path()))
+        cb.bind("<KeyRelease>", self._path_typed)
+        ttk.Label(bar, text="name, CAN id or signal (▼: the list).   Ctrl + wheel: zoom · drag: move · point at a "
+                            "line / node: details · LIN buses: from the network file of Generate files…",
+                  foreground=GRAY).pack(side="left", fill="x", expand=True)
+        pv = ttk.PanedWindow(page, orient="vertical")
+        pv.pack(fill="both", expand=True, pady=(4, 0))
+        f = ttk.Frame(pv)
+        pv.add(f, weight=5)
         c = self.canvas = tk.Canvas(f, background="#ffffff", highlightthickness=0)
         xs = ttk.Scrollbar(f, orient="horizontal", command=c.xview)
         ys = ttk.Scrollbar(f, orient="vertical", command=c.yview)
@@ -460,8 +476,16 @@ class MigrationWindow:
         xs.grid(row=1, column=0, sticky="ew")
         f.rowconfigure(0, weight=1)
         f.columnconfigure(0, weight=1)
-        self.diagram_tip = ttk.Label(page, text="", foreground="#555555")
-        self.diagram_tip.pack(fill="x", pady=(2, 0))
+        self.diagram_tip = ttk.Label(f, text="", foreground="#555555")
+        self.diagram_tip.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+        pf = ttk.Frame(pv)
+        pv.add(pf, weight=1)
+        self.path_text = tk.Text(pf, height=5, wrap="none", relief="flat", font=("Segoe UI", 9),
+                                 background=self.win.cget("background"), state="disabled")
+        ps = ttk.Scrollbar(pf, orient="vertical", command=self.path_text.yview)
+        self.path_text.configure(yscrollcommand=ps.set)
+        self.path_text.pack(side="left", fill="both", expand=True)
+        ps.pack(side="right", fill="y")
         c.bind("<ButtonPress-1>", lambda e: c.scan_mark(e.x, e.y))
         c.bind("<B1-Motion>", lambda e: c.scan_dragto(e.x, e.y, gain=1))
         c.bind("<MouseWheel>", self._diagram_wheel)
@@ -495,12 +519,61 @@ class MigrationWindow:
         """Draw the picture of the new network when page 4 is shown (else at the next visit)."""
         if self.nb.select() != str(self.diagram_page):
             return
-        self._pic = None
+        self._model = None
         if self.rep is not None and self.plan is not None and self.cfg.ethernet:
             try:
-                self._pic = diagram.picture(self.cfg, self.rep, self.plan, self._network(), self._channels())
+                self._model = diagram.model(self.cfg, self.rep, self.plan, self._network(), self._channels())
             except Exception as exc:    # shown in the log
                 self.log("[ERROR] Network diagram: " + _error_lines(exc)[0], "error")
+        self.show_path()
+
+    def _message_index(self) -> list:
+        """Message names to search (name, CAN id, sender, signals), kept per report."""
+        if self._index[0] is not self.rep:
+            self._index = (self.rep, diagram.message_index(self.rep) if self.rep is not None else [])
+        return self._index[1]
+
+    def _path_values(self):
+        names = diagram.find_messages(self._message_index(), self.path_var.get())
+        self.path_cb.configure(values=names[:500])
+
+    def _path_typed(self, e):
+        if e.keysym in ("Return", "Escape", "Up", "Down", "Left", "Right", "Tab"):
+            return
+        self._path_values()
+        if not self.path_var.get().strip():
+            self.show_path()
+
+    def show_path(self):
+        """The picture with the path of the message of Message path (none: the plain picture)."""
+        self._pic = None
+        text = self.path_var.get().strip()
+        name = diagram.choose_message(self._message_index(), text) if text else ""
+        hl = None
+        lines: list[tuple[str, str]] = []
+        if self._model is not None:
+            try:
+                hl = diagram.highlight(self.cfg, self.rep, self.plan, name) if name else None
+                self._pic = diagram.layout(self._model, hl)
+            except Exception as exc:    # shown in the log
+                self.log("[ERROR] Network diagram: " + _error_lines(exc)[0], "error")
+        if hl is not None:
+            lines = hl.lines()
+        elif text and self.rep is not None:
+            hits = diagram.find_messages(self._message_index(), text)
+            lines = [(f"No message '{text}'." if not hits else
+                      f"{len(hits)} messages match '{text}': choose one in the list (▼).", ORANGE)]
+        else:
+            lines = [("Message path: choose a message (name, CAN id or signal) to see where it goes in the new "
+                      "network.", GRAY)]
+        t = self.path_text
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        for k, (line, color) in enumerate(lines):
+            tag = f"c{color}"
+            t.tag_configure(tag, foreground=color, font=("Segoe UI", 9, "normal" if line.startswith(" ") else "bold"))
+            t.insert("end", line + ("\n" if k < len(lines) - 1 else ""), tag)
+        t.configure(state="disabled")
         self._draw_diagram()
 
     def _draw_diagram(self):
@@ -518,7 +591,9 @@ class MigrationWindow:
             if s.kind == "rect":
                 i = c.create_rectangle(*xy, fill=s.fill or "", outline=s.color, width=max(1, s.width * z))
             elif s.kind == "line":
-                i = c.create_line(*xy, fill=s.color, width=max(1, s.width * z), dash=(6, 4) if s.dash else ())
+                w = max(1, s.width * z)
+                i = c.create_line(*xy, fill=s.color, width=w, dash=(6, 4) if s.dash else (),
+                                  arrow="last" if s.arrow else "none", arrowshape=(4 * w, 4 * w, 1.6 * w))
             else:
                 i = c.create_text(*xy, text=s.text, fill=s.color, anchor=anchors[s.anchor],
                                   font=("Segoe UI", max(5, round(s.size * z)), "bold" if s.bold else "normal"))
@@ -532,6 +607,9 @@ class MigrationWindow:
             return
         folder = os.path.dirname(self.cfg.path) if self.cfg.path else ""
         stem = os.path.splitext(os.path.basename(self.cfg.path))[0] if self.cfg.path else "ZonalNetwork"
+        name = diagram.choose_message(self._message_index(), self.path_var.get())
+        if name:
+            stem += "_" + "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in name)
         p = filedialog.asksaveasfilename(parent=self.win, title="Network diagram", defaultextension=".svg",
                                          initialdir=folder or None, initialfile=f"{stem}_diagram.svg",
                                          filetypes=[("SVG picture (browser)", "*.svg")])
@@ -731,6 +809,9 @@ class MigrationWindow:
         if not item:
             return
         name = self.eth_tv.set(item, "name")
+        if self.eth_tv.identify_column(event.x) == "#3":
+            self._cable_menu(event, name)
+            return
         if self.eth_tv.identify_column(event.x) == "#2":
             cur = "HPC" if self.cfg.eth(name).role == HPC else "Zonal ECU"
 
@@ -745,6 +826,39 @@ class MigrationWindow:
                 self.cfg.rename_eth(name, text)
                 self.zonal_changed()
         _edit_cell(self.eth_tv, item, "#1", name, renamed)
+
+    def _cable_menu(self, event, name):
+        """Ethernet cables of node *name* (check = a cable to that node) and the speed of every cable."""
+        m = tk.Menu(self.eth_tv, tearoff=False)
+        now = set(self.cfg.cabled_to(name))
+        self._menu_vars = []
+
+        def cable(other, var):
+            self.cfg.set_cable(name, other, var.get())
+            self.zonal_changed()
+        for e in self.cfg.ethernet:
+            if e.name != name:
+                v = tk.BooleanVar(value=e.name in now)
+                self._menu_vars.append(v)
+                m.add_checkbutton(label=f"Ethernet cable {name} – {e.name}", variable=v,
+                                  command=lambda o=e.name, v=v: cable(o, v))
+        m.add_separator()
+        sub = tk.Menu(m, tearoff=False)
+        sv = tk.IntVar(value=self.cfg.eth_speed)
+        self._menu_vars.append(sv)
+
+        def speed(v):
+            self.cfg.eth_speed = v
+            self.zonal_changed()
+        for v in SPEEDS:
+            sub.add_radiobutton(label=speed_text(v), variable=sv, value=v, command=lambda v=v: speed(v))
+        m.add_cascade(label=f"Speed of every Ethernet cable: {speed_text(self.cfg.eth_speed)}", menu=sub)
+        if self.cfg.cables is not None:
+            def ring():
+                self.cfg.cables = None
+                self.zonal_changed()
+            m.add_command(label="Default: a ring in the order of the Ethernet nodes", command=ring)
+        m.tk_popup(event.x_root, event.y_root)
 
     def add_bus(self):
         olds = self._olds()
@@ -1103,6 +1217,7 @@ class MigrationWindow:
                 merged[s.name] = s.merged
         for e in self.cfg.ethernet:
             tv.insert("", "end", values=(e.name, "HPC (not generated)" if e.role == HPC else "zonal ECU",
+                                         ", ".join(self.cfg.cabled_to(e.name)) or "-",
                                          ", ".join(b.name for b in buses if b.ecu == e.name),
                                          ", ".join(merged.get(e.name, []))), tags=("hpc",) if e.role == HPC else ())
         tv = self.can_tv
