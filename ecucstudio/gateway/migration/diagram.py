@@ -193,7 +193,10 @@ class Picture:
 
 
 def text_w(text: str, size: int = 9, bold: bool = False) -> float:
-    return len(text) * CHAR_W * size / 9 * (1.12 if bold else 1.0)
+    """Estimated width of *text* in pixels (capitals and digits are wider, i, l, punctuation narrower)."""
+    units = sum(1.3 if c.isupper() or c in "MW_" else 0.55 if c in "ilj.,:;'|!" else 1.05 if c.isdigit() else 1.0
+                for c in text)
+    return units * CHAR_W * size / 9 * (1.1 if bold else 1.0)
 
 
 def _wrap(items: list[str], width: float, first: str = "") -> list[str]:
@@ -363,12 +366,12 @@ def _buses(add, d: DEcu, x0: float, y_box: float) -> float:
             info += f" · {b.warnings} warning(s)"
         add(Shape("text", (bx + text_w(b.name, 10, True) + 12, y), info, size=8,
                   color=C_RED if b.problems else C_ORANGE if b.warnings else C_GRAY))
-        rows, cur, cx = [], [], x0 + 34
+        rows, cur, cx = [], [], x0 + 40
         for nd in b.nodes:
             w = text_w(nd.name) + 14
             if cur and cx + w > right - 4:
                 rows.append(cur)
-                cur, cx = [], x0 + 34
+                cur, cx = [], x0 + 40
             cur.append((nd, cx, w))
             cx += w + NODE_GAP
         if cur:
