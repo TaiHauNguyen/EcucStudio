@@ -148,6 +148,23 @@ class NetworkTest(unittest.TestCase):
                          [lineth.LinInput(os.path.abspath(BODY)), lineth.LinInput(os.path.abspath(REAR), "RearLIN", 1)])
         self.assertEqual(back.ecu("ZoneB").lin, [])
 
+    def test_channel_numbers(self):
+        """A LIN bus without channel id gets the next free one of its ECU (01, 02, 03 ...); kept in the file."""
+        from ecucstudio.gateway import zonal
+        from ecucstudio.gateway.topology.config import EcuNode, TopologyConfig
+        self.assertEqual(lineth.channel_numbers([0, 0, 0]), [(1, True), (2, True), (3, True)])
+        self.assertEqual(lineth.channel_numbers([0, 1, 0]), [(2, True), (1, False), (3, True)])
+        t = TopologyConfig()
+        t.ecus += [EcuNode(name="ZoneA", lin=[{"ldf": "a.ldf"}, {"ldf": "b.ldf", "channel": 1}]),
+                   EcuNode(name="ZoneB", lin=[{"ldf": "c.ldf", "channel": 2}])]
+        self.assertEqual(zonal.number_lin_channels(t), ["ZoneA: a.ldf 0x02"])
+        self.assertEqual([x["channel"] for x in t.ecu("ZoneA").lin], [2, 1])
+        self.assertEqual(zonal.number_lin_channels(t), [])                     # once
+        zonal.move_ldf(t, "ZoneA", 0, "ZoneB")                                 # 0x02 is taken there: numbered again
+        self.assertEqual([x["channel"] for x in t.ecu("ZoneB").lin], [2, 1])
+        zonal.move_ldf(t, "ZoneA", 0, "ZoneB")                                 # 0x01 taken too
+        self.assertEqual([x["channel"] for x in t.ecu("ZoneB").lin], [2, 1, 3])
+
     def test_com_pdus(self):
         from ecucstudio.gateway import ethcom, zonal
         from ecucstudio.gateway.planner import APP
@@ -157,22 +174,27 @@ class NetworkTest(unittest.TestCase):
         tp = make_topology_plan(self.cfg)
         self.assertEqual(tp.errors, [])
         cache = {}
+        lin = self.cfg.ecu("ZoneA").lin
+        # 0x21 on both LIN buses with one channel id set by the user: one header id twice on ZoneA -> Central
+        lin[0]["channel"] = lin[1]["channel"] = 3
         cp = ethcom.make_com_plan(self.cfg, tp, "ZoneA", cache)
-        # 0x21 on both LIN buses, both channel 0: one header id twice on ZoneA -> Central
-        self.assertTrue(any("0x01000021 twice" in e and "channel ids" in e for e in cp.errors), cp.errors)
-        self.cfg.ecu("ZoneA").lin[1]["channel"] = 1
+        self.assertTrue(any("0x01030021 twice" in e and "channel ids" in e for e in cp.errors), cp.errors)
+        # without channel ids: numbered 01, 02 in the order of the ECU's LIN buses
+        for x in lin:
+            x.pop("channel")
+        self.assertEqual([(i.channel, i.auto_channel) for i in lineth.inputs(self.cfg, "ZoneA")], [(1, True), (2, True)])
         cp = ethcom.make_com_plan(self.cfg, tp, "ZoneA", cache)
         self.assertEqual(cp.errors, [])
         self.assertTrue(any("Sensor_Data: between slaves" in i for i in cp.infos), cp.infos)
         rows = {(r.direction, r.name): r for r in cp.rows}
         self.assertEqual({k: (hex(r.header_id), r.peers) for k, r in rows.items()},
-                         {("RX", "ZoneA_Cmd"): ("0x1000010", ["Central"]), ("TX", "Mirror_Status"): ("0x1000021", ["Central"]),
-                          ("TX", "Seat_Status"): ("0x1000022", ["Central"]), ("TX", "Window_Status"): ("0x1010021", ["Central"]),
-                          ("RX", "Window_Cmd"): ("0x1010011", ["Central"])})
+                         {("RX", "ZoneA_Cmd"): ("0x1010010", ["Central"]), ("TX", "Mirror_Status"): ("0x1010021", ["Central"]),
+                          ("TX", "Seat_Status"): ("0x1010022", ["Central"]), ("TX", "Window_Status"): ("0x1020021", ["Central"]),
+                          ("RX", "Window_Cmd"): ("0x1020011", ["Central"])})
         shown = {(row[2], row[4]): row for row in ethcom.row_values(cp)}
         row = shown["Com TX (ETH)", "Mirror_Status"]
         self.assertEqual((row[0], row[3], row[5], row[14]), (APP, "BodyLIN (LIN)", "0x21",
-                                                             "LIN: type 0x01, channel 0x00, frame id 0x21"))
+                                                             "LIN: type 0x01, channel 0x01, frame id 0x21"))
         self.assertIn("cyclic 50 ms (schedule table Normal)", row[15])
         # the LDF import of ZoneA has the SYSTEM-SIGNALs (shared), not the Ethernet PDUs
         self.assertIn("/Signal/MirrorTemp", cp.external)
@@ -188,7 +210,7 @@ class NetworkTest(unittest.TestCase):
         self.assertNotIn("<SYSTEM-SIGNAL>", x)                         # referenced: the LDF import's
         self.assertIn('<SYSTEM-SIGNAL-REF DEST="SYSTEM-SIGNAL">/Signal/MirrorTemp</SYSTEM-SIGNAL-REF>', x)
         self.assertEqual(sorted(int(v) for v in re.findall(r"<HEADER-ID>(\d+)</HEADER-ID>", x) if int(v) >> 24),
-                         [0x01000010, 0x01000021, 0x01000022, 0x01010011, 0x01010021])
+                         [0x01010010, 0x01010021, 0x01010022, 0x01020011, 0x01020021])
         self.assertIn("<VALUE>0.05</VALUE>", x)                         # Mirror_Status: cyclic 50 ms
 
     def test_converter_arxml_reads_like_the_ldf(self):

@@ -222,6 +222,20 @@ def lin_rows(t: TopologyConfig) -> list[tuple[str, int, dict]]:
     return [(e.name, i, x) for e in t.ecus for i, x in enumerate(e.lin or [])]
 
 
+def number_lin_channels(t: TopologyConfig) -> list[str]:
+    """Give every LIN bus without LIN channel id the next free one of its ECU (01, 02, 03 ...; lineth.channel_numbers)
+    and keep it in the entry. Returns 'ECU: file 0x01' texts of the ones numbered."""
+    from . import lineth
+    out = []
+    for e in t.ecus:
+        entries = [x for x in e.lin or [] if isinstance(x, dict)]
+        for x, inp in zip(entries, lineth.inputs(t, e.name)):
+            if inp.auto_channel and inp.channel:
+                x["channel"] = inp.channel
+                out.append(f"{e.name}: {lineth.file_label(inp)} 0x{inp.channel:02X}")
+    return out
+
+
 def _norm(s: str) -> str:
     return "".join(c for c in (s or "").lower() if c.isalnum())
 
@@ -240,6 +254,7 @@ def add_ldf(t: TopologyConfig, path: str, ecu: str) -> dict | None:
         return None
     entry = {"ldf": os.path.abspath(path)}
     e.lin.append(entry)
+    number_lin_channels(t)
     return entry
 
 
@@ -248,7 +263,11 @@ def move_ldf(t: TopologyConfig, ecu: str, index: int, new_ecu: str) -> tuple[str
     e, n = t.ecu(ecu), t.ecu(new_ecu)
     if e is None or n is None or e is n or not 0 <= index < len(e.lin):
         return ecu, index
-    n.lin.append(e.lin.pop(index))
+    entry = e.lin.pop(index)
+    if entry.get("channel") in [x.get("channel") for x in n.lin]:
+        entry.pop("channel", None)                  # taken in the other ECU: numbered again
+    n.lin.append(entry)
+    number_lin_channels(t)
     return new_ecu, len(n.lin) - 1
 
 

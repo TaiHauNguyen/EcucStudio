@@ -47,10 +47,11 @@ class LinInput:
     """A LIN bus of an ECU (EcuNode.lin entry)."""
     ldf: str = ""                   # the LIN database: LDF or ARXML file
     name: str = ""                  # bus name ('' = from the LDF: channel name, else file name; ARXML: the cluster's)
-    channel: int = 0                # LIN channel id of the header id
+    channel: int = 0                # LIN channel id of the header id (0 = automatic: inputs() numbers them 01, 02 ...)
     master: str = ""                # node of the LDF that is the ECU ('' = the LDF's master)
     disabled: list[str] = field(default_factory=list)       # frames not put on Ethernet
     cluster: str = ""               # ARXML: the LIN-CLUSTER ('' = the first of the file)
+    auto_channel: bool = False      # the channel id was numbered by inputs() (not in the file)
 
     @classmethod
     def from_dict(cls, d: dict) -> "LinInput":
@@ -67,7 +68,7 @@ class LinInput:
             d["cluster"] = self.cluster
         if self.name:
             d["name"] = self.name
-        if self.channel:
+        if self.channel and not self.auto_channel:
             d["channel"] = self.channel
         if self.master:
             d["master"] = self.master
@@ -77,8 +78,32 @@ class LinInput:
 
 
 def inputs(t, ecu: str) -> list[LinInput]:
+    """The LIN buses of ECU *ecu*; a bus without channel id gets the next free one (channel_numbers)."""
     node = t.ecu(ecu) if t is not None else None
-    return [LinInput.from_dict(x) for x in (getattr(node, "lin", None) or []) if isinstance(x, dict)]
+    out = [LinInput.from_dict(x) for x in (getattr(node, "lin", None) or []) if isinstance(x, dict)]
+    for inp, (ch, auto) in zip(out, channel_numbers([x.channel for x in out])):
+        inp.channel, inp.auto_channel = ch, auto
+    return out
+
+
+def channel_numbers(channels: list[int]) -> list[tuple[int, bool]]:
+    """(channel id, numbered) of the LIN buses of one ECU in their order: a channel id set by the user (1..255) stays,
+    a bus without one (0) gets the next free id from 0x01 on (01, 02, 03 ...): every LIN bus of the ECU has its own
+    header ids <0x01><channel><frame id>."""
+    used = {c for c in channels if c}
+    out, nxt = [], 1
+    for c in channels:
+        if c:
+            out.append((c, False))
+            continue
+        while nxt in used:
+            nxt += 1
+        if nxt > 0xFF:
+            out.append((0, True))
+            continue
+        used.add(nxt)
+        out.append((nxt, True))
+    return out
 
 
 def load(inp: LinInput) -> ldfread.LinDatabase:

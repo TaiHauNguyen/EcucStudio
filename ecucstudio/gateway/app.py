@@ -182,10 +182,10 @@ class LinEditDialog(tk.Toplevel):
         ttk.Label(f, text=f"empty = {lineth.bus_name(lineth.LinInput(inp.ldf), db)} (PDUs <frame>_o<bus>_Eth)",
                   foreground="#666666").grid(row=2, column=1, sticky="w")
         ttk.Label(f, text="LIN channel id:").grid(row=3, column=0, sticky="w", pady=3)
-        self.v_channel = tk.StringVar(value=f"0x{inp.channel:02X}")
+        self.v_channel = tk.StringVar(value=f"0x{inp.channel:02X}" if inp.channel else "")
         ttk.Entry(f, textvariable=self.v_channel, width=8).grid(row=3, column=1, sticky="w")
-        ttk.Label(f, text="header id 0x01 <channel id> <frame id, 2 bytes>", foreground="#666666").grid(
-            row=4, column=1, sticky="w")
+        ttk.Label(f, text="header id 0x01 <channel id> <frame id, 2 bytes>; empty = the next free one of the ECU "
+                          "(01, 02, 03 …)", foreground="#666666").grid(row=4, column=1, sticky="w")
         nodes_ = ([db.master] + list(db.slaves)) if db is not None else []
         ttk.Label(f, text="The ECU is node:").grid(row=5, column=0, sticky="w", pady=3)
         self.v_master = tk.StringVar(value=inp.master or (db.master if db is not None else ""))
@@ -204,7 +204,7 @@ class LinEditDialog(tk.Toplevel):
     def ok(self):
         ch = nodes.parse_channel(self.v_channel.get())
         if self.v_channel.get().strip() not in ("", "0", "0x0", "0x00", "00") and ch is None:
-            messagebox.showerror("LIN bus", "LIN channel id: 0x00..0xFF", parent=self)
+            messagebox.showerror("LIN bus", "LIN channel id: 0x01..0xFF (empty: automatic)", parent=self)
             return
         master = self.v_master.get()
         self.result = (self.v_ecu.get(), self.v_name.get().strip(), ch or 0,
@@ -503,6 +503,9 @@ class GatewayApp:
             per_ecu.setdefault(ecu or "no ECU", []).append(zonal.bus_name(b, db))
         for ecu, k, entry in zonal.lin_rows(self.cfg):
             inp = lineth.LinInput.from_dict(entry)
+            eff = lineth.inputs(self.cfg, ecu)
+            if k < len(eff):
+                inp.channel = eff[k].channel
             db = self._ldf(inp)
             name = lineth.bus_name(inp, db)
             master = inp.master or (db.master if db is not None else "?")
@@ -1329,6 +1332,7 @@ class GatewayApp:
         """Something changed: refresh every page."""
         if store:
             self.store()
+        zonal.number_lin_channels(self.cfg)     # every LIN bus of an ECU its own channel id (01, 02 ...)
         problem = self.read_table()
         self.fill_nodes()
         self.fill_buses()

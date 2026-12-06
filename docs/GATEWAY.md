@@ -96,10 +96,13 @@ Tool tạo các PDU Ethernet đó trong file gateway của ECU, trên socket c�
   `<ECU>_o<bus>_Eth_Tx / _Rx`. SYSTEM-SIGNAL, compu method, base type dùng chung với import LDF (không chép lại).
   Init value của byte array trong LDF đọc như bộ convert của Vector (`{1, 2}` → `0x0102`), để giống Com signal LIN.
 - **Header id** (4 byte): `<type: 0x00 CAN, 0x01 LIN> <LIN channel id> <frame id (2 byte)>`, ví dụ channel 0x02,
-  frame 0x2B → `0x0102002B`. Channel id mặc định 0x00. Hai bus LIN của một ECU có frame cùng id thì phải đặt channel
-  id khác nhau, nếu không tool báo lỗi trùng header id.
+  frame 0x2B → `0x0102002B`. **Channel id tự đánh số** theo từng ECU: bus LIN chưa có channel id nhận số trống kế
+  tiếp từ 0x01 theo thứ tự các bus LIN của ECU (0x01, 0x02, 0x03 …; số đã đặt tay được giữ và bỏ qua khi đánh số), và
+  số đó được ghi vào file mạng. Nhờ vậy các bus LIN của một ECU (frame id LIN chỉ 0x00..0x3F nên hay trùng) không bao
+  giờ trùng header id. Đặt tay hai bus cùng channel id mà có frame cùng id thì tool báo lỗi trùng header id. Chuyển một
+  bus LIN sang ECU khác mà channel id đã có ở ECU đó: đánh số lại.
 - Trang 2: double-click dòng LIN để đổi ECU, **tên bus** (mặc định: `Channel_name` của LDF nếu dài từ 3 ký tự, không
-  thì tên file), **LIN channel id**, node là ECU (mặc định master của LDF). Bus = tên trong file mạng (`"lin"` của ECU).
+  thì tên file), **LIN channel id** (để trống = tự đánh số), node là ECU (mặc định master của LDF). Bus = tên trong file mạng (`"lin"` của ECU).
 - Trang 4: các frame hiện như Com PDU (`App`, *Com TX (ETH)* / *Com RX (ETH)*, cột Bus `<bus> (LIN)`).
 - Cách làm: mỗi bus LIN được mô tả bằng một DBC tạm (`<bus>_Eth`, trong `%LOCALAPPDATA%\EcucStudio\lin_eth`) rồi
   chạy bộ convert DBC của Vector như các Com PDU khác. Frame trùng tên với frame của bus LIN khác của ECU, hoặc với
