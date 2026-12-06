@@ -104,6 +104,8 @@ def cmd_generate(a):
     print("routing table:", g.table_path)
     print("network file: ", g.network_path, "(open it in the CAN Gateway window: run.bat gateway)")
     print("report:       ", g.report_path)
+    if g.diagram_path:
+        print("diagram:      ", g.diagram_path, "(picture of the new network, open it in a browser)")
     print(g.summary())
     return 1 if g.problems and not a.force else 0
 

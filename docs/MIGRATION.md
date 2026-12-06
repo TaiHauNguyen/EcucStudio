@@ -1,7 +1,7 @@
 # Hướng dẫn sử dụng: Zonal Migration
 
 Tool chuyển một mạng **domain** (các bus CAN nối với nhau qua một gateway trung tâm) sang mạng **zonal**
-(ECU zonal và một HPC nối với nhau bằng Ethernet, zonal vẫn giữ một phần bus CAN). Cửa sổ có 3 tab, theo thứ tự công
+(ECU zonal và một HPC nối với nhau bằng Ethernet, zonal vẫn giữ một phần bus CAN). Cửa sổ có 4 tab, theo thứ tự công
 việc:
 
 1. **Old network:** với mỗi message của mạng cũ, tìm node gửi gốc ở bus nào, gateway route nó qua bus nào, và node
@@ -9,6 +9,7 @@ việc:
 2. **Zonal network:** mô tả mạng mới: HPC và các zonal ECU, bus CAN nào thuộc ECU nào, mỗi node cũ đi đâu.
 3. **New paths:** mỗi cặp *node gửi → node nhận* của mạng cũ trở thành gì trong mạng mới, và mỗi ECU Ethernet phải
    làm gì.
+4. **Network diagram:** hình của mạng mới, để nhìn cả kiến trúc network trên xe một lượt (mục 3.1).
 
 Sau đó **Generate files…** sinh file của mạng mới cho các zonal ECU: một DBC cho mỗi bus CAN, routing table mới và
 file network của cửa sổ CAN Gateway. Cửa sổ CAN Gateway (đã kiểm chứng với DaVinci) dùng các file đó để sinh file
@@ -133,6 +134,31 @@ Trong tab:
 - **New paths:** mỗi message một dòng, mở ra là từng nơi nhận: *From (new)*, *To (new)*, *Case*, *New path* (ví dụ
   `ZoneA: CAN->ETH from Power -> ZoneB: ETH->CAN on Body`), *Old path*. Có ô tìm kiếm (cả theo tên signal của message) và ô chọn theo trường hợp.
 
+### 3.1 Tab 4 — Network diagram
+
+Hình vẽ lại mỗi khi tab 2 / 3 đổi (vẽ khi mở tab):
+
+- **Hộp ECU Ethernet** (HPC ở giữa, nền xanh dương; zonal ECU hai bên, nền xanh lá): node gateway cũ (*old gateway*), các
+  node cũ đã merge vào (*merged*, dài quá thì `… +n more`), số message ECU đó route (*gateway: CAN→ETH · ETH→CAN ·
+  CAN→CAN*) và số message Com của nó (*Com: TX ETH · RX ETH · TX CAN · RX CAN*), như bảng *What each Ethernet node does*
+  của tab 3.
+- **Đường Ethernet** phía trên các hộp: xanh dương liền = với HPC, xanh ngọc nét đứt = zonal ↔ zonal. Nhãn ghi số
+  message mỗi chiều (mỗi message một lần, theo *New paths* trường hợp *Ethernet*), ví dụ `ZoneA → Central: 3 ·
+  Central → ZoneA: 1`. Hình chỉ cho biết ai trao đổi với ai và bao nhiêu message; đường vật lý (star, ring, switch)
+  không có trong file migration nên không vẽ.
+- **Bus** dưới mỗi hộp: tên bus, loại (CAN cam / CAN FD tím / LIN xanh lá nét đứt), baud rate của bus cũ, channel id,
+  bus cũ làm ra nó, số lỗi / cảnh báo của bus (đỏ / cam, chi tiết ở *bus checks* của tab 3). Các node treo trên đường
+  bus; viền xanh đậm = node đến từ một bus cũ khác (hoặc bus không làm từ bus cũ nào). Một node trên hai bus (ví dụ bus
+  dự phòng) có mặt ở cả hai.
+- **Bus LIN:** lấy từ file `ZonalNetwork.json` của lần *Generate files…* trước (các bus LIN thêm trong cửa sổ CAN
+  Gateway, tab 2 Buses): master, các slave, tốc độ, channel id, số frame lên / xuống HPC. Chưa có thì cuối hình ghi tên
+  các mạng LIN của gateway cũ trong routing table.
+- Cuối hình: node bị *Ignore*, node chưa có chỗ (đỏ).
+
+Ctrl + lăn chuột: phóng to / thu nhỏ; kéo chuột: di chuyển; lăn chuột: cuộn dọc (Shift: ngang). Rê chuột lên một đường
+/ node: chi tiết hiện dưới hình (bus cũ của node, số message mỗi chiều của đường Ethernet). **Save as SVG…** lưu hình
+thành file `.svg` (mở bằng trình duyệt, chèn vào tài liệu); *Generate files…* cũng ghi `ZonalNetwork_diagram.svg`.
+
 ## 4. Sinh file (Generate files…)
 
 Bấm **Generate files…** khi tab 3 không còn lỗi (còn lỗi thì tool hỏi; các message bị lỗi bị bỏ qua). Tool lưu file
@@ -144,6 +170,7 @@ migration trước, rồi ghi vào thư mục `<tên file migration>_zonal` cạ
 | `RoutingTable_zonal.xlsx` | Routing table mới, đúng format của khách hàng, mỗi bus CAN mới là một cột network. |
 | `ZonalNetwork.json` | File network của cửa sổ CAN Gateway: HPC, các zonal ECU, DBC của từng ECU, routing table. |
 | `ZonalNetwork_report.xlsx` | Báo cáo: message trên từng bus, các dòng routing table, Com trên Ethernet, lỗi. |
+| `ZonalNetwork_diagram.svg` | Hình mạng mới (như tab 4), mở bằng trình duyệt. |
 
 Xong, tool hỏi có mở `ZonalNetwork.json` trong cửa sổ CAN Gateway không. Ở đó: nhập IP / port còn thiếu (hoặc lấy từ
 bảng Ethernet node), chọn project DaVinci (base) của từng zonal ECU, rồi sinh file gateway như bình thường.

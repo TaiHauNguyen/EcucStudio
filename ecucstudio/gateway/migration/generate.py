@@ -49,6 +49,7 @@ from .config import HPC, ZONAL, MigrationConfig
 TABLE_NAME = "RoutingTable_zonal.xlsx"
 NETWORK_NAME = "ZonalNetwork.json"
 REPORT_NAME = "ZonalNetwork_report.xlsx"
+DIAGRAM_NAME = "ZonalNetwork_diagram.svg"
 
 MARK = "migration"          # in a message override the generator wrote (replaced when the files are made again)
 _BUS_KEEP = ("channel", "bus", "new_channel", "baudrate", "fd_baudrate", "rx", "tx", "include_nm", "include_diag")
@@ -160,6 +161,7 @@ class Generation:
     table_path: str = ""
     network_path: str = ""
     report_path: str = ""
+    diagram_path: str = ""
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     infos: list[str] = field(default_factory=list)
@@ -845,6 +847,13 @@ def generate(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, folder
                            f"its Com PDUs on Ethernet")
     from .report import write_generation
     g.report_path = write_generation(g, os.path.join(g.folder, REPORT_NAME))
+    from . import diagram
+    from .. import nodes as node_table
+    try:                                        # a picture of the new network (tab 4 of the window)
+        pic = diagram.picture(cfg, rep, plan, t, channels if channels is not None else node_table.load_channels())
+        g.diagram_path = diagram.write_svg(pic, os.path.join(g.folder, DIAGRAM_NAME))
+    except Exception as exc:                    # noqa: BLE001 - the other files are written
+        g.warnings.append(f"{DIAGRAM_NAME} not written: {exc}")
     return g
 
 

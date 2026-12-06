@@ -437,6 +437,60 @@ class ZonalTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_CANTOOLS and HAVE_OPENPYXL, "cantools / openpyxl is not installed")
+class DiagramTest(unittest.TestCase):
+    """Tab 4: the picture of the new network (migration/diagram.py)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cfg, cls.rep = zonal_config()
+        cls.plan = tobe.plan(cls.cfg, cls.rep)
+
+    def test_model(self):
+        from ecucstudio.gateway.migration import diagram
+        m = diagram.model(self.cfg, self.rep, self.plan, None, {"BODYCAN": 3})
+        e = {d.name: d for d in m.ecus}
+        self.assertEqual((e["Central"].role, e["Central"].gateways, e["Central"].merged), ("hpc", ["CGW"], ["Radio"]))
+        self.assertEqual(e["ZoneB"].merged, ["DoorCtl"])
+        self.assertEqual([(b.name, b.kind, [n.name for n in b.nodes]) for b in e["ZoneB"].buses],
+                         [("BodyCAN", "CAN", ["LampCtl"]), ("ZoneB_Extra", "CAN FD", ["Telematics"])])
+        self.assertIn("ch 0x03", e["ZoneB"].buses[0].detail)                  # channel id remembered for the name
+        self.assertTrue(e["ZoneB"].buses[1].nodes[0].moved)                   # from another old bus
+        self.assertEqual(e["ZoneA"].counts[tobe.A_CAN_ETH], 3)
+        # messages between the Ethernet nodes, each way
+        self.assertEqual([(lk.a, lk.b, lk.ab, lk.ba) for lk in m.links],
+                         [("Central", "ZoneA", 0, 3), ("Central", "ZoneB", 2, 2), ("ZoneA", "ZoneB", 2, 0)])
+        self.assertEqual((m.ignored, m.no_place, m.old_lin), (["Inverter"], [], ["BodyLIN1"]))
+
+    def test_layout_and_svg(self):
+        import xml.etree.ElementTree as ET
+        from ecucstudio.gateway.migration import diagram
+        pic = diagram.picture(self.cfg, self.rep, self.plan, None, {})
+        texts = [s.text for s in pic.shapes if s.kind == "text"]
+        for t in ("Central", "ZoneA", "ZoneB", "PowerCAN", "LampCtl", "Telematics", "ZoneA → Central: 3",
+                  "Central → ZoneB: 2  ·  ZoneB → Central: 2", "old gateway: CGW"):
+            self.assertIn(t, texts)
+        x = {s.text: s.xy[0] for s in pic.shapes if s.kind == "text" and s.size == 11}
+        self.assertLess(x["ZoneA"], x["Central"])                              # the HPC in the middle
+        self.assertLess(x["Central"], x["ZoneB"])
+        self.assertTrue(all(0 <= v <= max(pic.width, pic.height) for s in pic.shapes for v in s.xy))
+        root = ET.fromstring(diagram.to_svg(pic))                              # well-formed SVG
+        self.assertTrue(root.tag.endswith("svg"))
+        self.assertIn("LampCtl", diagram.to_svg(pic))
+
+    def test_lin_buses_of_the_network_file(self):
+        from ecucstudio.gateway.migration import diagram
+        from ecucstudio.gateway.topology.config import EcuNode, TopologyConfig
+        t = TopologyConfig()
+        t.ecus.append(EcuNode(name="ZoneA", lin=[{"ldf": os.path.join(FIX, "..", "lin", "body_lin.ldf"),
+                                                  "name": "BodyLin", "channel": 2}]))
+        m = diagram.model(self.cfg, self.rep, self.plan, t)
+        lin = next(b for d in m.ecus for b in d.buses if b.kind == "LIN")
+        self.assertEqual((lin.name, [n.name for n in lin.nodes]), ("BodyLin", ["Seat", "Mirror", "Sensor"]))
+        self.assertIn("master ZoneA", lin.detail)
+        self.assertIn("ch 0x02", lin.detail)
+        self.assertEqual(m.old_lin, [])                                        # a LIN bus is known
+
+
 class GenerateTest(unittest.TestCase):
     """Step 3: the DBC files, the routing table and the network file of the zonal ECUs."""
 
@@ -464,6 +518,11 @@ class GenerateTest(unittest.TestCase):
 
     def msg(self, db, name):
         return next((m for m in db.messages if m.name == name), None)
+
+    def test_diagram_file(self):
+        self.assertEqual(os.path.basename(self.g.diagram_path), "ZonalNetwork_diagram.svg")
+        with open(self.g.diagram_path, encoding="utf-8") as fh:
+            self.assertIn("ZoneB_Extra", fh.read())
 
     def test_refused_with_problems(self):
         g = self.gen.generate(self.cfg, self.rep, self.plan, os.path.join(self.tmp, "not"), [])

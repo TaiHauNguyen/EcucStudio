@@ -8,6 +8,9 @@
                       into an Ethernet node, on another CAN bus, ignored)
     3 New paths       what every sender -> receiver pair becomes (Ethernet, CAN->CAN, Com in the same ECU, direct,
                       internal …), what each Ethernet node does, the checks of the new CAN buses
+    4 Network diagram a picture of the new network (diagram.py): the HPC and the zonal ECUs with their merged nodes,
+                      the Ethernet connections with the number of messages each way, the CAN / LIN buses of each ECU
+                      with their nodes; Ctrl + wheel zooms, drag moves; Save as SVG…
 
 The old network is read again after a change of step 1 (in the background); step 2 changes only plan the new paths
 again. Excel report…: every table as an .xlsx file. Generate files…: the DBC file of every CAN bus of the zonal
@@ -27,7 +30,7 @@ from ...gui.theme import init_style
 from ...gui.widgets import FilterEntry
 from .. import nodes as eth_nodes
 from ..ethdb.gui import _edit_cell, _error_lines, _settings, _tree
-from . import asis, generate, report, tobe
+from . import asis, diagram, generate, report, tobe
 from .config import BUS, HPC, IGNORE, MERGE, ZONAL, MigrationConfig
 
 TITLE = "Zonal Migration"
@@ -221,6 +224,8 @@ class MigrationWindow:
         self._page_old()
         self._page_zonal()
         self._page_new()
+        self._page_diagram()
+        self.nb.bind("<<NotebookTabChanged>>", lambda _e: self.show_diagram())
         lf = ttk.LabelFrame(outer, text="Log", padding=4)
         outer.add(lf, weight=1)
         self.log_text = tk.Text(lf, height=6, wrap="word")
@@ -428,6 +433,116 @@ class MigrationWindow:
                 ("old", "Old path", 280, False))
         f, self.new_tv = _flow_tree(mf, cols, 16)
         f.pack(fill="both", expand=True, pady=(4, 0))
+
+    # ---------------------------------------------------------------- page 4
+    def _page_diagram(self):
+        page = ttk.Frame(self.nb, padding=6)
+        self.nb.add(page, text="  4  Network diagram  ")
+        self.diagram_page = page
+        self._pic: diagram.Picture | None = None
+        self._zoom = 1.0
+        self._tips: dict = {}
+        self._net_cache: tuple = (None, None)
+        bar = ttk.Frame(page)
+        bar.pack(fill="x")
+        ttk.Label(bar, text="The new network as planned in 2 and 3 (LIN buses: from the network file of Generate "
+                            "files…). Ctrl + wheel: zoom, drag: move, point at a line / node: details.",
+                  foreground=GRAY).pack(side="left")
+        ttk.Button(bar, text="Save as SVG…", command=self.save_diagram).pack(side="right")
+        f = ttk.Frame(page)
+        f.pack(fill="both", expand=True, pady=(4, 0))
+        c = self.canvas = tk.Canvas(f, background="#ffffff", highlightthickness=0)
+        xs = ttk.Scrollbar(f, orient="horizontal", command=c.xview)
+        ys = ttk.Scrollbar(f, orient="vertical", command=c.yview)
+        c.configure(xscrollcommand=xs.set, yscrollcommand=ys.set)
+        c.grid(row=0, column=0, sticky="nsew")
+        ys.grid(row=0, column=1, sticky="ns")
+        xs.grid(row=1, column=0, sticky="ew")
+        f.rowconfigure(0, weight=1)
+        f.columnconfigure(0, weight=1)
+        self.diagram_tip = ttk.Label(page, text="", foreground="#555555")
+        self.diagram_tip.pack(fill="x", pady=(2, 0))
+        c.bind("<ButtonPress-1>", lambda e: c.scan_mark(e.x, e.y))
+        c.bind("<B1-Motion>", lambda e: c.scan_dragto(e.x, e.y, gain=1))
+        c.bind("<MouseWheel>", self._diagram_wheel)
+        c.bind("<Shift-MouseWheel>", lambda e: c.xview_scroll(-1 if e.delta > 0 else 1, "units"))
+        c.bind("<Control-MouseWheel>", self._diagram_zoom)
+        c.bind("<Motion>", self._diagram_motion)
+
+    def _diagram_wheel(self, e):
+        self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
+
+    def _diagram_zoom(self, e):
+        z = min(3.0, max(0.3, self._zoom * (1.1 if e.delta > 0 else 1 / 1.1)))
+        if abs(z - self._zoom) > 1e-6:
+            self._zoom = z
+            self._draw_diagram()
+
+    def _diagram_motion(self, _e):
+        cur = self.canvas.find_withtag("current")
+        self.diagram_tip.configure(text=self._tips.get(cur[0], "") if cur else "")
+
+    def _network(self):
+        """The network file of Generate files… (its LIN buses), read again when it changed."""
+        from .generate import NETWORK_NAME, default_folder
+        p = os.path.join(default_folder(self.cfg), NETWORK_NAME) if self.cfg.path else ""
+        key = (p, os.path.getmtime(p)) if p and os.path.isfile(p) else None
+        if key != self._net_cache[0]:
+            self._net_cache = (key, diagram.network_of(self.cfg) if key else None)
+        return self._net_cache[1]
+
+    def show_diagram(self):
+        """Draw the picture of the new network when page 4 is shown (else at the next visit)."""
+        if self.nb.select() != str(self.diagram_page):
+            return
+        self._pic = None
+        if self.rep is not None and self.plan is not None and self.cfg.ethernet:
+            try:
+                self._pic = diagram.picture(self.cfg, self.rep, self.plan, self._network(), self._channels())
+            except Exception as exc:    # shown in the log
+                self.log("[ERROR] Network diagram: " + _error_lines(exc)[0], "error")
+        self._draw_diagram()
+
+    def _draw_diagram(self):
+        c, z = self.canvas, self._zoom
+        c.delete("all")
+        self._tips = {}
+        if self._pic is None:
+            c.create_text(20, 20, anchor="nw", fill=GRAY, font=("Segoe UI", 10),
+                          text="First the old network (1) and the Ethernet nodes of the zonal network (2).")
+            c.configure(scrollregion=(0, 0, 600, 100))
+            return
+        anchors = {"w": "w", "center": "center", "e": "e"}
+        for s in self._pic.shapes:
+            xy = [v * z for v in s.xy]
+            if s.kind == "rect":
+                i = c.create_rectangle(*xy, fill=s.fill or "", outline=s.color, width=max(1, s.width * z))
+            elif s.kind == "line":
+                i = c.create_line(*xy, fill=s.color, width=max(1, s.width * z), dash=(6, 4) if s.dash else ())
+            else:
+                i = c.create_text(*xy, text=s.text, fill=s.color, anchor=anchors[s.anchor],
+                                  font=("Segoe UI", max(5, round(s.size * z)), "bold" if s.bold else "normal"))
+            if s.tip:
+                self._tips[i] = s.tip
+        c.configure(scrollregion=(0, 0, self._pic.width * z, self._pic.height * z))
+
+    def save_diagram(self):
+        if self._pic is None:
+            messagebox.showinfo(TITLE, "First the old network (1) and the zonal network (2).", parent=self.win)
+            return
+        folder = os.path.dirname(self.cfg.path) if self.cfg.path else ""
+        stem = os.path.splitext(os.path.basename(self.cfg.path))[0] if self.cfg.path else "ZonalNetwork"
+        p = filedialog.asksaveasfilename(parent=self.win, title="Network diagram", defaultextension=".svg",
+                                         initialdir=folder or None, initialfile=f"{stem}_diagram.svg",
+                                         filetypes=[("SVG picture (browser)", "*.svg")])
+        if not p:
+            return
+        try:
+            diagram.write_svg(self._pic, p)
+        except OSError as exc:
+            self.log("[ERROR] " + _error_lines(exc)[0], "error")
+            return
+        self.log(f"Network diagram: {p}")
 
     def log(self, text, tag=None):
         self.log_text.insert("end", text + "\n", tag or ())
@@ -836,6 +951,7 @@ class MigrationWindow:
         self.show_flows()
         self.show_zonal()
         self.show_new()
+        self.show_diagram()
         self._hint()
         if log and self.plan is not None and self.cfg.ethernet:
             self.log("New network: " + self.plan.summary())
@@ -1162,7 +1278,9 @@ class MigrationWindow:
         for i in g.infos:
             self.log("[INFO] " + i)
         self.log(f"Files of the new network in {g.folder}: " + ", ".join(
-            os.path.basename(p) for p in [*g.dbc_files.values(), g.table_path, g.network_path, g.report_path]))
+            os.path.basename(p) for p in [*g.dbc_files.values(), g.table_path, g.network_path, g.report_path,
+                                          g.diagram_path] if p))
+        self.show_diagram()
         self.log(g.summary())
         if messagebox.askyesno(TITLE, f"{g.summary()}.\n\nOpen the new network in the CAN Gateway window? It "
                                       f"generates the gateway file of each zonal ECU for DaVinci.",
