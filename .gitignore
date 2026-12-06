@@ -13,3 +13,12 @@ dist/
 !tests/fixtures/*.arxml
 !tests/fixtures/migration/*.arxml
 !tests/fixtures/lin/*.arxml
+# never commit archives, media, logs or other projects' files (the repo is public)
+*.7z
+*.zip
+*.rar
+*.mp3
+*.wav
+*.flac
+*.ogg
+*.log
