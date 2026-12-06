@@ -670,6 +670,7 @@ class GenerateTest(unittest.TestCase):
         za.gateway.buses[0].messages["BattState"]["header_id"] = "0x1100"        # edited, still the generator's
         za.gateway.buses[0].messages["PwrToGw"] = {"enabled": False}             # the user's own
         za.gateway.buses[0].baudrate = 250000
+        za.lin = [{"ldf": os.path.join(self.tmp, "body.ldf"), "name": "BodyLin", "channel": 2}]   # 2 Buses: LIN
         t.target = "ZoneB"
         t.save()
         g = self.gen.generate(self.cfg, self.rep, self.plan, folder, [], force=True)
@@ -680,6 +681,7 @@ class GenerateTest(unittest.TestCase):
         b = za.gateway.buses[0]
         self.assertEqual((b.baudrate, b.messages["PwrToGw"]), (250000, {"enabled": False}))
         self.assertNotIn("header_id", b.messages["BattState"])
+        self.assertEqual([(x["name"], x["channel"]) for x in za.lin], [("BodyLin", 2)])     # the LIN bus stays
 
     def test_one_nm_message_per_bus(self):
         a = _dbc(os.path.join(self.tmp, "na.dbc"), "BusA", ["Ecu1", "GW_A"], [

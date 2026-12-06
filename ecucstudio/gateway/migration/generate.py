@@ -870,6 +870,8 @@ def keep_user_settings(t, path: str) -> bool:
         for attr in ("ip", "tx_port", "rx_port", "mac"):
             if getattr(o, attr, None) not in ("", None):
                 setattr(n, attr, getattr(o, attr))
+        if hasattr(n, "lin") and getattr(o, "lin", None) and not n.lin:
+            n.lin = o.lin                                   # LIN buses added in the CAN Gateway window (2 Buses)
         if hasattr(n, "com") and hasattr(o, "com"):         # Com PDUs on Ethernet the user switched off
             off = {(r.get("direction"), r.get("message")) for r in o.com if r.get("enabled") is False}
             for r in n.com:
