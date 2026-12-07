@@ -224,16 +224,16 @@ class ImportedTest(unittest.TestCase):
         # own Ethernet PDU chosen by the user: then also an own header id (0x12D twice on one link is an error)
         cfg.buses[1].messages = {"OwnCmd": {"eth_pdu": "OwnCmd_B", "header_id": "0x112D"}}
         plan = make_plan(cfg)
-        # LenCmd has another length on BusC: not one Ethernet PDU, and the CAN id 0x12F from the same node twice
-        self.assertEqual(plan.errors, [
-            "ETH->CAN BusC/LenCmd: header id 0x0000012F (CAN id 0x12F) is already used by BusA/LenCmd from 10.0.20.2 "
-            "to GwInst (not 1:N with BusA/LenCmd: length differs (BusA 8, BusC 12)): two PDUs with one header id on "
-            "one link. " + CLASH_HELP])
+        # LenCmd has 12 bytes on BusC, 8 on BusA / BusB, the same signal: the lengths do not count, one Ethernet PDU of
+        # 12 bytes (the longest copy keeps it), the 8-byte buses get the first 8
+        self.assertEqual(plan.errors, [])
         r = {x.key: x for x in plan.routes}
         ln = r["BusC/LenCmd"]
         self.assertIsNone(ln.fanout_of)
-        self.assertEqual(ln.header_note, "conflict: 0x0000012F used by BusA/LenCmd")
-        self.assertIs(r["BusB/LenCmd"].fanout_of, r["BusA/LenCmd"])
+        self.assertIs(r["BusA/LenCmd"].fanout_of, ln)
+        self.assertIs(r["BusB/LenCmd"].fanout_of, ln)
+        self.assertIn("1:N with another length: the Ethernet PDU has 12 bytes, BusA gets the first 8 (CanIf truncates)",
+                      r["BusA/LenCmd"].notes)
         # with a header id of its own BusC/LenCmd is fine
         cfg.buses[2].messages = {"LenCmd": {"header_id": "0x112F"}}
         plan = make_plan(cfg)
@@ -242,10 +242,9 @@ class ImportedTest(unittest.TestCase):
         a, b, c = r["BusA/HpcCmd"], r["BusB/HpcCmd"], r["BusC/HpcCmd"]
         self.assertIsNone(a.fanout_of)
         self.assertIs(b.fanout_of, a)
-        self.assertIs(c.fanout_of, a)                   # same CAN id and sender: one message, also with another layout
-        self.assertIn("1:N although the signal layout differs from BusA in the DBC files", c.notes)
-        self.assertTrue(any(w.startswith("ETH -> CAN 1:N: the DBC files define another signal layout on 1 bus(es) "
-                                         "(BusC/HpcCmd)") for w in plan.warnings), plan.warnings)
+        self.assertIs(c.fanout_of, a)       # BusC has its signal on other bits (8|8, BusA 0|8): no two on the same bits
+        self.assertFalse(any("signal layout" in x for x in c.notes), c.notes)
+        self.assertFalse(any("signal layout" in w for w in plan.warnings), plan.warnings)
         self.assertIn("1:N: forwarded to BusA, BusB, BusC", a.notes)
         self.assertEqual(r["BusC/LenCmd"].header_id, 0x112F)
         self.assertEqual((b.eth_pdu, b.header_id), (a.eth_pdu, a.header_id))

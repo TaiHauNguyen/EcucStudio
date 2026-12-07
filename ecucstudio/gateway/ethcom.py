@@ -283,7 +283,8 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
         if r.direction == RX and own is not None:
             cands = [x for x in own.enabled_routes if x.direction == ETH_TO_CAN and x.fanout_of is None and
                      x.message.name == r.name and x.peers[:1] == r.peers[:1]]
-            g = next((x for x in cands if x.length == r.message.length), None)
+            # the first copy (a copy with an own PDU because its layout clashes is not the shared one: channel_choice)
+            g = next((x for x in cands if x.length == r.message.length and not x.fanout_conflict), None)
             if g is not None:
                 cp.shared[r.name] = g
             elif cands:

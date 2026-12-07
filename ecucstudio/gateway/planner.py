@@ -11,7 +11,10 @@ The plan only reads the base file; :mod:`writer` applies it. Rules:
   by the user stay); else it is an error, or with header.collision_flag the later PDU gets a flag k << 29 instead
   (see flagged_ids)
 * ETH -> CAN: the same CAN id from the same Ethernet node on several buses is one message: one Ethernet PDU
-  forwarded to every bus (1:N)
+  forwarded to every bus (1:N), unless the DBC files lay out the copies differently (copy_conflict: the whole frames,
+  then only the signals the receivers of each bus read; two signals on the same bits must have the same start bit,
+  length and byte order; names, signedness, value types, signals only one copy has and the length do not count). A
+  copy that clashes keeps an Ethernet PDU of its own (header id: channel id rule above)
 * a CAN bus that already exists in the base file is reused (frames are matched by CAN id), otherwise a
   new CAN cluster is created from the DBC
 """
@@ -112,6 +115,7 @@ class Route:
     fanout_of: "Route | None" = None    # ETH->CAN 1:N: this bus gets the Ethernet PDU of that route (no own PDU)
     no_com: bool = False        # ETH->CAN: Com of the ECU does not send the CAN PDU (.vsde file of the DBC files)
     fanout_reason: str = ""     # ETH->CAN: why it does not share the Ethernet PDU of the same CAN id on another bus
+    fanout_conflict: str = ""   # ETH->CAN: not shared because the signal layouts clash (copy_conflict): its own PDU
     eth_send: str = ""          # CAN->ETH with PDU collection: "immediate" (TRIGGER_ALWAYS) | "collect" ("" = off)
     eth_wanted: str = ""        # Ethernet PDU name before it was made unique (1:N: the owner of the PDU gets it)
     name_fields: dict = field(default_factory=dict)     # fields of the naming patterns of this route
@@ -1481,21 +1485,23 @@ class Planner:
     # ------------------------------------------------------------------ ETH -> CAN 1:N
     def _plan_eth_fanout(self):
         """The same CAN id from the same Ethernet node is one message: the node sends it once (one Ethernet PDU, one
-        header id) and this ECU forwards it to every bus that has it (1:N). The first bus keeps the PDU, the others map
-        it to their CAN PDU (fanout_of). PduR forwards the bytes unchanged: another signal layout or message name in
-        the DBC files is only a note (and one warning / info line).
+        header id) and this ECU forwards it to every bus that has it (1:N). PduR forwards the bytes unchanged.
 
-        Not one PDU: another length, or an own Ethernet PDU / header id chosen for a bus (override "eth_pdu" /
-        "header_id", or "fanout": false). That bus keeps its own Ethernet PDU; when its header id is then twice on the
-        same link, the header id assignment reports an error.
+        Automatic (the user's rule, copy_conflict): the copies of the DBC files of the buses share the Ethernet PDU when
+        their signal layouts do not clash - first the whole frames, then only the signals the receivers of each bus
+        read. Names, signedness, value types, signals only one copy has and the length do not count. A copy joins the
+        first group it clashes with none of; the longest copy of a group keeps the Ethernet PDU (owner, fanout_of of
+        the others), a shorter CAN PDU gets the first bytes (PduR hands the length over, CanIf truncates:
+        CanIfTxPduTruncation). A copy that clashes keeps an Ethernet PDU of its own (fanout_conflict); its header id
+        follows the channel id rule (<channel id><CAN id>), else it clashes (error).
 
-        Another length forwarded anyway: "fanout": true on a bus (chosen by the user after checking the DBC files) makes
-        every length one Ethernet PDU. It gets the longest length (that bus keeps the PDU); a shorter CAN PDU gets the
-        first bytes (PduR hands the length over, CanIf truncates: CanIfTxPduTruncation)."""
+        Not one PDU either: an own Ethernet PDU / header id chosen for a bus (override "eth_pdu" / "header_id", or
+        "fanout": false), the CAN id twice on one bus. "fanout": true on a bus (chosen by the user after checking the
+        DBC files) makes every copy one Ethernet PDU, also when the layouts clash."""
         plan = self.plan
         for r in plan.routes:
-            r.fanout_of, r.fanout_reason = None, ""
-        items, forced = [], set()
+            r.fanout_of, r.fanout_reason, r.fanout_conflict = None, "", ""
+        groups, forced = collections.OrderedDict(), set()
         for r in plan.enabled_routes:
             if r.direction != ETH_TO_CAN or r.can_problem:
                 continue
@@ -1504,60 +1510,76 @@ class Planner:
             # the buses that have the same choice
             chosen = (over.get("eth_pdu") or "", str(over.get("header_id") if over.get("header_id") is not None
                                                      else ""), r.key if over.get("fanout") is False else "")
-            family = (r.message.can_id, r.message.extended, tuple(r.peers)) + chosen
-            items.append((family, r))
+            family = (r.message.can_id, r.message.extended, tuple(r.peers)) + chosen  # CAN id, sender, choice
+            groups.setdefault(family, []).append(r)
             if over.get("fanout") is True:
                 forced.add(family)
-        groups = collections.OrderedDict()
-        for family, r in items:                     # key: CAN id, extended, length ("any" when forced), sender, choice
-            length = "any" if family in forced else r.length
-            groups.setdefault(family[:2] + (length,) + family[2:], []).append(r)
-        n, layout, renamed, cut = 0, [], [], []
-        for key, rs in groups.items():
-            if key[2] == "any":                     # the longest bus keeps the Ethernet PDU
-                rs = sorted(rs, key=lambda x: -x.length)
-            first, members = rs[0], []
-            for r in rs[1:]:
-                if r.bus is first.bus:
-                    continue                        # the CAN id twice on one bus: two PDUs (header ids clash)
-                members.append(r)
-                if r.length != first.length:
-                    r.notes.append(f"1:N with another length (chosen): the Ethernet PDU has {first.length} bytes, "
-                                   f"{r.bus.name} gets the first {r.length} (CanIf truncates)")
-                    cut.append(f"{r.key} {r.length} of {first.length}")
-                elif pair_problem(first, r)[0]:     # same length: only the signal layout can differ
-                    r.notes.append(f"1:N although the signal layout differs from {first.bus.name} in the DBC files")
-                    layout.append(r.key)
-                if r.message.name != first.message.name:
-                    r.notes.append(f"1:N: same CAN id and sender as {first.key} (another name in the DBC)")
-                    renamed.append(r.key)
-            if not members:
-                continue
-            self._own_shared_name(first, members)
-            for r in members:
-                r.fanout_of = first
-                r.eth_pdu, r.eth_pt_name, r.eth_signals = first.eth_pdu, first.eth_pt_name, []
-                r.notes.append(f"1:N: Ethernet PDU of {first.key}")
-            first.notes.append("1:N: forwarded to " + ", ".join(r.bus.name for r in [first] + members))
-            n += 1
-        # the same CAN id that keeps an own Ethernet PDU: tell why (twice on one link is reported by the header ids)
+        n, layout, renamed, cut, unused, clashed = 0, [], [], [], [], []
+        for family, rs in groups.items():
+            clusters: list[list] = []                   # [owner, members ...]; the longest copy owns the PDU
+            for r in sorted(rs, key=lambda x: -x.length):
+                why, why_of = "", None
+                for c in clusters:
+                    if any(x.bus is r.bus for x in c):
+                        why, why_of = (why, why_of) if why else (f"the CAN id is twice on {r.bus.name}", c[0])
+                        continue
+                    found = [copy_conflict(x, r) for x in c]
+                    bad_of, bad = next(((x, p) for x, (p, _note) in zip(c, found) if p), (None, ""))
+                    if bad and family not in forced:
+                        why, why_of = (why, why_of) if why else (bad, bad_of)
+                        continue
+                    c.append(r)
+                    if bad:
+                        r.notes.append(f"1:N although the signal layout differs from {bad_of.bus.name} in the DBC "
+                                       f"files")
+                        layout.append(r.key)
+                    note = next((x for _p, x in found if x), "")
+                    if note and not bad:
+                        r.notes.append(f"1:N with {c[0].key}: {note}")
+                        unused.append(r.key)
+                    break
+                else:
+                    if clusters:
+                        r.fanout_reason = f"not 1:N with {why_of.key}: {why}"
+                        r.notes.append(r.fanout_reason)
+                        if why.startswith("signal layout clash"):
+                            r.fanout_conflict = why
+                            clashed.append(r.key)
+                    clusters.append([r])
+            for first, *members in clusters:
+                if not members:
+                    continue
+                for r in members:
+                    if r.length != first.length:
+                        r.notes.append(f"1:N with another length{' (chosen)' if family in forced else ''}: the "
+                                       f"Ethernet PDU has {first.length} bytes, {r.bus.name} gets the first "
+                                       f"{r.length} (CanIf truncates)")
+                        cut.append(f"{r.key} {r.length} of {first.length}")
+                    if r.message.name != first.message.name:
+                        r.notes.append(f"1:N: same CAN id and sender as {first.key} (another name in the DBC)")
+                        renamed.append(r.key)
+                self._own_shared_name(first, members)
+                for r in members:
+                    r.fanout_of = first
+                    r.eth_pdu, r.eth_pt_name, r.eth_signals = first.eth_pdu, first.eth_pt_name, []
+                    r.notes.append(f"1:N: Ethernet PDU of {first.key}")
+                first.notes.append("1:N: forwarded to " + ", ".join(r.bus.name for r in [first] + members))
+                n += 1
+        # the same CAN id that keeps an own Ethernet PDU because of another sender or choice: tell why (twice on one
+        # link is reported by the header ids)
         by_id = collections.OrderedDict()
-        for key, rs in groups.items():
+        for family, rs in groups.items():
             for r in rs:
-                if r.fanout_of is None:
-                    by_id.setdefault(key[:2], []).append((key, r))
+                if r.fanout_of is None and not r.fanout_reason:
+                    by_id.setdefault(family[:2], []).append((family, r))
         for owners in by_id.values():
-            for i, (key, r) in enumerate(owners[1:], 1):
-                same = [o for o in owners[:i] if o[0][3] == key[3]]     # from the same Ethernet node
-                key0, first = same[0] if same else owners[0]
+            for i, (family, r) in enumerate(owners[1:], 1):
+                same = [o for o in owners[:i] if o[0][2] == family[2]]     # from the same Ethernet node
+                family0, first = same[0] if same else owners[0]
                 if not same:
                     why = f"another Ethernet sender ({', '.join(first.peers)} / {', '.join(r.peers)})"
-                elif r.bus is first.bus:
-                    why = f"the CAN id is twice on {r.bus.name}"
-                elif key[6] or key0[6]:
+                elif family[5] or family0[5]:
                     why = "own Ethernet PDU chosen (1:N off)"
-                elif key[2] != key0[2]:
-                    why = pair_problem(first, r)[0]
                 else:
                     why = "own Ethernet PDU / header id chosen"
                 r.fanout_reason = f"not 1:N with {first.key}: {why}"
@@ -1565,14 +1587,21 @@ class Planner:
         if n:
             self.info(f"ETH -> CAN 1:N: {n} Ethernet PDU(s) forwarded to several CAN buses (one PDU, one header id).")
         if cut:
-            self.warn(f"ETH -> CAN 1:N with another length (chosen by the user): {', '.join(cut[:4])}"
-                      f"{' ...' if len(cut) > 4 else ''} bytes. The Ethernet PDU has the longest length; PduR hands it to "
-                      f"CanIf, which sends only the first bytes on the shorter bus: keep CanIfTxPduTruncation = true "
-                      f"(default) and the PduR length handling of the path at UNUSED / IGNORE.")
+            self.warn(f"ETH -> CAN 1:N with another length: {', '.join(cut[:4])}{' ...' if len(cut) > 4 else ''} "
+                      f"bytes. The Ethernet PDU has the longest length; PduR hands it to CanIf, which sends only the "
+                      f"first bytes on the shorter bus: keep CanIfTxPduTruncation = true (default) and the PduR length "
+                      f"handling of the path at UNUSED / IGNORE.")
+        if unused:
+            self.info(f"ETH -> CAN 1:N: {len(unused)} bus(es) lay out signals no receiver reads differently "
+                      f"({', '.join(unused[:4])}{' ...' if len(unused) > 4 else ''}): one Ethernet PDU all the same.")
+        if clashed:
+            self.info(f"ETH -> CAN: {len(clashed)} bus(es) get an Ethernet PDU of their own for a CAN id that another "
+                      f"bus has too: the signal layouts clash ({', '.join(clashed[:4])}"
+                      f"{' ...' if len(clashed) > 4 else ''}); header id <channel id><CAN id>.")
         if layout:
             self.warn(f"ETH -> CAN 1:N: the DBC files define another signal layout on {len(layout)} bus(es) "
-                      f"({', '.join(layout[:4])}{' ...' if len(layout) > 4 else ''}): forwarded unchanged. Check the "
-                      f"DBC files.")
+                      f"({', '.join(layout[:4])}{' ...' if len(layout) > 4 else ''}): forwarded unchanged (chosen by "
+                      f"the user). Check the DBC files.")
         if renamed:
             self.info(f"ETH -> CAN 1:N: {len(renamed)} message(s) have another name than the message with the same "
                       f"CAN id from the same Ethernet node on another bus ({', '.join(renamed[:4])}"
@@ -2020,7 +2049,7 @@ class Planner:
         # but the ones the user set: a kept id follows the rule too)
         chosen, _missing = channel_choice([
             IdUser(k, header_base_id(r.message, hcfg), r.message.name, r.length, r.bus.cfg.channel_id, r, r.bus.name,
-                   r.bus.name if r.direction == CAN_TO_ETH else "")
+                   r.bus.name if r.direction == CAN_TO_ETH else "", r.bus.name if r.fanout_conflict else "")
             for r in routes if r.header_id < 0 or r.locked for k in links_of(r)])
         for r in routes:
             links = links_of(r)
@@ -2156,6 +2185,8 @@ class IdUser:
     where: str = ""             # its CAN bus, for the texts
     source: str = ""            # CAN -> ETH route: the CAN bus it comes from (the same message from two buses = two
                                 # PDUs); "" = a use of the PDU of that layout (receiving end, Com PDU)
+    split: str = ""             # ETH -> CAN route with an Ethernet PDU of its own because its signal layout clashes
+                                # with the other copies (Route.fanout_conflict): its bus; "" = the first copy
 
 
 def ref_key(ref):
@@ -2164,8 +2195,9 @@ def ref_key(ref):
 
 def channel_choice(users: list[IdUser]) -> tuple[dict, list[str]]:
     """The CAN id is the header id unless it is twice on one link for different PDUs: another layout (another
-    message, or the same message with another length), or the same message routed CAN -> ETH from two CAN buses (a
-    backup bus: the receiver must tell the copies apart). Then each of them gets <channel id><CAN id>
+    message, or the same message with another length), a copy routed ETH -> CAN with an Ethernet PDU of its own because
+    its signal layout clashes (IdUser.split), or the same message routed CAN -> ETH from two CAN buses (a backup bus:
+    the receiver must tell the copies apart). Then each of them gets <channel id><CAN id>
     (channel_header_id), all of them or none: when one PDU of the group has no channel id (or a CAN id longer than 2
     bytes) every one keeps the CAN id (a clash: error, or the collision flag). Uses of one PDU (same message and length:
     1:N, a Com PDU on the gateway's PDU) count once; a use without a source when the copies come from two buses (a Com
@@ -2177,12 +2209,12 @@ def channel_choice(users: list[IdUser]) -> tuple[dict, list[str]]:
     for (link, base), us in groups.items():
         layouts: dict = {}
         for u in us:
-            layouts.setdefault((u.name, u.length), []).append(u)
-        pdus: dict = {}                     # (name, length, source) -> uses of that PDU
-        for (name, length), same in layouts.items():
+            layouts.setdefault((u.name, u.length, u.split), []).append(u)
+        pdus: dict = {}                     # (name, length, source or split) -> uses of that PDU
+        for (name, length, split), same in layouts.items():
             sources = list(dict.fromkeys(u.source for u in same if u.source))
             if len(sources) < 2:
-                pdus[(name, length, "")] = same
+                pdus[(name, length, split)] = same
             else:                           # the same message from two CAN buses: one PDU each
                 for src in sources:
                     pdus[(name, length, src)] = [u for u in same if u.source == src]
@@ -2376,6 +2408,73 @@ class BurstRow:
     window_ms: float
     share: float
     baud_assumed: bool              # no baudrate in the DBC: 500 kbit/s assumed
+
+
+def signal_bits(s) -> frozenset:
+    """Bits of the frame signal *s* uses (bit i of byte n = 8 * n + i, as DBC start bits count): Intel from the start
+    bit up, Motorola from the start bit (its most significant bit) down the sawtooth."""
+    if s.little_endian:
+        return frozenset(range(s.start, s.start + s.length))
+    out, pos = set(), s.start
+    for _ in range(s.length):
+        out.add(pos)
+        pos = pos + 15 if pos % 8 == 0 else pos - 1
+    return frozenset(out)
+
+
+def layout_clashes(a_sigs, b_sigs) -> list[tuple]:
+    """Pairs (a, b) of signals of two copies of one CAN id that use the same bits with another start bit, length or
+    byte order. Names, signedness, value types and signals only one copy has do not count; multiplexed signals of other
+    multiplexer values never meet."""
+    out, bs = [], [(b, signal_bits(b)) for b in b_sigs]
+    for a in a_sigs:
+        bits = signal_bits(a)
+        for b, b_bits in bs:
+            if (a.start, a.length, a.little_endian) == (b.start, b.length, b.little_endian):
+                continue
+            ma, mb = getattr(a, "mux_ids", ()), getattr(b, "mux_ids", ())
+            if ma and mb and not set(ma) & set(mb):
+                continue
+            if bits & b_bits:
+                out.append((a, b))
+    return out
+
+
+def used_signals(r: Route) -> list:
+    """Signals of the CAN message of route *r* that a node of its bus reads (DBC signal receivers other than the
+    gateway's node); every signal when the DBC file names no signal receiver of the message."""
+    sigs = r.message.signals
+    if not any(s.receivers for s in sigs):
+        return list(sigs)
+    own = {r.bus.cfg.node} if getattr(r.bus, "cfg", None) is not None and r.bus.cfg.node else set()
+    used = [s for s in sigs if set(s.receivers) - own]
+    if any(getattr(s, "mux_ids", ()) for s in used):    # the multiplexor tells which page the bytes are
+        used += [s for s in sigs if s.multiplexed and not getattr(s, "mux_ids", ()) and s not in used]
+    return used
+
+
+def _sig_text(s) -> str:
+    return f"{s.name} {s.start}|{s.length}@{1 if s.little_endian else 0}"
+
+
+def _clash_text(pairs: list[tuple], a: Route, b: Route) -> str:
+    text = ", ".join(f"{a.bus.name} {_sig_text(x)} / {b.bus.name} {_sig_text(y)}" for x, y in pairs[:3])
+    return text + (f" (+{len(pairs) - 3})" if len(pairs) > 3 else "")
+
+
+def copy_conflict(a: Route, b: Route) -> tuple[str, str]:
+    """Can one Ethernet PDU carry the copies *a* and *b* of one CAN id (DBC files of two buses)? The user's rule:
+    1. compare the bit layouts of the whole frames; 2. when they clash, compare only the signals the receivers of
+    each route read (used_signals): no clash there, still one PDU. Two signals on the same bits must have the same
+    start bit, length and byte order; names, signedness, value types and signals only one copy has do not count.
+    Returns (conflict, note): conflict "" = one PDU; note: the copies differ only in signals nobody reads."""
+    full = layout_clashes(a.message.signals, b.message.signals)
+    if not full:
+        return "", ""
+    used = layout_clashes(used_signals(a), used_signals(b))
+    if used:
+        return f"signal layout clash: {_clash_text(used, a, b)}", ""
+    return "", f"signals no receiver reads clash ({_clash_text(full, a, b)}): one PDU all the same"
 
 
 def pair_problem(src: Route, dst: Route, src_label: str = "", dst_label: str = "") -> tuple[str, list[str]]:

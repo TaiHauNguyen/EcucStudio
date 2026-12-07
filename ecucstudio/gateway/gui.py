@@ -14,8 +14,8 @@ from ..gui.widgets import Tooltip, dialog_header
 from . import dbcread, dvproject, paths, report, start
 from .base import DEFAULT_SCHEMA, SCHEMAS, Base, new_document
 from .config import BusInput, EthPeer, GatewayConfig, Naming, PduCollection, SocketSide
-from .planner import (CAN_TO_ETH, COLLISION_FLAG_HELP, ETH_TO_CAN, CanRoute, Route, SignalRoute, load_base, make_plan,
-                      new_ecu_name)
+from .planner import (CAN_TO_ETH, COLLISION_FLAG_HELP, ETH_TO_CAN, CanRoute, Route, SignalRoute, layout_clashes,
+                      load_base, make_plan, new_ecu_name, used_signals)
 from .regen import config_from_file
 from .suggest import apply as apply_suggestions
 from .suggest import suggest as suggest_settings
@@ -511,29 +511,35 @@ class FanoutDialog(tk.Toplevel):
         text.pack(fill="both", expand=True)
         text.tag_configure("diff", foreground="#b03a00")
         text.tag_configure("head", font=("Consolas", 9, "bold"))
-        layouts = [{s.name: (s.start, s.length, s.little_endian) for s in r.message.signals} for r in routes]
-        common = set.intersection(*(set(x.values()) for x in layouts)) if layouts else set()
-        for r, lay in zip(routes, layouts):
+        clash = set()                   # signals on the same bits as another bus's with another start / length / order
+        for i, a in enumerate(routes):
+            for b in routes[i + 1:]:
+                for x, y in layout_clashes(a.message.signals, b.message.signals):
+                    clash.update({(a.key, x.name), (b.key, y.name)})
+        for r in routes:
             text.insert("end", f"{r.bus.name} / {r.message.name}  (length {r.length}, header "
                                f"{r.header_text if r.header_id >= 0 else '-'})\n", "head")
-            for name, (start, length, le) in sorted(lay.items(), key=lambda x: x[1][0]):
-                line = f"   {name:<40} start {start:>4}  length {length:>3}  {'Intel' if le else 'Motorola'}\n"
-                text.insert("end", line, () if (start, length, le) in common else ("diff",))
+            used = {s.name for s in used_signals(r)}
+            for s in sorted(r.message.signals, key=lambda x: x.start):
+                line = (f"   {s.name:<40} start {s.start:>4}  length {s.length:>3}  "
+                        f"{'Intel' if s.little_endian else 'Motorola'}{'' if s.name in used else '  (no receiver)'}\n")
+                text.insert("end", line, ("diff",) if (r.key, s.name) in clash else ())
             text.insert("end", "\n")
         text.configure(state="disabled")
         self.choice = tk.StringVar(value={True: "on", False: "off"}.get(current, "auto"))
-        for value, label in (("on", "One Ethernet PDU for all these buses (1:N), also when the signal layout or the "
-                                    "length differs"),
+        for value, label in (("on", "One Ethernet PDU for all these buses (1:N), also when the signal layouts clash "
+                                    "(orange)"),
                              ("off", "An own Ethernet PDU per bus (enter another header id for each: the same "
                                      "header id twice on one link is an error)"),
-                             ("auto", "Automatic: one Ethernet PDU when the CAN id, the Ethernet sender and the "
-                                      "length are the same")):
+                             ("auto", "Automatic: one Ethernet PDU unless signals on the same bits have another "
+                                      "start bit, length or byte order (whole frames, then only signals a receiver "
+                                      "reads)")):
             ttk.Radiobutton(f, text=label, value=value, variable=self.choice).pack(anchor="w")
         lengths = {r.length for r in routes}
         if len(lengths) > 1:
             ttk.Label(f, text="The lengths differ (" + ", ".join(f"{r.bus.name} {r.length}" for r in routes) +
-                      "): automatic = the header ids clash. One Ethernet PDU: it gets the longest length, a shorter "
-                      "bus the first bytes (CanIf truncates).",
+                      "): one Ethernet PDU gets the longest length, a shorter bus the first bytes (CanIf "
+                      "truncates).",
                       foreground="#b03a00").pack(anchor="w", pady=(6, 0))
         bb = ttk.Frame(self, padding=(10, 0, 10, 10))
         bb.pack(fill="x")

@@ -1084,9 +1084,9 @@ class GatewayApp:
         ecu, group = self._fanout_group()
         if group:
             m.add_separator()
-            m.add_command(label="1:N: one Ethernet PDU for this CAN id, also with another length…",
+            m.add_command(label="1:N: one Ethernet PDU for this CAN id, also when the signal layouts clash…",
                           command=lambda: self.set_fanout(group, True, ecu))
-            m.add_command(label="1:N: automatic (only the same length)",
+            m.add_command(label="1:N: automatic (one PDU when the signal layouts do not clash)",
                           command=lambda: self.set_fanout(group, None, ecu))
         m.tk_popup(e.x_root, e.y_root)
 
@@ -1107,8 +1107,10 @@ class GatewayApp:
             longest = max(r.length for r in routes)
             if not messagebox.askokcancel(TITLE, (
                     f"{m0.name} ({m0.id_text}) from {routes[0].peers[0]}: {lengths} bytes.\n\n"
-                    f"One Ethernet PDU of {longest} bytes is forwarded to every bus. A bus with a shorter CAN PDU "
-                    f"gets the first bytes (CanIf truncates; keep CanIfTxPduTruncation = true).\n\n"
+                    f"One Ethernet PDU of {longest} bytes is forwarded to every bus, also when the DBC files lay out "
+                    f"the signals differently (the receivers of each bus read the bytes with their own layout). A bus "
+                    f"with a shorter CAN PDU gets the first bytes (CanIf truncates; keep CanIfTxPduTruncation = "
+                    f"true).\n\n"
                     f"Only when the DBC files of these buses really describe the same message."), parent=self.win):
                 return
         zonal.set_fanout(self.cfg, ecu or self.cfg.target, routes, value)

@@ -695,7 +695,8 @@ class TopologyPlanner:
                     continue
                 u = lambda link: IdUser(link, header_base_id(r.message, hcfg), r.message.name, r.length,
                                         r.bus.cfg.channel_id, r, f"{ecu}/{r.bus.name}",
-                                        f"{ecu}/{r.bus.name}" if r.direction == CAN_TO_ETH else "")
+                                        f"{ecu}/{r.bus.name}" if r.direction == CAN_TO_ETH else "",
+                                        f"{ecu}/{r.bus.name}" if r.fanout_conflict else "")
                 if r.direction == CAN_TO_ETH:
                     users += [u((ecu, p)) for p in r.peers]
                 elif id(r) not in fed:              # the receiving end of a cross route has the sender's id

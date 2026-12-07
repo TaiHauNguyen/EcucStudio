@@ -289,7 +289,7 @@ class RoutingTableTest(unittest.TestCase):
 
     def test_eth_to_can_same_can_id_is_one_message(self):
         """ETH -> CAN: the same CAN id from the same Ethernet node on two buses is one message (one Ethernet PDU,
-        1:N), whether a routing table row links the buses or not; another signal layout in the DBC files is a note."""
+        1:N), whether a routing table row links the buses or not, when no two signals on the same bits differ."""
         msgs = [(768, "Cmd", 8, "GwEcu", [("CmdSig", 0, 8, "Dev")]),
                 (769, "Other", 8, "GwEcu", [("OtherSig", 0, 8, "Dev")])]
         b = _dbc(self.tmp, "BusB", ["GwEcu", "Dev"], msgs)
@@ -302,10 +302,8 @@ class RoutingTableTest(unittest.TestCase):
         plan = make_plan(cfg)
         self.assertEqual(plan.errors, [])
         r = {x.key: x for x in plan.routes if x.direction == "ETH->CAN"}
-        self.assertIs(r["BusC/Cmd"].fanout_of, r["BusB/Cmd"])          # in the table, other layout: note + warning
-        self.assertIn("1:N although the signal layout differs from BusB in the DBC files", r["BusC/Cmd"].notes)
-        self.assertTrue(any(w.startswith("ETH -> CAN 1:N: the DBC files define another signal layout on 1 bus(es) "
-                                         "(BusC/Cmd)") for w in plan.warnings), plan.warnings)
+        self.assertIs(r["BusC/Cmd"].fanout_of, r["BusB/Cmd"])          # in the table; CmdSig on other bits: no clash
+        self.assertFalse(any("signal layout" in w for w in plan.warnings), plan.warnings)
         self.assertIs(r["BusC/Other"].fanout_of, r["BusB/Other"])      # not in the table: one message as well
         self.assertEqual((r["BusC/Other"].eth_pdu, r["BusC/Other"].header_id), (r["BusB/Other"].eth_pdu, 0x301))
         self.assertEqual(r["BusC/Other"].header_note, "same as BusB/Other (1:N)")

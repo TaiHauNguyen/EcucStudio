@@ -86,11 +86,13 @@ def same_id_items(items) -> set[int]:
         else:
             length = m.length
         links = [(ecu, p) for p in peers] if d in (CAN_TO_ETH, "TX") else [(peers[0], ecu)]
+        owner = (r.fanout_of or r) if isinstance(r, Route) else None
+        own = owner.bus.name if owner is not None and owner.fanout_conflict else ""     # an own PDU: layout clash
         for link in links:
             g = (link, m.can_id, m.extended)
-            groups[g][(m.name, length)].append(i)
+            groups[g][(m.name, length, own)].append(i)
             if isinstance(r, Route) and d == CAN_TO_ETH:
-                sources[(g, (m.name, length))].add(r.bus.name)
+                sources[(g, (m.name, length, own))].add(r.bus.name)
     for g, pdus in groups.items():
         if len(pdus) > 1 or any(len(sources.get((g, k), ())) > 1 for k in pdus):
             out.update(i for ids in pdus.values() for i in ids)

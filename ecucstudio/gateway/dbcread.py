@@ -21,6 +21,7 @@ class Signal:
     initial: float = 0          # raw initial value (GenSigStartValue)
     receivers: list[str] = field(default_factory=list)
     multiplexed: bool = False   # multiplexor or multiplexed signal
+    mux_ids: tuple = ()         # multiplexed signal: the multiplexer values it is sent with (() for the others)
     send_type: str | None = None
     comment: str | None = None
 
@@ -246,6 +247,7 @@ def load(path: str) -> Database:
                 is_float=bool(getattr(s, "is_float", False)), initial=raw_init,
                 receivers=[r for r in (s.receivers or []) if r not in DUMMY_NODES],
                 multiplexed=bool(s.is_multiplexer or s.multiplexer_ids),
+                mux_ids=tuple(s.multiplexer_ids or ()),
                 send_type=_attr(s, defs, "GenSigSendType"), comment=_comment(s.comment)))
         receivers = sorted({r for s in sigs for r in s.receivers} |
                            {r for r in (m.receivers or []) if r not in DUMMY_NODES})
