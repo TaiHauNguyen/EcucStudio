@@ -848,13 +848,17 @@ class TopologyPlanner:
 
     def _com_shares(self, second: dict) -> dict:
         """Com RX of the software of merged nodes (EcuNode.com) on the Ethernet PDU of the ECU's own gateway: the
-        peer sends the CAN id once when the ECU's gateway routes it ETH -> CAN from the same peer and the copy of the
-        old DBC file does not clash with the copies of the gateway's buses (planner.layout_conflict: whole frames,
-        then only the signals the merged nodes / the bus receivers read; names and lengths do not count; with channel
-        ids on both sides: only the PDU of the same CAN bus, the user's rule; a route another ECU feeds carries the PDU of the sender's CAN bus). The Ethernet PDU gets the longest length (Route.eth_length; the CAN buses get the first bytes). Returns
-        {(ECU, message): Route}; plan.com_notes tells why a Com RX keeps a PDU of its own."""
+        receiver follows what the sender sends. An ECU of the network file sends it: the PDU it sends (a route another
+        ECU feeds carries the PDU of the sender's CAN bus). A node outside the network file (the HPC) sends the ECU
+        the PDUs of its gateway's ETH -> CAN routes of that CAN id: the Com RX takes one of them - the one of the same
+        CAN bus (channel id) as the copy of the old DBC file, else the one of the same length, else the longest - when
+        the old copy does not clash with it (planner.layout_conflict, a check that Com reads the right bits: whole
+        frames, then only the signals the merged nodes / the bus receivers read; names and lengths do not count; the
+        same CAN bus is not compared). Only a clash gives the Com RX a PDU of its own, which the sender must send too
+        (a warning, the contract). The Ethernet PDU gets the longest length (Route.eth_length; the CAN buses get the
+        first bytes). Returns {(ECU, message): Route}; plan.com_notes tells why a Com RX keeps a PDU of its own."""
         plan = self.plan
-        out, notes, longer = {}, {}, []
+        out, notes, longer, apart = {}, {}, [], []
         feed = {id(cr.dst): cr.src for cr in plan.enabled_cross}     # fed by another ECU: its PDU
         for node in self.cfg.ecus:
             pl = second.get(node.name)
@@ -885,15 +889,15 @@ class TopologyPlanner:
                     pdu = self._pick(sent, row_ch, msg)[1]
                     g = next((r for r in cands if _same(self._feeder(second, r, node.name, feed)[1], pdu)), None)
                     why = f"{peers[0]} sends it on another Ethernet PDU ({_pdu_text(pdu)})"
-                for r in [] if sent else cands:     # the sender's PDU decides, else channel ids / layouts
-                    r_ch = bus_channel(r.bus.cfg.channel_id)
-                    if row_ch is not None and r_ch is not None:     # channel ids: the PDU of the same CAN bus only
-                        if r_ch == row_ch:
-                            g = r
-                            break
-                        why = why or (f"another CAN bus (channel 0x{r_ch:02X}; the copy of {row.get('bus', '')} has "
-                                      f"channel 0x{row_ch:02X})")
-                        continue
+                size = m.length if m is not None else (parse_int(row.get("length")) or 0)
+                same_bus = lambda r: row_ch is not None and bus_channel(r.bus.cfg.channel_id) == row_ch
+                pos = {id(r): i for i, r in enumerate(cands)}
+                order = [] if sent else sorted(cands, key=lambda r: (not same_bus(r), r.length != size, -r.length,
+                                                                     pos[id(r)]))
+                for r in order:             # the PDUs the HPC sends the ECU: the same CAN bus, then the layouts
+                    if same_bus(r):
+                        g = r
+                        break
                     if m is None:           # no old DBC file: the same message and length only
                         ok = r.message.name == msg and r.length == (parse_int(row.get("length")) or 0)
                         if not ok:
@@ -912,7 +916,9 @@ class TopologyPlanner:
                     g = r
                     break
                 if g is None:
-                    notes[(node.name, msg)] = f"a PDU of its own, not the one of {cands[0].key}: {why}"
+                    notes[(node.name, msg)] = f"a PDU of its own, not the one of {(order or cands)[0].key}: {why}"
+                    if not sent:
+                        apart.append(f"{node.name} {msg} from {peers[0]}")
                     continue
                 out[(node.name, msg)] = mine[id(g)] = g
                 length = m.length if m is not None else (parse_int(row.get("length")) or 0)
@@ -925,6 +931,11 @@ class TopologyPlanner:
                                        f"copy on it): {r.bus.name} gets the first {r.length} (CanIf truncates)")
                         longer.append(f"{node.name}/{r.key} {r.length} of {g.eth_length}")
         plan.com_shared, plan.com_notes = out, notes
+        if apart:
+            self.warn(f"{len(apart)} Com RX PDU(s) get an Ethernet PDU of their own although the ECU's gateway gets "
+                      f"the CAN id from the same node (the signal layout of the old DBC file clashes, Remark): "
+                      f"{', '.join(apart[:6])}{' ...' if len(apart) > 6 else ''}. The sender must send that PDU too "
+                      f"(contract file, Message report).")
         if longer:
             self.warn(f"ETH -> CAN with a longer Ethernet PDU (a Com RX of the ECU with a longer copy shares it): "
                       f"{', '.join(longer[:4])}{' ...' if len(longer) > 4 else ''} bytes. PduR hands it to CanIf, "

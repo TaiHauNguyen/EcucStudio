@@ -1373,6 +1373,33 @@ class EthComTest(unittest.TestCase):
         lamp = next(dict(zip(paths.COM_COLUMNS, r)) for r in rep.com if r[4] == "LampReq")
         self.assertEqual(lamp["ETH send"], "collect <= 5 ms")
 
+    def test_contract_lists_the_com_pdus(self):
+        """The contract (every Ethernet PDU of the network, for the other Ethernet nodes) lists the Com PDUs that are
+        PDUs of their own: a Com TX (Bus "Com TX (<old bus>)"), a Com RX the sender sends only for it (Receiver bus
+        "Com RX (<old bus>)/<message>"); a Com PDU that is the PDU of a gateway route is listed once. The Com rows of
+        the ECUs not generated now stay in the file."""
+        import csv
+        from ecucstudio.gateway.topology.writer import contract_rows, write_contract
+        cps = {n: self.com_plan(n) for n in ("ZoneB", "ZoneC")}
+        tp = self.tp["ZoneB"]
+        rows = contract_rows(tp, cps)
+        com = {(r[0], r[8], r[2]): r for r in rows if r[1].startswith("Com TX") or r[10].startswith("Com RX")}
+        self.assertEqual(sorted(com), [("Central", "ZoneC", "GwOwnBody"), ("ZoneB", "Central", "LampReq"),
+                                       ("ZoneC", "Central", "DoorState")])
+        self.assertEqual(com[("ZoneC", "Central", "DoorState")][1:7],
+                         ("Com TX (BodyCAN)", "DoorState", "0x300", 2, "DoorState_oBodyCAN", "0x00030300"))
+        self.assertEqual(com[("Central", "ZoneC", "GwOwnBody")][10], "Com RX (BodyCAN)/GwOwnBody")
+        self.assertEqual(com[("Central", "ZoneC", "GwOwnBody")][6], "0x00030330")
+        # DoorState ZoneC -> ZoneB: the gateway route's PDU (Com RX of ZoneB on it, Com TX of ZoneC): one row
+        self.assertEqual(len([r for r in rows if (r[0], r[8], r[2]) == ("ZoneC", "ZoneB", "DoorState")]), 1)
+        path = os.path.join(self.tmp, "contract_test.csv")
+        write_contract(tp, path, cps)
+        write_contract(tp, path, {"ZoneB": cps["ZoneB"]})       # only ZoneB now: the rows of ZoneC's Com stay
+        with open(path, newline="", encoding="utf-8-sig") as fh:
+            again = {(r[0], r[8], r[2]) for r in list(csv.reader(fh, delimiter=";"))[1:]
+                     if r[1].startswith("Com TX") or r[10].startswith("Com RX")}
+        self.assertEqual(again, set(com))
+
     def test_com_rx_from_a_gateway_route_takes_its_header_id(self):
         """A Com RX that another zonal ECU's gateway route sends (CAN -> ETH): the PDU of that route, its header id
         (channel id of the bus it comes from), also when the Com copy is of another old bus (another channel id)."""
