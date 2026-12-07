@@ -1509,11 +1509,13 @@ class Planner:
 
         The user's rule when every bus of the copies has a channel id (BusInput.channel_id): no 1:N and no layout
         compare - every bus gets an Ethernet PDU of its own (PER_BUS), header id <channel id><CAN id>. Not for copies
-        whose Ethernet PDU another ECU defines (override "eth_pdu": the receiving end of an ECU -> ECU route)."""
+        whose Ethernet PDU another ECU defines (override "eth_pdu": the receiving end of an ECU -> ECU route) or sends
+        (override "eth_peer" other than the default peer: an Ethernet node of the network, e.g. the Com TX of a node
+        merged into another zonal ECU, sends one PDU): one PDU, 1:N to the buses."""
         plan = self.plan
         for r in plan.routes:
             r.fanout_of, r.fanout_reason, r.fanout_conflict = None, "", ""
-        groups, forced = collections.OrderedDict(), set()
+        groups, forced, sent = collections.OrderedDict(), set(), set()
         for r in plan.enabled_routes:
             if r.direction != ETH_TO_CAN or r.can_problem:
                 continue
@@ -1526,9 +1528,12 @@ class Planner:
             groups.setdefault(family, []).append(r)
             if over.get("fanout") is True:
                 forced.add(family)
+            peer = over.get("eth_peer")
+            if peer and sanitize(str(peer)) not in ("default", plan.default_peer):
+                sent.add(family)                        # another node of the network sends one PDU
         n, layout, renamed, cut, unused, clashed, per_bus = 0, [], [], [], [], [], []
         for family, rs in groups.items():
-            if family not in forced and len(rs) > 1 and not any(family[3:]) and all(
+            if family not in forced | sent and len(rs) > 1 and not any(family[3:]) and all(
                     bus_channel(r.bus.cfg.channel_id) is not None for r in rs):
                 for r in rs:                            # an Ethernet PDU per bus, header id <channel id><CAN id>
                     r.fanout_conflict = PER_BUS
@@ -2191,9 +2196,8 @@ COLLISION_FLAG_HELP = ("Off: the second PDU with the same header id on one link 
                        "The other Ethernet node must use the same header id: see the Header ID column / Message "
                        "report.")
 CLASH_HELP = ("Disable one of them, enter another header id, give their CAN buses a channel id (header id = channel "
-              "id + CAN id when the CAN id is on two or more CAN buses or twice on one link; Zonal Migration tab 2, or "
-              "\"channel_id\" of the bus), or switch on the collision flag (header id + a flag bit when the CAN id "
-              "is twice on one link).")
+              "id + CAN id for every CAN bus with a channel id; Zonal Migration tab 2, or \"channel_id\" of the bus), "
+              "or switch on the collision flag (header id + a flag bit when the CAN id is twice on one link).")
 
 
 # ---------------------------------------------------------------------------- header id with the CAN channel id
@@ -2209,9 +2213,8 @@ def bus_channel(value) -> int | None:
 
 
 def channel_header_id(channel, base_id: int) -> int | None:
-    """Header id <reserved (1 byte) = 0> <CAN channel id (1 byte)> <CAN id (2 bytes)> for a CAN id that is twice on
-    one link (channel 3, CAN id 0x49A -> 0x0003049A); None without channel id or when the CAN id needs more than 2
-    bytes."""
+    """Header id <reserved (1 byte) = 0> <CAN channel id (1 byte)> <CAN id (2 bytes)> of a CAN PDU on Ethernet
+    (channel 3, CAN id 0x49A -> 0x0003049A); None without channel id or when the CAN id needs more than 2 bytes."""
     ch, can = bus_channel(channel), base_id & 0x7FFFFFFF
     if ch is None or can > 0xFFFF:
         return None
@@ -2225,14 +2228,15 @@ class IdUser:
     base_id: int
     name: str                   # message
     length: int
-    channel: int | None         # channel id of its CAN bus (Com PDU: of the old bus whose DBC file defines it)
+    channel: int | None         # channel id of the CAN bus the frame is on at the Ethernet boundary (CAN -> ETH: the
+                                # bus it comes from, ETH -> CAN: the bus it goes to, Com PDU: the old bus whose DBC
+                                # file defines it)
     ref: object                 # what gets the id: a Route, or a hashable key (Com PDU)
     where: str = ""             # its CAN bus, for the texts
     source: str = ""            # CAN -> ETH route: the CAN bus it comes from (the same message from two buses = two
                                 # PDUs); "" = a use of the PDU of that layout (receiving end, Com PDU)
     split: str = ""             # ETH -> CAN route with an Ethernet PDU of its own because its signal layout clashes
                                 # with the other copies (Route.fanout_conflict): its bus; "" = the first copy
-    plain: bool = False         # a message row of the routing table (ECU -> ECU): header id = CAN id, no channel id
 
 
 def ref_key(ref):
@@ -2240,46 +2244,29 @@ def ref_key(ref):
 
 
 def channel_choice(users: list[IdUser]) -> tuple[dict, list[str]]:
-    """Header ids: the CAN id, unless the CAN id is used twice. Then <channel id><CAN id> (channel_header_id).
+    """Header ids <channel id><CAN id> (channel_header_id).
 
-    First (the user's rule): a CAN id on two or more CAN buses (channel ids) among all *users* - every link, every
-    ECU, also an ECU with only one of these buses - gets <channel id><CAN id> on every PDU, when each of them has a
-    channel id; uses on one bus share the id (1:N on one bus, a Com RX on that bus's PDU). Except a message the routing
-    table routes as a whole message to another ECU (IdUser.plain): the CAN id, unless it is twice on its link.
+    The user's rule: every CAN PDU on Ethernet whose CAN bus has a channel id gets <channel id><CAN id>, always (also a
+    CAN id that is once in the network, also a message row of the routing table). The channel is the one of the CAN
+    bus the frame is on where it meets Ethernet (IdUser.channel); uses on one bus share the id (1:N on one bus, a Com
+    RX on that bus's PDU).
 
-    Then per link: a CAN id twice on one link for different PDUs: another layout (another message, or the same message
+    A PDU without channel id (or with a CAN id longer than 2 bytes) keeps the CAN id (channel_gaps tells) unless it is
+    twice on one link for different PDUs without channel id: another layout (another message, or the same message
     with another length), a copy routed ETH -> CAN with an Ethernet PDU of its own (IdUser.split), or the same message
-    routed CAN -> ETH from two CAN buses (a backup bus: the receiver must tell the copies apart). Each of them gets
-    <channel id><CAN id>, all of them or none: when one PDU of the group has no channel id (or a CAN id longer than 2
-    bytes) every one keeps the CAN id (a clash: error, or the collision flag). Uses of one PDU count once; a use without
-    a source when the copies come from two buses (a Com RX) gets no id here (it takes the id of the sender's route).
+    routed CAN -> ETH from two CAN buses (a backup bus). Then it is a clash (error, or the collision flag): reported
+    as missing. Uses of one PDU count once.
     Returns ({ref_key: (header id, note)}, texts of the PDUs that need a channel id and have none)."""
-    out, missing, done = {}, [], set()
-    by_id = collections.defaultdict(list)
-    for u in users:
-        by_id[u.base_id].append(u)
-    for base, us in by_id.items():
-        chans = list(dict.fromkeys(bus_channel(u.channel) for u in us))
-        if len(chans) < 2 or None in chans or (base & 0x7FFFFFFF) > 0xFFFF:
-            continue                        # on one bus only, or a bus without channel id: the rule per link below
-        where = {}
-        for u in us:
-            if u.where:
-                where.setdefault(bus_channel(u.channel), []).append(u.where)
-        for u in us:
-            if u.plain:
-                continue                    # a message row of the routing table: per link only
-            ch = bus_channel(u.channel)
-            others = list(dict.fromkeys(w for c, ws in where.items() if c != ch for w in ws))
-            others = ", ".join(others[:4]) + (f" + {len(others) - 4} more" if len(others) > 4 else "")
-            out.setdefault(ref_key(u.ref), (channel_header_id(ch, base), f"channel {ch} + CAN id (CAN id also on "
-                                                                         f"{others or 'another bus'})"))
-            done.add(id(u))
+    out, missing = {}, []
     groups = collections.defaultdict(list)
     for u in users:
-        if id(u) not in done:
+        ch = bus_channel(u.channel)
+        hid = channel_header_id(ch, u.base_id) if ch is not None else None
+        if hid is not None:
+            out.setdefault(ref_key(u.ref), (hid, f"channel {ch} + CAN id"))
+        else:
             groups[(u.link, u.base_id)].append(u)
-    for (link, base), us in groups.items():
+    for (link, base), us in groups.items():  # without channel id: the CAN id, a clash when twice on the link
         layouts: dict = {}
         for u in us:
             layouts.setdefault((u.name, u.length, u.split), []).append(u)
@@ -2293,27 +2280,27 @@ def channel_choice(users: list[IdUser]) -> tuple[dict, list[str]]:
                     pdus[(name, length, src)] = [u for u in same if u.source == src]
         if len(pdus) < 2:
             continue
-        ids, lacking = {}, []
+        why = "no channel id" if (base & 0x7FFFFFFF) <= 0xFFFF else "CAN id longer than 2 bytes"
         for key, same in pdus.items():
-            ch = next((u.channel for u in same if bus_channel(u.channel) is not None), None)
-            ids[key] = (channel_header_id(ch, base), bus_channel(ch))
-            if ids[key][0] is None:
-                why = "no channel id" if (base & 0x7FFFFFFF) <= 0xFFFF else "CAN id longer than 2 bytes"
-                lacking.append(f"{key[0]} ({', '.join(dict.fromkeys(u.where for u in same if u.where)) or '?'}: {why})")
-        if lacking:                         # every PDU of the group or none: the CAN id stays (clash / flag)
-            missing += [t for t in lacking if t not in missing]
-            continue
-        for (name, length, src), same in pdus.items():
-            hid, ch = ids[(name, length, src)]
-            others = ", ".join(dict.fromkeys(f"{n} ({s})" if s else n for (n, ln, s) in pdus
-                                             if (n, ln, s) != (name, length, src)))
-            note = f"channel {ch} + CAN id (also {others} on the link)"
-            for u in same:
-                out.setdefault(ref_key(u.ref), (hid, note))
-    for u in users:                         # unless twice on its link (above): the CAN id on purpose
-        if u.plain:
-            out.setdefault(ref_key(u.ref), (u.base_id, "CAN id (message row of the routing table)"))
+            t = f"{key[0]} ({', '.join(dict.fromkeys(u.where for u in same if u.where)) or '?'}: {why})"
+            if t not in missing:
+                missing.append(t)
     return out, missing
+
+
+def channel_gaps(users: list[IdUser]) -> list[str]:
+    """The CAN PDUs that keep the CAN id as header id although other buses have channel ids (the user's rule: always
+    <channel id><CAN id>): their bus has no channel id, or the CAN id is longer than 2 bytes."""
+    if not any(bus_channel(u.channel) is not None for u in users):
+        return []
+    out = []
+    for u in users:
+        ch = bus_channel(u.channel)
+        if ch is None or channel_header_id(ch, u.base_id) is None:
+            t = f"{u.where or u.name} ({'no channel id' if ch is None else 'CAN id longer than 2 bytes'})"
+            if t not in out:
+                out.append(t)
+    return out
 
 
 def channel_form(hid: int, base_id: int) -> bool:
@@ -2333,7 +2320,7 @@ def breaks_channel_rule(kept: int, rule: int, base_id: int) -> bool:
 
 def rechannel_warning(changed: list[str]) -> str:
     return (f"{len(changed)} header id(s) kept from the previous file / lock file follow the CAN channel id rule now "
-            f"(<channel id><CAN id> when the CAN id is twice on one Ethernet link, else the CAN id): "
+            f"(<channel id><CAN id> for every CAN bus with a channel id, else the CAN id): "
             f"{', '.join(changed[:6])}{' ...' if len(changed) > 6 else ''}. Tell the other Ethernet nodes (Message "
             f"report).")
 

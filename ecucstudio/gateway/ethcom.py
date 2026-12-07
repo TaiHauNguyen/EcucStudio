@@ -16,9 +16,9 @@ import and the software of the merged nodes keeps its data mapping.
   gateway's Ethernet PDU, which gets the longest length (DaVinci: PduR from SoAd to Com and CanIf).
 * ECU without CAN bus: a file of its own with only the Com PDUs (as the ETH Database writes it).
 
-Header ids: <channel id><CAN id> when the topology plan chose it (the CAN id twice on one link with another layout or
-from two CAN buses: TopologyPlan.com_ids), else the one of the peer's gateway route of that message (ETH -> CAN from this ECU, CAN -> ETH
-to it), else the CAN id; checked unique per link with the ECU's own gateway routes. A Com RX shares the gateway's
+Header ids: the one the topology plan chose (TopologyPlan.com_ids: <channel id><CAN id> of the old bus, or the id of
+the PDU another ECU sends), else the one of the peer's gateway route of that message (ETH -> CAN from this ECU, CAN ->
+ETH to it), else the CAN id; checked unique per link with the ECU's own gateway routes. A Com RX shares the gateway's
 Ethernet PDU only when the lengths match; else it is a PDU of its own (header id with the channel id).
 """
 from __future__ import annotations
