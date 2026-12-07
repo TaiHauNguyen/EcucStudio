@@ -137,9 +137,10 @@ class ZonalTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "network.lock.json")))
 
     def test_same_can_id_on_one_link_gets_the_channel_id(self):
-        """A CAN id twice on one Ethernet link with another layout: header id <channel id (1 byte)><CAN id (2 bytes)>
-        when the CAN buses have a channel id, else an error as before; the same layout twice stays an error; the Com
-        PDUs on Ethernet of the network file count too."""
+        """The user's rule: every CAN PDU on Ethernet whose CAN bus has a channel id gets header id <channel id (1 byte)>
+        <CAN id (2 bytes)>, also a CAN id that is once on its link; both ends of a link the same value; the Com PDUs on
+        Ethernet of the network file too. A bus without channel id keeps the CAN id (a warning), twice on one link: an
+        error as before."""
         from ecucstudio.gateway import planner
         self.assertEqual(planner.channel_header_id(5, 0x49A), 0x0005049A)
         self.assertIsNone(planner.channel_header_id(None, 0x49A))
@@ -154,6 +155,7 @@ class ZonalTest(unittest.TestCase):
         tplan = make_topology_plan(self.cfg)
         self.assertTrue(any("header id 0x00000102" in e for e in tplan.errors), tplan.errors)
         self.assertTrue(any("no CAN channel id" in w and "DashState" in w for w in tplan.warnings), tplan.warnings)
+        self.assertFalse(any("keep the CAN id as header id" in w for w in tplan.warnings))   # nobody has channel ids
         bus_a, bus_b = self.cfg.ecus[0].gateway.buses
         bus_a.channel_id, bus_b.channel_id = 1, 2
         zone_b = self.cfg.ecus[1]
@@ -167,19 +169,19 @@ class ZonalTest(unittest.TestCase):
         a, b = self.routes(tplan, "ZoneA"), self.routes(tplan, "ZoneB")
         self.assertEqual(a["BusA/Extra", "CAN->ETH"].header_id, 0x00010102)
         self.assertEqual(a["BusB/DashState", "CAN->ETH"].header_id, 0x00020102)
-        self.assertTrue(a["BusB/DashState", "CAN->ETH"].header_note.startswith("channel 2 + CAN id"),
-                        a["BusB/DashState", "CAN->ETH"].header_note)
+        self.assertEqual(a["BusB/DashState", "CAN->ETH"].header_note, "channel 2 + CAN id")
         self.assertEqual(b["BusC/Door", "CAN->ETH"].header_id, 0x00030200)            # the gateway's Door
         self.assertEqual(a["BusA/Door", "ETH->CAN"].header_id, 0x00030200)            # the other end, the same
         self.assertEqual(tplan.com_ids[("ZoneB", "ZoneA", "Door2")][0], 0x00090200)   # the Com PDU
-        self.assertEqual(b["BusC/Wheel", "ETH->CAN"].header_id, 0x101)                # once on its link: CAN id
+        self.assertEqual(a["BusA/Wheel", "CAN->ETH"].header_id, 0x00010101)           # once on its link: also
+        self.assertEqual(b["BusC/Wheel", "ETH->CAN"].header_id, 0x00010101)           # the other end, the same
+        self.assertFalse(any("keep the CAN id as header id" in w for w in tplan.warnings), tplan.warnings)
         # page 4 filter "same id": the rows of a CAN id used twice on one link, not both ends of one PDU
         from ecucstudio.gateway import report
         items = [(e, r, row) for e in ("ZoneA", "ZoneB") for r, row in report.route_items(tplan.plans[e])]
         same = {(items[i][0], items[i][2][3], items[i][2][4], items[i][2][2]) for i in report.same_id_items(items)}
         self.assertIn(("ZoneA", "BusA", "Extra", "CAN->ETH"), same)
         self.assertIn(("ZoneA", "BusB", "DashState", "CAN->ETH"), same)
-        self.assertIn(("ZoneB", "BusC", "Door", "CAN->ETH"), same)                   # channel id (Com PDU Door2)
         self.assertNotIn(("ZoneA", "BusA", "Wheel", "CAN->ETH"), same)                # one PDU, two ends
         self.assertNotIn(("ZoneB", "BusC", "Wheel", "ETH->CAN"), same)
         # the same message (same layout) from two buses to one node (a backup bus): two PDUs, the receiver tells
@@ -193,38 +195,35 @@ class ZonalTest(unittest.TestCase):
         a, b = self.routes(tplan, "ZoneA"), self.routes(tplan, "ZoneB")
         self.assertEqual(a["BusA/Extra", "CAN->ETH"].header_id, 0x00010102)
         self.assertEqual(a["BusB/Extra", "CAN->ETH"].header_id, 0x00020102)
-        self.assertEqual(a["BusB/Extra", "CAN->ETH"].header_note,
-                         "channel 2 + CAN id (CAN id also on ZoneA/BusA, ZoneB/BusC)")
-        # the user's rule: the CAN id is on several buses of the network, so ZoneB's only copy (Central -> BusC) gets
-        # its channel id too
         self.assertEqual(b["BusC/Extra", "ETH->CAN"].header_id, 0x00030102)
         items = [(e, r, row) for e in ("ZoneA", "ZoneB") for r, row in report.route_items(tplan.plans[e])]
         same = {(items[i][0], items[i][2][3], items[i][2][4], items[i][2][2]) for i in report.same_id_items(items)}
         self.assertIn(("ZoneA", "BusA", "Extra", "CAN->ETH"), same)
         self.assertIn(("ZoneA", "BusB", "Extra", "CAN->ETH"), same)
         self.assertNotIn(("ZoneA", "BusA", "Wheel", "CAN->ETH"), same)
-        # the ids of the last generation (lock file) follow the rule: a kept CAN id of the group gets the channel id,
-        # a kept channel id of a CAN id that is once on its link becomes the CAN id again
+        # the ids of the last generation (lock file) follow the rule: a kept CAN id gets the channel id
         self.cfg.save_lock({"ZoneA/BusA/Extra": 0x102, "ZoneA/BusA/Wheel": 0x00010101,
                             "ZoneA/BusA/EngineData": 0x100})
         tplan = make_topology_plan(self.cfg)
         self.assertEqual(tplan.errors, [])
         a, b = self.routes(tplan, "ZoneA"), self.routes(tplan, "ZoneB")
         self.assertEqual(a["BusA/Extra", "CAN->ETH"].header_id, 0x00010102)
-        self.assertEqual(a["BusB/Extra", "CAN->ETH"].header_id, 0x00020102)
-        self.assertEqual(a["BusA/Wheel", "CAN->ETH"].header_id, 0x101)
-        self.assertEqual(b["BusC/Wheel", "ETH->CAN"].header_id, 0x101)                 # the other end follows
-        self.assertEqual(a["BusA/EngineData", "CAN->ETH"].header_note, "kept (lock file)")
+        self.assertEqual(a["BusA/Wheel", "CAN->ETH"].header_id, 0x00010101)
+        self.assertEqual(a["BusA/Wheel", "CAN->ETH"].header_note, "kept (lock file)")
+        self.assertEqual(b["BusC/Wheel", "ETH->CAN"].header_id, 0x00010101)            # the other end follows
+        self.assertEqual(a["BusA/EngineData", "CAN->ETH"].header_id, 0x00010100)
         self.assertTrue(any("CAN channel id rule" in w and "ZoneA/BusA/Extra 0x00000102 -> 0x00010102" in w
-                            and "ZoneA/BusA/Wheel 0x00010101 -> 0x00000101" in w for w in tplan.warnings),
+                            and "ZoneA/BusA/EngineData 0x00000100 -> 0x00010100" in w for w in tplan.warnings),
                         tplan.warnings)
         os.remove(self.cfg.lock_path)
-        # one bus of the group without channel id: none of them gets one (the CAN id twice: an error)
+        # one bus without channel id: it keeps the CAN id (a warning), the others have theirs
         bus_b.channel_id = None
         tplan = make_topology_plan(self.cfg)
-        self.assertTrue(any("header id 0x00000102" in e for e in tplan.errors), tplan.errors)
-        self.assertNotEqual(self.routes(tplan, "ZoneA")["BusA/Extra", "CAN->ETH"].header_id, 0x00010102)
-        self.assertTrue(any("from two CAN buses" in w and "Extra (ZoneA/BusB: no channel id)" in w
+        self.assertEqual(tplan.errors, [])
+        a = self.routes(tplan, "ZoneA")
+        self.assertEqual((a["BusA/Extra", "CAN->ETH"].header_id, a["BusB/Extra", "CAN->ETH"].header_id),
+                         (0x00010102, 0x102))
+        self.assertTrue(any("keep the CAN id as header id" in w and "ZoneA/BusB (no channel id)" in w
                             for w in tplan.warnings), tplan.warnings)
         # without channel ids: an error as before, and a warning that names the buses
         bus_a.channel_id = None
@@ -235,8 +234,9 @@ class ZonalTest(unittest.TestCase):
 
     def test_channel_choice_backup_bus(self):
         """The same message from two CAN buses of one ECU to one node: one PDU per bus (<channel id><CAN id>); a use
-        without a source (Com RX at the receiver) gets no id of its own; one source: one PDU, no channel id."""
-        from ecucstudio.gateway.planner import IdUser, channel_choice
+        without a source and without channel id (Com RX at the receiver) gets no id of its own; one source: its
+        channel id all the same (the user's rule: always)."""
+        from ecucstudio.gateway.planner import IdUser, channel_choice, channel_gaps
         link = ("Zone", "Hpc")
         a = IdUser(link, 0x20D, "Brake", 8, 2, "ra", "Zone/BusA", "Zone/BusA")
         b = IdUser(link, 0x20D, "Brake", 8, 7, "rb", "Zone/BusB", "Zone/BusB")
@@ -244,10 +244,14 @@ class ZonalTest(unittest.TestCase):
         chosen, missing = channel_choice([a, b, rx])
         self.assertEqual((chosen["ra"][0], chosen["rb"][0], missing), (0x0002020D, 0x0007020D, []))
         self.assertNotIn(("Zone", "Hpc", "Brake"), chosen)
-        self.assertEqual(channel_choice([a, rx]), ({}, []))
-        b.channel = None
-        chosen, missing = channel_choice([a, b])
-        self.assertEqual((chosen, missing), ({}, ["Brake (Zone/BusB: no channel id)"]))    # all or none
+        self.assertEqual(channel_choice([a, rx]), ({"ra": (0x0002020D, "channel 2 + CAN id")}, []))     # always
+        b.channel = None                    # a bus without channel id keeps the CAN id (a warning)
+        self.assertEqual(channel_choice([a, b]), ({"ra": (0x0002020D, "channel 2 + CAN id")}, []))
+        self.assertEqual(channel_gaps([a, b, rx]), ["Zone/BusB (no channel id)", "Hpc Com (no channel id)"])
+        a.channel = None                    # nobody has one: the CAN id twice on the link needs them (all or none)
+        self.assertEqual(channel_choice([a, b]), ({}, ["Brake (Zone/BusA: no channel id)",
+                                                       "Brake (Zone/BusB: no channel id)"]))
+        self.assertEqual(channel_gaps([a, b]), [])
 
     def test_handled_by_gateway_or_app(self):
         """First column of the route table: who handles each message. The network file says which messages the
@@ -588,7 +592,8 @@ class ZonalTest(unittest.TestCase):
     def test_com_rx_on_the_gateway_pdu_by_layout(self):
         """The HPC sends a CAN id that the zonal ECU's gateway routes to a CAN bus (8 bytes) and the software of a node
         merged into it receives (Com RX, the old DBC copy: another name, 12 bytes). Without channel id of the old bus,
-        no layout clash: one Ethernet PDU (1:N ETH -> CAN + Com RX), header id = CAN id, the Ethernet PDU gets 12 bytes
+        no layout clash: one Ethernet PDU (1:N ETH -> CAN + Com RX), header id of the gateway's bus (channel id 8 +
+        CAN id), the Ethernet PDU gets 12 bytes
         (the CAN bus the first 8); a clash in a signal the merged node reads: two PDUs. With channel ids (the user's
         rule): one PDU only when the copy is of the same CAN bus, else two PDUs with <channel id><CAN id>."""
         from ecucstudio.gateway import zonal
@@ -611,10 +616,10 @@ class ZonalTest(unittest.TestCase):
         self.assertEqual(tp.errors, [])
         r = next(x for x in tp.plans["ZoneC"].routes if x.key == "BusL/LightSet" and x.direction == "ETH->CAN")
         self.assertIs(tp.com_shared[("ZoneC", "BLightSet")], r)
-        self.assertEqual((r.header_id, r.eth_length), (0x402, 12))
+        self.assertEqual((r.header_id, r.eth_length), (0x00080402, 12))      # BusL has channel id 8: always
         self.assertIn("Ethernet PDU of 12 bytes (Com of ZoneC receives a longer copy on it): BusL gets the first 8 "
                       "(CanIf truncates)", r.notes)
-        self.assertNotIn(("Central", "ZoneC", "BLightSet"), tp.com_ids)
+        self.assertEqual(tp.com_ids[("Central", "ZoneC", "BLightSet")][0], 0x00080402)    # the gateway's PDU
         self.assertTrue(any("longer Ethernet PDU" in w for w in tp.warnings), tp.warnings)
         # the merged node reads Mode on 16 bits where the gateway's bus has Mode and Level: two PDUs
         old([("Mode", 0, 16, "BodyCtl")])
@@ -641,7 +646,7 @@ class ZonalTest(unittest.TestCase):
         self.assertEqual(tp.errors, [])
         r = next(x for x in tp.plans["ZoneC"].routes if x.key == "BusL/LightSet" and x.direction == "ETH->CAN")
         self.assertIs(tp.com_shared[("ZoneC", "BLightSet")], r)
-        self.assertEqual(r.header_id, 0x402)
+        self.assertEqual(r.header_id, 0x00080402)
 
     def test_pdu_collection_of_the_target_ecu(self):
         """Main window: PDU collection is set per ECU in the network file; the plan, the gateway file and the CANoe test

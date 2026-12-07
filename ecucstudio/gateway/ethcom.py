@@ -358,9 +358,8 @@ def _check_links(cp: ComPlan, own):
                                  f"ids, 2 Buses, double-click the row)")
             elif len(names) > 1:
                 cp.errors.append(f"Header id 0x{hid:08X} twice on the link {a} -> {b}: {', '.join(sorted(names))} "
-                                 f"(give the CAN buses a channel id: header id <channel id><CAN id> when the layouts "
-                                 f"differ or the PDUs come from two CAN buses; or switch one Com PDU off in the network file, or disable the gateway "
-                                 f"route)")
+                                 f"(give each CAN bus its own channel id: header id <channel id><CAN id>; or switch "
+                                 f"one Com PDU off in the network file, or disable the gateway route)")
 
 
 # ---------------------------------------------------------------------------- rows for the window / report

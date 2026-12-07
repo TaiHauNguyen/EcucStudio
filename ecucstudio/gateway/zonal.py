@@ -421,10 +421,13 @@ def planning_config(t: TopologyConfig, dbs: dict | None = None) -> TopologyConfi
     p.cross.also_to_default_peer = True       # the rules of the main window, also for network files made before
     p.cross.from_default_peer = True
     p.one_socket = True                       # every node sends from and receives on its port base
+    p.peer_com = {}                           # Com PDUs on Ethernet of the zonal ECUs without CAN bus (header ids)
     for e in list(p.ecus):
         if not e.gateway.buses:
             p.ecus.remove(e)
             p.peers.append(PeerNode(name=e.name, ip=e.ip, tx_port=e.tx_port, mac=e.mac))
+            if getattr(e, "com", None):
+                p.peer_com[e.name] = list(e.com)
             continue
         e.generate = t.target in (ALL, e.name)
         g = e.gateway

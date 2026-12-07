@@ -688,7 +688,9 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(sorted(os.path.basename(p) for p in g.dbc_files.values()),
                          ["BodyCAN.dbc", "Chassis_CAN.dbc", "PowerCAN.dbc", "ZoneB_Extra.dbc"])
         self.assertEqual(g.problems, ["The new network has 1 problem(s) (3 New paths): solve them first"])
-        self.assertEqual(g.warnings, [])
+        self.assertEqual(g.warnings, ["CAN bus(es) without channel id: PowerCAN, Chassis_CAN, ZoneB_Extra: their PDUs on "
+                                      "Ethernet keep the CAN id as header id (the others: <channel id><CAN id>); set "
+                                      "the channel id in 2 Zonal network"])
         wb = openpyxl.load_workbook(g.report_path, read_only=True)
         self.assertEqual(wb.sheetnames, ["Summary", "New CAN messages", "Routing table", "Ethernet Com", "Problems"])
         wb.close()
@@ -1245,13 +1247,13 @@ class EthComTest(unittest.TestCase):
         self.assertEqual((cp.errors, cp.warnings), ([], []))
         rows = {(r.direction, r.name): r for r in cp.enabled_rows}
         self.assertEqual(len(rows), 5)
-        self.assertEqual(cp.ids[("RX", "BattState")], {"ZoneA": 0x100})
-        self.assertEqual(rows[("RX", "BattState")].header_note, "as ZoneA sends it (CAN->ETH)")
+        self.assertEqual(cp.ids[("RX", "BattState")], {"ZoneA": 0x00050100})     # as ZoneA sends it (PowerCAN)
+        self.assertEqual(rows[("RX", "BattState")].header_note, "channel 5 + CAN id")
         self.assertEqual(rows[("RX", "BattState")].bus, "PowerCAN")             # the frame ZoneA routes
-        self.assertEqual(cp.ids[("TX", "DoorState")], {"Central": 0x300, "ZoneB": 0x300})    # the old gateway got it
+        self.assertEqual(cp.ids[("TX", "DoorState")], {"Central": 0x00030300, "ZoneB": 0x00030300})  # old BodyCAN
         self.assertEqual(rows[("TX", "DoorState")].members, ["DoorCtl"])
         self.assertTrue(rows[("TX", "GwBodyInfo")].whole)      # no merged node sends it in the old DBC
-        self.assertEqual(cp.ids[("RX", "GwOwnBody")], {"Central": 0x330})        # from the HPC: the CAN id
+        self.assertEqual(cp.ids[("RX", "GwOwnBody")], {"Central": 0x00030330})   # from the HPC: channel of BodyCAN
         self.assertEqual(cp.shared, {})
 
     def test_file_without_can_bus(self):
@@ -1266,7 +1268,7 @@ class EthComTest(unittest.TestCase):
         self.assertEqual(pdus, ["BattState_oPowerCAN", "DoorState_oBodyCAN", "DoorToLamp_oBodyCAN",
                                 "GwBodyInfo_oInfoCAN", "GwOwnBody_oBodyCAN"])
         ids = {b.el(p).findtext(q("HEADER-ID")) for p in b.of_type("SO-CON-I-PDU-IDENTIFIER")}
-        self.assertEqual(ids, {str(x) for x in (0x100, 0x330, 0x300, 0x340, 0x400)})
+        self.assertEqual(ids, {str(x) for x in (0x00050100, 0x00030330, 0x00030300, 0x00030340, 0x400)})  # InfoCAN: none
         conns = sorted(p.rsplit("/", 1)[-1] for p in b.of_type("STATIC-SOCKET-CONNECTION"))
         self.assertEqual(conns, ["SC_ZoneC_Central", "SC_ZoneC_ZoneA", "SC_ZoneC_ZoneB"])
         ports = {b.el(p).findtext(q("TCP-UDP-CONFIG") + "/" + q("UDP-TP") + "/" + q("UDP-TP-PORT") + "/" +
@@ -1282,7 +1284,7 @@ class EthComTest(unittest.TestCase):
         cp = self.com_plan("ZoneB")
         self.assertEqual(cp.errors, [])
         self.assertEqual(sorted(cp.shared), ["DoorState"])          # one PDU with the gateway route from ZoneC
-        self.assertEqual(cp.ids[("RX", "DoorState")], {"ZoneC": 0x300})
+        self.assertEqual(cp.ids[("RX", "DoorState")], {"ZoneC": 0x00030300})
         tp = self.tp["ZoneB"]
         res = generate_topology(tp, ["ZoneB"], {"ZoneB": ethcom.gateway_writer(cp)})[0][1]
         b = Base(res.output)
@@ -1313,6 +1315,19 @@ class EthComTest(unittest.TestCase):
         with open(res.output, "rb") as a, open(res2.output, "rb") as c:
             self.assertEqual(a.read(), c.read())
 
+    def test_com_rx_from_a_gateway_route_takes_its_channel_id(self):
+        """A Com RX that another zonal ECU's gateway route sends (CAN -> ETH): the header id of that route (channel id
+        of the bus it comes from), also when the Com copy is of another old bus (another channel id)."""
+        from ecucstudio.gateway import zonal
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        from ecucstudio.gateway.topology.planner import make_topology_plan
+        t = TopologyConfig.load(self.g.network_path)
+        row = next(r for r in t.ecu("ZoneC").com if r["message"] == "BattState")
+        row["channel"] = 9
+        t.target = "ZoneC"
+        tp = make_topology_plan(zonal.planning_config(t, {}), {}, {})
+        self.assertEqual(tp.com_ids[("ZoneA", "ZoneC", "BattState")][0], 0x00050100)    # as ZoneA sends it
+
     def test_com_rx_with_a_layout_clash_is_a_pdu_of_its_own(self):
         """The topology plan decides whether a Com RX is on the gateway's PDU (TopologyPlan.com_shared, the layout
         rule). Not on it (a clash): a PDU of its own, with the header id the topology plan chose (<channel id><CAN
@@ -1327,7 +1342,7 @@ class EthComTest(unittest.TestCase):
             self.assertEqual(cp.shared, {})
             row = next(r for r in cp.rows if r.name == "DoorState")
             self.assertTrue(any(n.startswith("a PDU of its own") for n in row.notes), row.notes)
-            self.assertTrue(any("0x00000300 twice on the link ZoneC -> ZoneB" in e and "(Com RX)" in e
+            self.assertTrue(any("0x00030300 twice on the link ZoneC -> ZoneB" in e and "(Com RX)" in e
                                 and "(gateway BodyCAN)" in e for e in cp.errors), cp.errors)
             tp.com_ids[("ZoneC", "ZoneB", "DoorState")] = (0x00090300, "channel 9 + CAN id")
             cp = self.com_plan("ZoneB")
@@ -1348,7 +1363,7 @@ class EthComTest(unittest.TestCase):
         rows = {(r[0], r[2], r[4]): r for r in rep.com}
         door = rows["ZoneC", "Com TX (ETH)", "DoorState"]
         self.assertEqual(dict(zip(paths.COM_COLUMNS, door))["Peer"], "Central, ZoneB")
-        self.assertEqual(dict(zip(paths.COM_COLUMNS, door))["Header ID"], "0x00000300")
+        self.assertEqual(dict(zip(paths.COM_COLUMNS, door))["Header ID"], "0x00030300")
         self.assertIn(("ZoneB", "Com RX (ETH)", "BattState"), rows)
         stem = os.path.join(self.tmp, "every")
         html_path, csv_path = paths.write_report(rep, stem)

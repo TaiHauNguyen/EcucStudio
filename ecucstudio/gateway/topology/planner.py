@@ -26,7 +26,8 @@ from dataclasses import dataclass, field
 from ..base import ANY, link_key, link_owners
 from ..config import EthPeer, GatewayConfig, HeaderSettings, SocketSide
 from ..planner import (CAN_TO_ETH, CLASH_HELP, ETH_TO_CAN, IdUser, Planner, Route, _norm_gateway_name, _valid_ip,
-                       breaks_channel_rule, bus_channel, channel_choice, channel_form, flag_warning, flagged_ids, fmt,
+                       breaks_channel_rule, bus_channel, channel_choice, channel_form, channel_gaps, flag_warning,
+                       flagged_ids, fmt,
                        header_base_id, layout_conflict, load_base, old_flag, pair_problem, parse_int,
                        rechannel_warning, ref_key, sanitize, signals_read, used_signals)
 from .config import TopologyConfig, socket_side
@@ -714,24 +715,37 @@ class TopologyPlanner:
                     users.append(u((r.peers[0], ecu)))
                     if cfg.ecu(r.peers[0]) is not None and (r.header_id < 0 or r.locked):
                         late.append((r, header_base_id(r.message, hcfg)))
-        for node in cfg.ecus:
-            for row in getattr(node, "com", None) or []:
+        com = [(n.name, getattr(n, "com", None) or []) for n in cfg.ecus]
+        com += list((getattr(cfg, "peer_com", None) or {}).items())     # zonal ECUs without CAN bus
+        for name, rows in com:
+            for row in rows:
                 cid, msg = parse_int(row.get("can_id")), row.get("message", "")
-                peers = [p for p in row.get("peers") or [] if p and p != node.name]
+                peers = [p for p in row.get("peers") or [] if p and p != name]
                 if row.get("enabled") is False or cid is None or not msg or not peers:
                     continue
                 length, ch = parse_int(row.get("length")) or 0, bus_channel(row.get("channel"))
-                where = f"{node.name} Com ({row.get('bus', '')})"
+                where = f"{name} Com ({row.get('bus', '')})"
                 if row.get("direction") == "TX":
-                    users += [IdUser((node.name, p), cid, msg, length, ch, (node.name, p, msg), where) for p in peers]
-                elif (node.name, msg) in shares:    # on the gateway's Ethernet PDU: a use of that PDU
-                    g = shares[(node.name, msg)]
-                    users.append(IdUser((peers[0], node.name), cid, g.message.name, g.length, ch,
-                                        (peers[0], node.name, msg), where, "",
-                                        f"{node.name}/{g.bus.name}" if g.fanout_conflict else ""))
-                else:
-                    users.append(IdUser((peers[0], node.name), cid, msg, length, ch, (peers[0], node.name, msg), where))
+                    users += [IdUser((name, p), cid, msg, length, ch, (name, p, msg), where) for p in peers]
+                elif (name, msg) in shares:         # on the gateway's Ethernet PDU: a use of that PDU
+                    g = shares[(name, msg)]
+                    users.append(IdUser((peers[0], name), cid, g.message.name, g.length, g.bus.cfg.channel_id,
+                                        (peers[0], name, msg), where, "",
+                                        f"{name}/{g.bus.name}" if g.fanout_conflict else ""))
+                else:                               # from another ECU's gateway route: its bus's channel id
+                    src = second.get(peers[0])
+                    g = next((x for x in src.plan.enabled_routes if x.direction == CAN_TO_ETH and name in x.peers
+                              and x.message.can_id == cid), None) if src is not None else None
+                    users.append(IdUser((peers[0], name), cid, msg, length, g.bus.cfg.channel_id if g else ch,
+                                        (peers[0], name, msg), where))
         chosen, missing = channel_choice(users)
+        gaps = channel_gaps(users)
+        if gaps:
+            self.warn(f"{len(gaps)} CAN PDU(s) on Ethernet keep the CAN id as header id: the header id is "
+                      f"<channel id><CAN id> for every CAN bus with a channel id, these have none (or a CAN id longer "
+                      f"than 2 bytes): {', '.join(gaps[:8])}{' ...' if len(gaps) > 8 else ''}. Set the channel id of "
+                      f"their CAN bus (Zonal Migration tab 2, then Generate files again; or \"channel_id\" of the bus "
+                      f"in the network file).")
         plan.com_ids = {k: v for k, v in chosen.items() if isinstance(k, tuple)}
         for r, base in late:                 # fed by another ECU's Com: a kept id follows the rule too
             if ref_key(r) in chosen:

@@ -64,16 +64,15 @@ def route_items(plan: Plan, removed: bool = True) -> list[tuple]:
 def same_id_items(items) -> set[int]:
     """Indexes of the rows of *items* ((ecu, route or Com PDU, ...) as the route table of the main window lists them)
     whose CAN id is used on the same Ethernet link (sender -> receiver) by another PDU (another message, the same
-    message with another length, or the same message routed CAN -> ETH from another CAN bus), or whose header id had to
-    change (channel id, collision flag) or clashes. Both ends of one PDU (sender and receiver ECU) and the buses of one
-    1:N PDU are one PDU."""
+    message with another length, or the same message routed CAN -> ETH from another CAN bus), or whose header id got a
+    collision flag or clashes (a channel id alone does not count: every CAN bus with a channel id has it). Both ends of
+    one PDU (sender and receiver ECU) and the buses of one 1:N PDU are one PDU."""
     groups: dict = collections.defaultdict(lambda: collections.defaultdict(list))
     sources: dict = collections.defaultdict(set)    # (group, layout) -> CAN buses its CAN -> ETH routes come from
     out = set()
     for i, (ecu, r, *_rest) in enumerate(items):
         note = getattr(r, "header_note", "") or ""
-        if getattr(r, "header_clash", "") or getattr(r, "clash", "") or note.startswith(("channel ", "flag ",
-                                                                                          "conflict")):
+        if getattr(r, "header_clash", "") or getattr(r, "clash", "") or note.startswith(("flag ", "conflict")):
             out.add(i)
         m, d = getattr(r, "message", None), getattr(r, "direction", "")
         peers = [p for p in getattr(r, "peers", None) or [] if p]
