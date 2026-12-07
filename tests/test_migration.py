@@ -702,6 +702,38 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(self.msg(db, "SteerAngle").receivers, ["LampCtl"])
         self.assertEqual(self.msg(db, "DoorState").cycle_ms, 100)     # attributes of the old file kept
 
+    def test_new_bus_takes_the_protocol_of_the_old_bus_of_its_nodes(self):
+        """A new CAN bus (not made from an old bus) with CAN FD 'auto': CAN FD when a node of it comes from a CAN FD
+        bus; its header (BusType, baud rates) from the old bus of its nodes."""
+        from ecucstudio.gateway import dbcread
+        folder = os.path.join(self.tmp, "fd")
+        os.makedirs(folder, exist_ok=True)
+        dbcs = []
+        for p in DBCS:
+            with open(p, encoding="utf-8") as fh:
+                text = fh.read()
+            if p.endswith("info.dbc"):                  # InfoCAN is a CAN FD bus
+                text = text.replace('BA_ "DBName" "InfoCAN";', 'BA_ "DBName" "InfoCAN";\nBA_ "BusType" "CAN FD";')
+            dbcs.append(os.path.join(folder, os.path.basename(p)))
+            with open(dbcs[-1], "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+        with mock.patch.dict(globals(), {"DBCS": dbcs}):
+            cfg, rep = zonal_config(Steering="bus:ZoneA_New")
+        olds = tobe.old_bus_names(rep)
+        cfg.bus("ZoneB_Extra", olds).fd = None          # auto: Telematics comes from InfoCAN
+        cfg.add_bus("ZoneA_New", "ZoneA", "", olds)     # auto: Steering comes from the classic Chassis_CAN
+        cfg.path = os.path.join(folder, "Fd.json")
+        plan = tobe.plan(cfg, rep)
+        self.assertEqual({c.bus.name: c.fd for c in plan.buses if c.bus.name in ("ZoneB_Extra", "ZoneA_New")},
+                         {"ZoneB_Extra": True, "ZoneA_New": False})
+        g = self.gen.generate(cfg, rep, plan, "", self.table, force=True, channels={})
+        self.assertEqual((g.base["ZoneB_Extra"], g.base["ZoneA_New"]), ("InfoCAN", "Chassis_CAN"))
+        self.assertTrue(dbcread.load(g.dbc_files["ZoneB_Extra"]).fd_bus)
+        self.assertFalse(dbcread.load(g.dbc_files["ZoneA_New"]).fd_bus)
+        cfg.bus("ZoneB_Extra", olds).fd = False         # set in tab 2: kept
+        g = self.gen.generate(cfg, rep, tobe.plan(cfg, rep), "", self.table, force=True, channels={})
+        self.assertFalse(dbcread.load(g.dbc_files["ZoneB_Extra"]).fd_bus)
+
     def test_dbc_moved_node_on_new_fd_bus(self):
         db = self.db("ZoneB_Extra")
         self.assertEqual((db.name, db.fd_bus, db.nodes), ("ZoneB_Extra", True, ["Telematics", "ZoneB"]))

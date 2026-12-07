@@ -155,6 +155,7 @@ class Generation:
     nodes: dict = field(default_factory=dict)            # bus -> [node] (the zonal ECU last)
     origin: dict = field(default_factory=dict)           # (bus, node) -> old bus of the node
     base: dict = field(default_factory=dict)             # bus -> old bus of the header
+    fd: dict = field(default_factory=dict)               # bus -> CAN FD (tab 2; auto: like the old bus of its nodes)
     old_buses: list = field(default_factory=list)        # buses of the old network
     rows: list[NewRow] = field(default_factory=list)
     eth_com: list[EthCom] = field(default_factory=list)
@@ -351,8 +352,11 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
             g.warnings.append(w)
     _eth_com(g, plan, roles, zb, msg)
     g.old_buses = olds
+    checks = {c.bus.name: c for c in plan.buses}
     for b in g.buses:
-        g.base[b.name] = _base_bus(rep, b, g.frames[b.name])
+        c = checks.get(b.name)
+        g.base[b.name] = _base_bus(rep, b, g.frames[b.name], c.nodes if c is not None else [])
+        g.fd[b.name] = c.fd if c is not None else _fd(g, rep, b)
         if not g.frames[b.name]:
             g.warnings.append(f"CAN bus {b.name}: no message")
     return g
@@ -379,10 +383,14 @@ def _one_nm(g: Generation, zb: dict):
                               f"{f.name} (from {f.source_bus}) not written")
 
 
-def _base_bus(rep, b, frames: dict) -> str:
-    """Old bus whose DBC file gives the header of the new file."""
+def _base_bus(rep, b, frames: dict, nodes=()) -> str:
+    """Old bus whose DBC file gives the header of the new file: the old bus it is made from, else the old bus most
+    of its nodes come from (protocol, baud rates), else the one most of its messages come from."""
     if b.old and rep.bus(b.old) is not None:
         return b.old
+    count = collections.Counter(o for _n, o in nodes if rep.bus(o) is not None)
+    if count:
+        return count.most_common(1)[0][0]
     count = collections.Counter(fr.source_bus for fr in frames.values())
     if count:
         return count.most_common(1)[0][0]
@@ -572,7 +580,7 @@ def dbc_text(g: Generation, rep: asis.FlowReport, bus) -> tuple[str, core.DbcTex
     adds: dict[str, list[str]] = {k: [] for k in dbcmove.ORDER}
     t_defs = dbcmove._defs(tsegs)
     attrs = _Attrs(t_defs, adds, g.warnings, f"{bus.name}.dbc")
-    fd = _fd(rep, bus)
+    fd = _fd(g, rep, bus)
     net: dict[str, bool] = {}
     for i, s in enumerate(tsegs):
         if s.kind in ("BO", "SG") or (s.kind == "STMT" and s.msg is not None):
@@ -679,7 +687,11 @@ def dbc_text(g: Generation, rep: asis.FlowReport, bus) -> tuple[str, core.DbcTex
     return text, base
 
 
-def _fd(rep, bus) -> bool:
+def _fd(g: Generation, rep, bus) -> bool:
+    """CAN FD: set in tab 2, else like the old bus it is made from, else like the old buses of its nodes (a new bus
+    with a node from a CAN FD bus is a CAN FD bus)."""
+    if bus.name in g.fd:
+        return g.fd[bus.name]
     if bus.fd is not None:
         return bus.fd
     old = rep.bus(bus.old) if bus.old else None

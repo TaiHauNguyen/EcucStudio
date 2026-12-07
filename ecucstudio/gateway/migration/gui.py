@@ -1250,8 +1250,11 @@ class MigrationWindow:
                     on_bus.setdefault(p.bus, []).append(n if o == next((b.old for b in buses if b.name == p.bus),
                                                                        None) else f"{n} (from {o})")
         channels = self._channels()
+        auto_fd = {c.bus.name: c.fd for c in plan.buses} if plan is not None else {}
         for b in buses:
-            fd = "auto" if b.fd is None else "CAN FD" if b.fd else "classic"
+            fd = "CAN FD" if b.fd else "classic"
+            if b.fd is None:        # like the old bus, else like the old buses of its nodes
+                fd = f"auto ({'CAN FD' if auto_fd[b.name] else 'classic'})" if b.name in auto_fd else "auto"
             ch = self.cfg.channel_of(b, channels)
             tv.insert("", "end", values=(b.name, b.ecu or "? (choose)", b.old or "-", fd,
                                          "-" if ch is None else f"0x{ch:02X}",
