@@ -181,11 +181,15 @@ class ZonalTest(unittest.TestCase):
         self.assertEqual(tplan.com_ids[("ZoneB", "ZoneA", "Door2")][0], 0x00090200)   # the Com PDU
         self.assertIs(tplan.com_shared[("ZoneA", "Door")], a["BusA/Door", "ETH->CAN"])
         self.assertEqual(tplan.com_ids[("ZoneB", "ZoneA", "Door")][0], 0x200)         # on that PDU: the CAN id
-        zone_a.com[0]["channel"] = 1                                                    # another bus's copy
+        # the copy of channel 9: the other PDU ZoneB sends with 0x200 (its Com Door2), not the gateway's
+        zone_a.com[0]["channel"] = 9
         tp1 = make_topology_plan(self.cfg)
         self.assertNotIn(("ZoneA", "Door"), tp1.com_shared)
-        self.assertIn("another CAN bus (channel 0x03; the copy of OldDoor has channel 0x01)",
-                      tp1.com_notes[("ZoneA", "Door")])
+        self.assertEqual(tp1.com_notes[("ZoneA", "Door")], "a PDU of its own, not the one of BusA/Door: ZoneB sends "
+                                                           "it on another Ethernet PDU (Com TX Door2)")
+        self.assertEqual(tp1.com_ids[("ZoneB", "ZoneA", "Door")][0], 0x00090200)
+        zone_a.com[0]["channel"] = 1        # ZoneB sends no copy of channel 1: the first PDU it sends (BusC/Door)
+        self.assertEqual(make_topology_plan(self.cfg).com_shared[("ZoneA", "Door")].key, "BusA/Door")
         zone_a.com[0]["channel"] = 3
         self.assertEqual(a["BusA/Wheel", "CAN->ETH"].header_id, 0x101)                # message row
         self.assertEqual(b["BusC/Wheel", "ETH->CAN"].header_id, 0x101)
@@ -613,6 +617,31 @@ class ZonalTest(unittest.TestCase):
         r = {x.key.split("/")[0]: x for x in tp.plans["ZoneC"].routes if x.direction == "ETH->CAN"}
         self.assertEqual([(r[b].fanout_of, r[b].header_id) for b in ("BusC", "BusP", "BusS", "BusR")],
                          [(None, 0x000200D9), (None, 0x000300D9), (None, 0x000500D9), (None, 0x000800D9)])
+
+    def test_eth_to_can_fed_by_the_com_of_another_ecu(self):
+        """ZoneA's merged software sends Lock on Ethernet (Com TX, the copy of an old bus with channel 4); ZoneB's
+        gateway routes it to BusC (channel 3) and ZoneB's merged software receives it too (the copy of an old bus with
+        channel 7). ZoneA sends one PDU: the gateway route and the Com RX of ZoneB are that PDU, its header id."""
+        _dbc(self.tmp, "BusC", ["ZoneB", "Body"], [
+            (257, "Wheel", 8, "ZoneB", _sigs("Body", "WheelSpeed")),
+            (258, "Extra", 8, "ZoneB", _sigs("Body", "ExtraSig")),
+            (768, "BodyInfo", 8, "ZoneB", _sigs("Body", "Speed", "Spare")),
+            (512, "Door", 8, "Body", _sigs("ZoneB", "DoorState")),
+            (592, "Lock", 8, "ZoneB", _sigs("Body", "LockState"))])
+        zone_a, zone_b = self.cfg.ecus
+        bus_c = zone_b.gateway.buses[0]
+        bus_c.channel_id = 3
+        bus_c.messages = {"Lock": {"eth_peer": "ZoneA"}}
+        zone_a.com = [{"message": "Lock", "direction": "TX", "bus": "OldLock", "can_id": "0x250", "length": 8,
+                       "channel": 4, "peers": ["ZoneB"]}]
+        zone_b.com = [{"message": "Lock", "direction": "RX", "bus": "OldBody", "can_id": "0x250", "length": 8,
+                       "channel": 7, "peers": ["ZoneA"]}]
+        tplan = make_topology_plan(self.cfg)
+        self.assertEqual(tplan.errors, [])
+        r = self.routes(tplan, "ZoneB")["BusC/Lock", "ETH->CAN"]
+        self.assertEqual((r.peers, r.header_id), (["ZoneA"], 0x00040250))       # what ZoneA sends, not channel 3
+        self.assertEqual(tplan.com_ids[("ZoneA", "ZoneB", "Lock")][0], 0x00040250)
+        self.assertIs(tplan.com_shared[("ZoneB", "Lock")], r)                   # one PDU at ZoneB
 
     def test_com_rx_on_the_gateway_pdu_by_layout(self):
         """The HPC sends a CAN id that the zonal ECU's gateway routes to a CAN bus (8 bytes) and the software of a node
