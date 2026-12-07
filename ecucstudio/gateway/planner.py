@@ -116,6 +116,8 @@ class Route:
     no_com: bool = False        # ETH->CAN: Com of the ECU does not send the CAN PDU (.vsde file of the DBC files)
     fanout_reason: str = ""     # ETH->CAN: why it does not share the Ethernet PDU of the same CAN id on another bus
     fanout_conflict: str = ""   # ETH->CAN: not shared because the signal layouts clash (copy_conflict): its own PDU
+    eth_length: int = 0         # ETH->CAN: Ethernet PDU longer than the CAN PDU (0 = the same): a Com RX of the ECU
+                                # with a longer copy shares it (topology); the CAN bus gets the first bytes
     eth_send: str = ""          # CAN->ETH with PDU collection: "immediate" (TRIGGER_ALWAYS) | "collect" ("" = off)
     eth_wanted: str = ""        # Ethernet PDU name before it was made unique (1:N: the owner of the PDU gets it)
     name_fields: dict = field(default_factory=dict)     # fields of the naming patterns of this route
@@ -2440,41 +2442,55 @@ def layout_clashes(a_sigs, b_sigs) -> list[tuple]:
     return out
 
 
-def used_signals(r: Route) -> list:
-    """Signals of the CAN message of route *r* that a node of its bus reads (DBC signal receivers other than the
-    gateway's node); every signal when the DBC file names no signal receiver of the message."""
-    sigs = r.message.signals
+def signals_read(sigs, not_by=(), only_by=None) -> list:
+    """Signals of a CAN message a receiver reads (DBC signal receivers): of the nodes *only_by* when given, else of
+    any node but *not_by*; every signal when the DBC file names no signal receiver of the message."""
     if not any(s.receivers for s in sigs):
         return list(sigs)
-    own = {r.bus.cfg.node} if getattr(r.bus, "cfg", None) is not None and r.bus.cfg.node else set()
-    used = [s for s in sigs if set(s.receivers) - own]
+    if only_by is not None:
+        used = [s for s in sigs if set(s.receivers) & set(only_by)]
+    else:
+        used = [s for s in sigs if set(s.receivers) - set(not_by)]
     if any(getattr(s, "mux_ids", ()) for s in used):    # the multiplexor tells which page the bytes are
         used += [s for s in sigs if s.multiplexed and not getattr(s, "mux_ids", ()) and s not in used]
     return used
+
+
+def used_signals(r: Route) -> list:
+    """Signals of the CAN message of route *r* that a node of its bus reads (DBC signal receivers other than the
+    gateway's node); every signal when the DBC file names no signal receiver of the message."""
+    own = {r.bus.cfg.node} if getattr(r.bus, "cfg", None) is not None and r.bus.cfg.node else set()
+    return signals_read(r.message.signals, not_by=own)
 
 
 def _sig_text(s) -> str:
     return f"{s.name} {s.start}|{s.length}@{1 if s.little_endian else 0}"
 
 
-def _clash_text(pairs: list[tuple], a: Route, b: Route) -> str:
-    text = ", ".join(f"{a.bus.name} {_sig_text(x)} / {b.bus.name} {_sig_text(y)}" for x, y in pairs[:3])
+def _clash_text(pairs: list[tuple], a_label: str, b_label: str) -> str:
+    text = ", ".join(f"{a_label} {_sig_text(x)} / {b_label} {_sig_text(y)}" for x, y in pairs[:3])
     return text + (f" (+{len(pairs) - 3})" if len(pairs) > 3 else "")
 
 
-def copy_conflict(a: Route, b: Route) -> tuple[str, str]:
-    """Can one Ethernet PDU carry the copies *a* and *b* of one CAN id (DBC files of two buses)? The user's rule:
-    1. compare the bit layouts of the whole frames; 2. when they clash, compare only the signals the receivers of
-    each route read (used_signals): no clash there, still one PDU. Two signals on the same bits must have the same
-    start bit, length and byte order; names, signedness, value types and signals only one copy has do not count.
+def layout_conflict(a_sigs, a_used, b_sigs, b_used, a_label: str, b_label: str) -> tuple[str, str]:
+    """The user's rule for two copies of one CAN id that one Ethernet PDU could carry (DBC files of two buses): 1.
+    compare the bit layouts of the whole frames; 2. when they clash, compare only the signals a receiver reads
+    (*a_used*, *b_used*): no clash there, still one PDU. Two signals on the same bits must have the same start bit,
+    length and byte order; names, signedness, value types, signals only one copy has and the length do not count.
     Returns (conflict, note): conflict "" = one PDU; note: the copies differ only in signals nobody reads."""
-    full = layout_clashes(a.message.signals, b.message.signals)
+    full = layout_clashes(a_sigs, b_sigs)
     if not full:
         return "", ""
-    used = layout_clashes(used_signals(a), used_signals(b))
+    used = layout_clashes(a_used, b_used)
     if used:
-        return f"signal layout clash: {_clash_text(used, a, b)}", ""
-    return "", f"signals no receiver reads clash ({_clash_text(full, a, b)}): one PDU all the same"
+        return f"signal layout clash: {_clash_text(used, a_label, b_label)}", ""
+    return "", f"signals no receiver reads clash ({_clash_text(full, a_label, b_label)}): one PDU all the same"
+
+
+def copy_conflict(a: Route, b: Route) -> tuple[str, str]:
+    """layout_conflict of the ETH -> CAN routes *a* and *b* (the same CAN id on two buses)."""
+    return layout_conflict(a.message.signals, used_signals(a), b.message.signals, used_signals(b), a.bus.name,
+                           b.bus.name)
 
 
 def pair_problem(src: Route, dst: Route, src_label: str = "", dst_label: str = "") -> tuple[str, list[str]]:

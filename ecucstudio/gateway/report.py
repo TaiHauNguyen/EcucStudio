@@ -81,18 +81,18 @@ def same_id_items(items) -> set[int]:
             continue
         if not getattr(r, "enabled", True) or getattr(r, "blocked", ""):
             continue                            # not on Ethernet
-        if isinstance(r, Route):
-            length = r.fanout_of.length if r.fanout_of is not None else r.length
+        # the PDU on the link: a 1:N bus and a Com RX on the gateway's Ethernet PDU are the PDU of the route that owns it
+        owner = (r.fanout_of or r) if isinstance(r, Route) else getattr(r, "shared_route", None)
+        if owner is not None:
+            key = (owner.message.name, owner.length, owner.bus.name if owner.fanout_conflict else "")
         else:
-            length = m.length
+            key = (m.name, m.length, "")
         links = [(ecu, p) for p in peers] if d in (CAN_TO_ETH, "TX") else [(peers[0], ecu)]
-        owner = (r.fanout_of or r) if isinstance(r, Route) else None
-        own = owner.bus.name if owner is not None and owner.fanout_conflict else ""     # an own PDU: layout clash
         for link in links:
             g = (link, m.can_id, m.extended)
-            groups[g][(m.name, length, own)].append(i)
+            groups[g][key].append(i)
             if isinstance(r, Route) and d == CAN_TO_ETH:
-                sources[(g, (m.name, length, own))].add(r.bus.name)
+                sources[(g, key)].add(r.bus.name)
     for g, pdus in groups.items():
         if len(pdus) > 1 or any(len(sources.get((g, k), ())) > 1 for k in pdus):
             out.update(i for ids in pdus.values() for i in ids)

@@ -140,7 +140,7 @@ def build(plan: Plan) -> TestModule:
 {{
   TestCaseTitle("{n:03d}", {_q(what)});
   ExpClear();{exp}
-  CheckEthToCan({n}, {k}, {sp.local_port}, 0x{r.header_id:08X}, {r.length}, {_q(what)});
+  CheckEthToCan({n}, {k}, {sp.local_port}, 0x{r.header_id:08X}, {r.eth_length or r.length}, {_q(what)});
 }}""")
     if cases:
         tm.groups.append(("Ethernet -> CAN", "a PDU from the Ethernet node comes out on every CAN bus of it", cases))

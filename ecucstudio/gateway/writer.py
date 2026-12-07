@@ -511,10 +511,10 @@ class Writer:
         can_pt = self.can_side(r)
         # ---------------------------------------------------------- Ethernet side
         if r.eth_signals:
-            eth_pdu, eth_sigs = self.ipdu(r.eth_pdu, r.length, None, r.eth_signals)
+            eth_pdu, eth_sigs = self.ipdu(r.eth_pdu, r.eth_length or r.length, None, r.eth_signals)
         elif r.copy_signals_from and self.cfg.options.eth_signals == "copy":
             copies = self.copy_signals(r.copy_signals_from, r)
-            eth_pdu, _ = self.ipdu(r.eth_pdu, r.length, None, [])
+            eth_pdu, _ = self.ipdu(r.eth_pdu, r.eth_length or r.length, None, [])
             if copies:
                 pdu_el = self.b.el(eth_pdu)
                 maps = xmlorder.ensure(pdu_el, "I-SIGNAL-TO-PDU-MAPPINGS")
@@ -524,7 +524,7 @@ class Writer:
                     self.attach(maps, mel, eth_pdu)
             eth_sigs = [sp for _m, sp in copies]
         else:
-            eth_pdu, eth_sigs = self.ipdu(r.eth_pdu, r.length, None, [])
+            eth_pdu, eth_sigs = self.ipdu(r.eth_pdu, r.eth_length or r.length, None, [])
         eport = self.port(p.eth_connector, "I-PDU-PORT",
                           fmt(naming.pdu_port, pdu=r.eth_pdu, ecu=p.ecu_name,
                               connector=p.eth_connector.rsplit("/", 1)[-1]), eth_dir)

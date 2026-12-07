@@ -1145,16 +1145,16 @@ class EthComTest(unittest.TestCase):
         with open(res.output, "rb") as a, open(res2.output, "rb") as c:
             self.assertEqual(a.read(), c.read())
 
-    def test_com_rx_with_another_length_is_a_pdu_of_its_own(self):
-        """A Com RX the gateway also routes to CAN from the same node with another length is not put on the gateway's
-        PDU: a PDU of its own, with the header id the topology plan chose (<channel id><CAN id>); without one the
-        header id is twice on the link (error)."""
+    def test_com_rx_with_a_layout_clash_is_a_pdu_of_its_own(self):
+        """The topology plan decides whether a Com RX is on the gateway's PDU (TopologyPlan.com_shared, the layout
+        rule). Not on it (a clash): a PDU of its own, with the header id the topology plan chose (<channel id><CAN
+        id>); without one the header id is twice on the link (error)."""
         tp = self.tp["ZoneB"]
-        g = next(r for r in tp.plans["ZoneB"].enabled_routes if r.direction == "ETH->CAN"
-                 and r.message.name == "DoorState")
-        length = g.length
+        self.assertIn(("ZoneB", "DoorState"), tp.com_shared)
+        shared, notes = dict(tp.com_shared), dict(tp.com_notes)
         try:
-            g.length = length + 2
+            tp.com_shared.pop(("ZoneB", "DoorState"))
+            tp.com_notes[("ZoneB", "DoorState")] = "a PDU of its own, not the one of BodyCAN/DoorState: signal layout clash"
             cp = self.com_plan("ZoneB")
             self.assertEqual(cp.shared, {})
             row = next(r for r in cp.rows if r.name == "DoorState")
@@ -1166,7 +1166,10 @@ class EthComTest(unittest.TestCase):
             self.assertEqual(cp.errors, [])
             self.assertEqual(cp.ids[("RX", "DoorState")], {"ZoneC": 0x00090300})
         finally:
-            g.length = length
+            tp.com_shared.clear()
+            tp.com_shared.update(shared)
+            tp.com_notes.clear()
+            tp.com_notes.update(notes)
             tp.com_ids.pop(("ZoneC", "ZoneB", "DoorState"), None)
 
     def test_report_of_every_ecu(self):

@@ -516,6 +516,48 @@ class ZonalTest(unittest.TestCase):
         self.assertIs(r["BusR/DrvStatus"].fanout_of, r["BusS/DrvStatus"])
         self.assertEqual((r["BusS/DrvStatus"].header_id, r["BusR/DrvStatus"].header_id), (0xD9, 0xD9))
 
+    def test_com_rx_on_the_gateway_pdu_by_layout(self):
+        """The HPC sends a CAN id that the zonal ECU's gateway routes to a CAN bus (8 bytes) and the software of a node
+        merged into it receives (Com RX, the old DBC copy: another name, 12 bytes). No layout clash: one Ethernet PDU
+        (1:N ETH -> CAN + Com RX), header id = CAN id, the Ethernet PDU gets 12 bytes (the CAN bus the first 8). A
+        clash in a signal the merged node reads: two PDUs, header id <channel id><CAN id> each."""
+        from ecucstudio.gateway import zonal
+        t = self.tmp
+        _dbc(t, "BusL", ["ZoneC", "Lamp"], [(1026, "LightSet", 8, "ZoneC", [("Mode", 0, 8, "Lamp"),
+                                                                            ("Level", 8, 8, "Lamp")])])
+
+        def old(sigs):
+            return _dbc(t, "OldBody", ["Gw", "BodyCtl"], [(1026, "BLightSet", 12, "Gw", sigs)])
+        old([("Mode", 0, 8, "BodyCtl"), ("Level", 8, 8, "BodyCtl"), ("Extra", 72, 8, "BodyCtl")])
+        cfg = TopologyConfig(name="com", one_socket=True, default_peer="Central", target="ZoneC")
+        cfg.peers.append(PeerNode(name="Central", ip="10.0.9.1", tx_port=41100))
+        g = GatewayConfig(output=os.path.join(t, "ZoneC_Gateway.arxml"), ecu="ZoneC",
+                          buses=[BusInput(dbc=os.path.join(t, "BusL.dbc"), node="ZoneC", channel_id=8)])
+        cfg.ecus.append(EcuNode(name="ZoneC", ip="10.0.9.4", tx_port=41400, gateway=g))
+        cfg.ecus[0].com = [{"message": "BLightSet", "direction": "RX", "bus": "OldBody", "can_id": "0x402",
+                            "length": 12, "channel": 1, "peers": ["Central"], "nodes": ["BodyCtl"]}]
+        cfg.com_dbcs = [os.path.join(t, "OldBody.dbc")]
+        tp = make_topology_plan(zonal.planning_config(cfg))
+        self.assertEqual(tp.errors, [])
+        r = next(x for x in tp.plans["ZoneC"].routes if x.key == "BusL/LightSet" and x.direction == "ETH->CAN")
+        self.assertIs(tp.com_shared[("ZoneC", "BLightSet")], r)
+        self.assertEqual((r.header_id, r.eth_length), (0x402, 12))
+        self.assertIn("Ethernet PDU of 12 bytes (Com of ZoneC receives a longer copy on it): BusL gets the first 8 "
+                      "(CanIf truncates)", r.notes)
+        self.assertNotIn(("Central", "ZoneC", "BLightSet"), tp.com_ids)
+        self.assertTrue(any("longer Ethernet PDU" in w for w in tp.warnings), tp.warnings)
+        # the merged node reads Mode on 16 bits where the gateway's bus has Mode and Level: two PDUs, channel ids
+        old([("Mode", 0, 16, "BodyCtl")])
+        tp = make_topology_plan(zonal.planning_config(cfg))
+        self.assertEqual(tp.errors, [])
+        r = next(x for x in tp.plans["ZoneC"].routes if x.key == "BusL/LightSet" and x.direction == "ETH->CAN")
+        self.assertEqual(tp.com_shared, {})
+        self.assertTrue(tp.com_notes[("ZoneC", "BLightSet")].startswith(
+            "a PDU of its own, not the one of BusL/LightSet: signal layout clash: BusL Mode 0|8@1 / Com OldBody Mode "
+            "0|16@1"), tp.com_notes)
+        self.assertEqual((r.header_id, r.eth_length), (0x00080402, 0))
+        self.assertEqual(tp.com_ids[("Central", "ZoneC", "BLightSet")][0], 0x00010402)
+
     def test_pdu_collection_of_the_target_ecu(self):
         """Main window: PDU collection is set per ECU in the network file; the plan, the gateway file and the CANoe test
         follow it."""

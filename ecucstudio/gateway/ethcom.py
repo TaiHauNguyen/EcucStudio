@@ -10,9 +10,10 @@ import and the software of the merged nodes keeps its data mapping.
 * ECU with CAN buses: into its gateway file, on the gateway's sockets (one socket per node: one socket connection
   per peer carries the gateway routes and the Com PDUs). Elements the ECU's DBC import already has (the converter
   run as DaVinci runs it: its own DBC files + the gateway's .vsde, ECU extract: PDUs of the same message on a bus of
-  the same name, SYSTEM-SIGNALs, data types, I-PDU groups) are referenced, not copied. A message the ECU receives from a peer that its gateway also routes to CAN (ETH -> CAN
-  of the same message from the same peer) is one PDU on the link: the Com signals are added to the gateway's Ethernet
-  PDU (DaVinci: PduR from SoAd to Com and CanIf).
+  the same name, SYSTEM-SIGNALs, data types, I-PDU groups) are referenced, not copied. A message the ECU receives from a peer whose CAN id its gateway also routes to CAN from
+  the same peer is one PDU on the link when the layouts do not clash (decided with the header ids:
+  TopologyPlan.com_shared, the user's layout rule; names and lengths do not count): the Com signals are added to the
+  gateway's Ethernet PDU, which gets the longest length (DaVinci: PduR from SoAd to Com and CanIf).
 * ECU without CAN bus: a file of its own with only the Com PDUs (as the ETH Database writes it).
 
 Header ids: <channel id><CAN id> when the topology plan chose it (the CAN id twice on one link with another layout or
@@ -281,22 +282,32 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
             cp.ids[(r.direction, r.name)] = {p: r.header_id for p in r.peers}
             continue
         if r.direction == RX and own is not None:
-            cands = [x for x in own.enabled_routes if x.direction == ETH_TO_CAN and x.fanout_of is None and
-                     x.message.name == r.name and x.peers[:1] == r.peers[:1]]
-            # the first copy (a copy with an own PDU because its layout clashes is not the shared one: channel_choice)
-            g = next((x for x in cands if x.length == r.message.length and not x.fanout_conflict), None)
-            if g is not None:
-                cp.shared[r.name] = g
-            elif cands:
-                r.notes.append(f"a PDU of its own: {target} also routes it to CAN from {r.peers[0]} with "
-                               f"{cands[0].length} bytes ({cands[0].bus.name}), the old DBC file has "
-                               f"{r.message.length}")
+            shares = getattr(tp, "com_shared", None)
+            if shares is not None:          # decided with the header ids (topology: the layout rule)
+                g = shares.get((target, r.name))
+                if g is not None and any(g is x for x in own.routes):
+                    cp.shared[r.name] = g
+                elif (target, r.name) in getattr(tp, "com_notes", {}):
+                    r.notes.append(tp.com_notes[(target, r.name)])
+            else:                           # no topology plan: the same message and length
+                cands = [x for x in own.enabled_routes if x.direction == ETH_TO_CAN and x.fanout_of is None and
+                         x.message.name == r.name and x.peers[:1] == r.peers[:1]]
+                g = next((x for x in cands if x.length == r.message.length and not x.fanout_conflict), None)
+                if g is not None:
+                    cp.shared[r.name] = g
+                elif cands:
+                    r.notes.append(f"a PDU of its own: {target} also routes it to CAN from {r.peers[0]} with "
+                                   f"{cands[0].length} bytes ({cands[0].bus.name}), the old DBC file has "
+                                   f"{r.message.length}")
+        g = cp.shared.get(r.name) if r.direction == RX else None
         for p in r.peers:
+            if g is not None:               # one PDU: the header id of the gateway's Ethernet PDU
+                ids[p] = g.header_id
+                notes.add("the PDU of the gateway (ETH->CAN)")
+                continue
             hid, note = com_ids.get((target, p, r.name) if r.direction == TX else (p, target, r.name), (None, ""))
             if hid is None:
                 hid, note = _gateway_id(tp, target, r, p)
-            if hid is None and r.name in cp.shared:
-                hid, note = cp.shared[r.name].header_id, "the PDU of the gateway (ETH->CAN)"
             if hid is None:
                 hid, note = r.message.can_id, "CAN id"
             ids[p] = hid
@@ -305,9 +316,10 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
         if ids:
             r.header_id = next(iter(ids.values()))
             r.header_note = "; ".join(sorted(notes))
-        if r.name in cp.shared:
-            r.notes.append(f"one PDU with the gateway route ETH->CAN from {r.peers[0]}: Com receives the gateway's "
-                           f"Ethernet PDU")
+        if g is not None:
+            r.shared_route = g
+            r.notes.append(f"one PDU with the gateway route {g.key} (ETH->CAN from {r.peers[0]}): Com receives the "
+                           f"gateway's Ethernet PDU" + (f" ({g.eth_length} bytes)" if g.eth_length else ""))
     _check_links(cp, own)
     mine = [r for r in cp.enabled_rows if (r.direction, r.name) not in lin_rows]
     if mine:

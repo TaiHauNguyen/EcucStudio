@@ -473,6 +473,10 @@ Ví dụ HPC gửi `HpcCmd` (CAN ID 0x12C) cho zone ECU; zone ECU gửi message 
   4. hai signal **đè lên cùng bit** (tính đúng bit Intel / Motorola) phải giống nhau về **start bit, độ dài, byte
      order**; khác là **xung đột**. Signal multiplex của hai giá trị multiplexer khác nhau không bao giờ gặp nhau.
 
+  Cùng quy tắc cho **Com RX** của phần mềm node đã merge vào ECU (file mạng, `"com"`) khi gateway của ECU cũng route
+  CAN id đó ETH → CAN từ cùng node gửi: không xung đột thì Com nhận trên PDU Ethernet của gateway (một PDU, header ID
+  = CAN ID; bản Com dài hơn thì PDU Ethernet lấy độ dài đó, bus CAN nhận các byte đầu).
+
   Bản copy xung đột với một nhóm thì thử nhóm tiếp theo; không vào được nhóm nào thì có **PDU Ethernet riêng**
   (Remark `not 1:N with BusA/X: signal layout clash: BusA T0 0|8@1 / BusP T0 0|16@1`, một INFO). Header ID của các PDU
   đó theo quy tắc channel id: `<channel id><CAN ID>` khi bus CAN có channel id, nếu không là ERROR trùng header ID;

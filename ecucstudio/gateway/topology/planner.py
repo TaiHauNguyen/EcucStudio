@@ -27,8 +27,8 @@ from ..base import ANY, link_key, link_owners
 from ..config import EthPeer, GatewayConfig, HeaderSettings, SocketSide
 from ..planner import (CAN_TO_ETH, CLASH_HELP, ETH_TO_CAN, IdUser, Planner, Route, _norm_gateway_name, _valid_ip,
                        breaks_channel_rule, bus_channel, channel_choice, channel_form, flag_warning, flagged_ids, fmt,
-                       header_base_id, load_base, old_flag, pair_problem, parse_int, rechannel_warning, ref_key,
-                       sanitize)
+                       header_base_id, layout_conflict, load_base, old_flag, pair_problem, parse_int,
+                       rechannel_warning, ref_key, sanitize, signals_read, used_signals)
 from .config import TopologyConfig, socket_side
 
 
@@ -74,6 +74,9 @@ class TopologyPlan:
     header_ids: dict = field(default_factory=dict)  # link key -> header id (lock file)
     com_ids: dict = field(default_factory=dict)     # (sender, receiver, message) -> (header id, note): Com PDUs on
                                                     # Ethernet with <channel id><CAN id> (gateway/ethcom.py)
+    com_shared: dict = field(default_factory=dict)  # (ECU, message) -> its gateway's ETH -> CAN Route whose Ethernet
+                                                    # PDU a Com RX of the ECU receives (one PDU, gateway/ethcom.py)
+    com_notes: dict = field(default_factory=dict)   # (ECU, message) -> why a Com RX keeps a PDU of its own
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     infos: list[str] = field(default_factory=list)
@@ -687,6 +690,7 @@ class TopologyPlanner:
         PDUs (plan.com_ids); returns the others by ref_key."""
         cfg, plan = self.cfg, self.plan
         fed = {id(cr.dst) for cr in plan.enabled_cross}
+        shares = self._com_shares(second)
         users, late = [], []
         for ecu, pl in second.items():
             hcfg = pl.cfg.header
@@ -713,6 +717,11 @@ class TopologyPlanner:
                 where = f"{node.name} Com ({row.get('bus', '')})"
                 if row.get("direction") == "TX":
                     users += [IdUser((node.name, p), cid, msg, length, ch, (node.name, p, msg), where) for p in peers]
+                elif (node.name, msg) in shares:    # on the gateway's Ethernet PDU: a use of that PDU
+                    g = shares[(node.name, msg)]
+                    users.append(IdUser((peers[0], node.name), cid, g.message.name, g.length, ch,
+                                        (peers[0], node.name, msg), where, "",
+                                        f"{node.name}/{g.bus.name}" if g.fanout_conflict else ""))
                 else:
                     users.append(IdUser((peers[0], node.name), cid, msg, length, ch, (peers[0], node.name, msg), where))
         chosen, missing = channel_choice(users)
@@ -730,6 +739,94 @@ class TopologyPlanner:
                       f"{' ...' if len(missing) > 8 else ''}. Set the channel id of their CAN bus (Zonal Migration "
                       f"tab 2, then Generate files again; or \"channel_id\" of the bus in the network file).")
         return chosen
+
+    def _com_message(self, bus: str, name: str):
+        """The message *name* of the old DBC file of bus *bus* (TopologyConfig.com_dbcs), or None."""
+        from .. import dbcread
+        for path in self.cfg.com_dbcs:
+            try:
+                if dbcread.bus_name(path) != bus:
+                    continue
+                key = os.path.abspath(path)
+                if key not in self.dbc_cache:
+                    self.dbc_cache[key] = dbcread.load(path)
+                m = next((x for x in self.dbc_cache[key].messages if x.name == name), None)
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if m is not None:
+                return m
+        return None
+
+    def _com_shares(self, second: dict) -> dict:
+        """Com RX of the software of merged nodes (EcuNode.com) on the Ethernet PDU of the ECU's own gateway: the
+        peer sends the CAN id once when the ECU's gateway routes it ETH -> CAN from the same peer and the copy of the
+        old DBC file does not clash with the copies of the gateway's buses (planner.layout_conflict: whole frames,
+        then only the signals the merged nodes / the bus receivers read; names and lengths do not count). The
+        Ethernet PDU gets the longest length (Route.eth_length; the CAN buses get the first bytes). Returns
+        {(ECU, message): Route}; plan.com_notes tells why a Com RX keeps a PDU of its own."""
+        plan = self.plan
+        out, notes, longer = {}, {}, []
+        for node in self.cfg.ecus:
+            pl = second.get(node.name)
+            if pl is None:
+                continue
+            for r in pl.plan.routes:
+                r.eth_length = 0
+            owners = [r for r in pl.plan.enabled_routes if r.direction == ETH_TO_CAN and r.fanout_of is None]
+            members, mine = collections.defaultdict(list), {}
+            for r in pl.plan.enabled_routes:
+                if r.fanout_of is not None:
+                    members[id(r.fanout_of)].append(r)
+            for row in getattr(node, "com", None) or []:
+                cid, msg = parse_int(row.get("can_id")), row.get("message", "")
+                peers = [p for p in row.get("peers") or [] if p and p != node.name]
+                if row.get("direction") != "RX" or row.get("enabled") is False or cid is None or not msg or not peers:
+                    continue
+                m = self._com_message(row.get("bus", ""), msg)
+                cands = [r for r in owners if r.message.can_id == cid and r.peers[:1] == peers[:1]
+                         and (m is None or r.message.extended == m.extended)]
+                if not cands:
+                    continue
+                label = f"Com {row.get('bus', '')}"
+                g, why = None, ""
+                for r in cands:
+                    if m is None:           # no old DBC file: the same message and length only
+                        ok = r.message.name == msg and r.length == (parse_int(row.get("length")) or 0)
+                        if not ok:
+                            why = why or f"no DBC file of {row.get('bus', '')} to compare the layouts"
+                            continue
+                        g = r
+                        break
+                    nodes = row.get("nodes") or ()     # the merged nodes that receive it
+                    used = signals_read(m.signals, only_by=nodes) if nodes else list(m.signals)
+                    found = [layout_conflict(x.message.signals, used_signals(x), m.signals, used, x.bus.name, label)
+                             for x in [r] + members.get(id(r), [])]
+                    bad = next((c for c, _n in found if c), "")
+                    if bad:
+                        why = why or bad
+                        continue
+                    g = r
+                    break
+                if g is None:
+                    notes[(node.name, msg)] = f"a PDU of its own, not the one of {cands[0].key}: {why}"
+                    continue
+                out[(node.name, msg)] = mine[id(g)] = g
+                length = m.length if m is not None else (parse_int(row.get("length")) or 0)
+                if length > (g.eth_length or g.length):
+                    g.eth_length = length
+            for g in mine.values():
+                if g.eth_length and g.eth_length > g.length:
+                    for r in [g] + members.get(id(g), []):
+                        r.notes.append(f"Ethernet PDU of {g.eth_length} bytes (Com of {node.name} receives a longer "
+                                       f"copy on it): {r.bus.name} gets the first {r.length} (CanIf truncates)")
+                        longer.append(f"{node.name}/{r.key} {r.length} of {g.eth_length}")
+        plan.com_shared, plan.com_notes = out, notes
+        if longer:
+            self.warn(f"ETH -> CAN with a longer Ethernet PDU (a Com RX of the ECU with a longer copy shares it): "
+                      f"{', '.join(longer[:4])}{' ...' if len(longer) > 4 else ''} bytes. PduR hands it to CanIf, "
+                      f"which sends only the first bytes: keep CanIfTxPduTruncation = true (default) and the PduR "
+                      f"length handling of the path at UNUSED / IGNORE.")
+        return out
 
     # ------------------------------------------------------------------ contract
     def _build_links(self, second: dict):
@@ -760,7 +857,7 @@ class TopologyPlanner:
                         continue
                     other = cfg.node(src)
                     link = EthLink(f"{src}->{node.name}/{r.key}", src, "", r.message.name, r.message.id_text,
-                                   r.length, r.eth_pdu, r.header_id, r.header_note,
+                                   r.eth_length or r.length, r.eth_pdu, r.header_id, r.header_note,
                                    f"{sp.remote_ip or (other.ip if other else '?')}:{sp.remote_port}")
                     link.receivers.append((node.name, f"{node.ip}:{sp.local_port}", f"{r.bus.name}/{r.message.name}"))
                     plan.links.append(link)

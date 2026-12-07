@@ -256,8 +256,14 @@ mọi zonal ECU, cả zonal ECU không có bus CAN:
 - Header id: lấy theo route gateway của ECU bên kia (ví dụ zonal ECU A route CAN → ETH message X tới zonal ECU này với
   id 0x123 thì Com RX X dùng 0x123), nếu không có thì CAN id. Một header id chỉ được dùng một lần trên một link (một
   chiều): trùng thì báo lỗi, tắt một dòng Com.
-- Com RX một message mà chính gateway của ECU cũng route ETH → CAN từ cùng ECU bên kia: chỉ một PDU trên Ethernet
-  (PDU gateway), Com nhận signal từ PDU đó.
+- Com RX một CAN id mà chính gateway của ECU cũng route ETH → CAN từ cùng node bên kia (ví dụ HPC gửi, zonal ECU vừa
+  forward ra CAN vừa cho phần mềm của node đã merge dùng): **một** PDU trên Ethernet (PDU gateway, 1:N ETH → CAN +
+  Com RX), header id = CAN id, Com nhận signal từ PDU đó. Quyết định theo quy tắc layout của *CAN Gateway* mục 3.5:
+  so bản copy của DBC cũ (Com) với bản copy của mọi bus mà gateway forward ra, cả frame rồi chỉ các signal được đọc
+  (signal node đã merge nhận / node trên bus nhận); **không so tên message, độ dài**. Bản Com dài hơn thì PDU Ethernet
+  lấy độ dài đó, bus CAN nhận các byte đầu (CanIf cắt; Remark `Ethernet PDU of 12 bytes (Com of … receives a longer
+  copy on it): … gets the first 8`, một WARNING). Xung đột thì Com RX có PDU riêng (Remark `a PDU of its own, not the
+  one of …: signal layout clash: …`), header id `<channel id><CAN id>` cho cả hai.
 - Message gateway cũ ghép từ signal (cột *Note*): phần mềm của node đã merge phải tự ghi signal của nó.
 - Các dòng Com hiện trong kết quả của tab 4 (hướng `Com TX (ETH)` / `Com RX (ETH)`), tắt được như route; dòng đã tắt
   được giữ khi sinh lại.
