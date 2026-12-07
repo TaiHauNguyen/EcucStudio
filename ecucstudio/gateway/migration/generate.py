@@ -18,7 +18,8 @@ For every CAN bus of a zonal ECU (the HPC is not generated):
   signal rows where the old gateway built a message from routed signals.
 * **one network file** of the CAN Gateway main window: the HPC and the zonal ECUs (addresses from the Ethernet node
   table), each zonal ECU with its DBC files, and the routing table. Its rules: what a zonal ECU receives also goes to
-  the Ethernet nodes that need it (the HPC, another zonal ECU; a message for another zonal ECU also goes to the HPC);
+  the Ethernet nodes that need it (the HPC, another zonal ECU; a message for another zonal ECU also goes to the HPC,
+  with the BSW IO list of the HPC software only when the HPC needs it: "also_to_default_peer": false);
   what only the software of its merged nodes (App, Com RX) or its other CAN buses (CAN->CAN) use is not sent on
   Ethernet ("ethernet": false). What it sends comes from the HPC unless the routing table names another source. Per
   message: sent by the software of a node merged into the ECU -> not routed (App, Com TX); from a node merged into
@@ -162,6 +163,7 @@ class Generation:
     network_path: str = ""
     report_path: str = ""
     diagram_path: str = ""
+    hpc_used_only: bool = False     # BSW IO list of the HPC software: the HPC gets only what it needs (eth_need)
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     infos: list[str] = field(default_factory=list)
@@ -183,6 +185,7 @@ def default_folder(cfg: MigrationConfig) -> str:
 def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Generation:
     """What goes on every CAN bus of the zonal ECUs and into the new routing table (no file written)."""
     g = Generation()
+    g.hpc_used_only = rep.hpc_use is not None
     olds = tobe.old_bus_names(rep)
     roles = {e.name: e.role for e in cfg.ethernet}
     g.buses = [b for b in cfg.effective_buses(olds) if b.ecu and roles.get(b.ecu) == ZONAL]
@@ -270,7 +273,7 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
             continue
         note(fr, f"{', '.join(senders)} (from {f.origin_bus})")
         for x in legs_of[id(f)]:
-            if x.dst.kind in (tobe.IGNORED, tobe.NO_PLACE) or x.case in (tobe.SKIPPED, tobe.PROBLEM):
+            if x.dst.kind in (tobe.IGNORED, tobe.NO_PLACE) or x.case in (tobe.SKIPPED, tobe.PROBLEM, tobe.NOT_USED):
                 continue
             if x.dst.kind == tobe.ON_CAN and x.dst.bus == bus and tobe._same_frame(rep, f, x.leg):
                 receive(fr, x.leg.node, x.leg.bus, x.leg.message)
@@ -745,9 +748,13 @@ def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None, 
         for fr in g.frames[b.name].values():
             if b.ecu not in fr.senders:
                 o = {"app": list(fr.app_rx)} if fr.app_rx else {}
+                # the HPC also gets what goes to another zonal ECU, unless the BSW IO list of its software leaves it
+                to_hpc = bool(cfg.hpc()) and (not g.hpc_used_only or cfg.hpc() in fr.eth_need)
                 if fr.eth_to:
-                    o["eth_peers"] = list(fr.eth_to) + ([cfg.hpc()] if cfg.hpc() else [])
-                elif not fr.eth_need and fr.kind == asis.APP and b.ecu in fr.receiver_list:
+                    o["eth_peers"] = list(fr.eth_to) + ([cfg.hpc()] if to_hpc else [])
+                if fr.eth_need and not to_hpc and fr.kind == asis.APP:
+                    o["also_to_default_peer"] = False
+                elif not fr.eth_to and not fr.eth_need and fr.kind == asis.APP and b.ecu in fr.receiver_list:
                     o.update({"ethernet": False, "reason": f"not needed on Ethernet: {_local_text(fr, b.ecu)}"})
                 if o:
                     over[fr.name] = o

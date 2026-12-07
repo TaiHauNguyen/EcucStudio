@@ -43,10 +43,10 @@ SHOW = ("All messages", "Routed by the gateway", "Only on their bus", "From the 
         "From LIN / Ethernet (no DBC)", "With a problem")
 SHOW_NEW = ("All pairs", "Over Ethernet", "CAN->CAN in one ECU", "Com in the same ECU", "Direct on one bus",
             "Internal (no network)", "Not converted (NM / Diag / XCP)", "Later (LIN / no DBC)", "Ignored",
-            "With a problem")
+            "Not for the HPC (BSW IO list)", "With a problem")
 _SHOW_CASE = {SHOW_NEW[1]: tobe.ETH, SHOW_NEW[2]: tobe.CAN_CAN, SHOW_NEW[3]: tobe.COM_CAN, SHOW_NEW[4]: tobe.DIRECT,
               SHOW_NEW[5]: tobe.INTERNAL, SHOW_NEW[6]: tobe.NOT_CONVERTED, SHOW_NEW[7]: tobe.LATER,
-              SHOW_NEW[8]: tobe.SKIPPED}
+              SHOW_NEW[8]: tobe.SKIPPED, SHOW_NEW[9]: tobe.NOT_USED}
 NO_COLUMN = "(none)"
 
 
@@ -269,6 +269,14 @@ class MigrationWindow:
         ttk.Entry(row, textvariable=self.table_var, state="readonly").pack(side="left", fill="x", expand=True)
         ttk.Button(row, text="…", width=3, command=self.choose_table).pack(side="left", padx=(4, 0))
         ttk.Button(row, text="×", width=3, command=self.clear_table).pack(side="left", padx=(2, 0))
+        ttk.Label(lf, text="BSW IO list of the HPC software (.xlsx, sheet SWC_INF, status ADD; empty = the HPC gets "
+                           "everything the old gateway received):", wraplength=420).pack(anchor="w")
+        row = ttk.Frame(lf)
+        row.pack(fill="x", pady=(2, 6))
+        self.hpc_io_var = tk.StringVar()
+        ttk.Entry(row, textvariable=self.hpc_io_var, state="readonly").pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="…", width=3, command=self.choose_hpc_io).pack(side="left", padx=(4, 0))
+        ttk.Button(row, text="×", width=3, command=self.clear_hpc_io).pack(side="left", padx=(2, 0))
         row = ttk.Frame(lf)
         row.pack(fill="x")
         ttk.Label(row, text="Gateway node(s) in the DBC files:").pack(side="left")
@@ -750,6 +758,18 @@ class MigrationWindow:
             self.cfg.table = ""
             self.changed()
 
+    def choose_hpc_io(self):
+        p = filedialog.askopenfilename(parent=self.win, title="BSW IO list of the HPC software (sheet SWC_INF)",
+                                       filetypes=[("Excel", "*.xlsx *.xlsm"), ("All files", "*.*")])
+        if p:
+            self.cfg.hpc_io = os.path.abspath(p)
+            self.changed()
+
+    def clear_hpc_io(self):
+        if self.cfg.hpc_io:
+            self.cfg.hpc_io = ""
+            self.changed()
+
     def gateways_changed(self):
         names = [g.strip() for g in self.gw_var.get().replace(";", ",").split(",") if g.strip()]
         if names != self.cfg.gateways:
@@ -988,6 +1008,7 @@ class MigrationWindow:
     def refresh(self):
         self._title()
         self.table_var.set(self.cfg.table_path())
+        self.hpc_io_var.set(self.cfg.hpc_io_path())
         self.gw_var.set(", ".join(self.cfg.gateways))
         if not self.cfg.dbcs:
             self.rep = None
@@ -1305,7 +1326,7 @@ class MigrationWindow:
             shown += len(legs)
             cases = list(dict.fromkeys(x.case for x in legs))
             bad = any(x.problem for x in legs)
-            off = all(x.case in (tobe.SKIPPED, tobe.NOT_CONVERTED, tobe.LATER) for x in legs)
+            off = all(x.case in (tobe.SKIPPED, tobe.NOT_CONVERTED, tobe.LATER, tobe.NOT_USED) for x in legs)
             tag = "problem" if bad else "off" if off else "routed" if tobe.ETH in cases else ""
             who = ", ".join(f.origin_nodes) if f.origin_kind == asis.CAN else f.origin_kind
             parent = self.new_tv.insert("", "end", values=(f.id_text, f.message, f"{who or '?'}: {legs[0].src.text}",

@@ -484,12 +484,19 @@ class TopologyPlanner:
             return ov[ecu][i].setdefault(r.message.name, {})
         dests, also = collections.defaultdict(list), {}
         sources, src_of = {}, {}
+
+        def also_default(r, over=None) -> bool:
+            """Also to the default peer: the route's choice, else the message's (network file of the zonal migration:
+            the HPC does not need it), else the topology's."""
+            mine = r.bus.cfg.messages.get(r.message.name, {}) if isinstance(r.bus.cfg.messages, dict) else {}
+            return bool((over or {}).get("also_to_default_peer", mine.get("also_to_default_peer",
+                                                                          cfg.cross.also_to_default_peer)))
         for ecu, r, other in self._signal_sends:       # signal row between ECUs: the message goes to the other ECU
             k = (ecu, id(r))
             src_of[k] = r
             if other not in dests[k]:
                 dests[k].append(other)
-            if cfg.cross.also_to_default_peer:
+            if also_default(r):
                 also[k] = True
         for cr in self.plan.enabled_cross:
             k = (cr.src_ecu, id(cr.src))
@@ -497,7 +504,7 @@ class TopologyPlanner:
             if cr.dst_ecu not in dests[k]:
                 dests[k].append(cr.dst_ecu)
             over = cfg.routes.get(cr.key, {}) if isinstance(cfg.routes, dict) else {}
-            if over.get("also_to_default_peer", cfg.cross.also_to_default_peer):
+            if also_default(cr.src, over):
                 also[k] = True
             if over.get("header_id") not in (None, ""):
                 slot(cr.src_ecu, cr.src)["header_id"] = over["header_id"]

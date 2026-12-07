@@ -125,7 +125,9 @@ class BusInput:
                                     # (planner.channel_choice)
     messages: dict = field(default_factory=dict)   # name -> {"enabled": bool, "header_id": "0x..", "eth_pdu": "..",
                                                    #   "eth_peers": [..] (CAN -> ETH destinations),
-                                                   #   "eth_peer": ".." (ETH -> CAN source)}
+                                                   #   "eth_peer": ".." (ETH -> CAN source),
+                                                   #   "also_to_default_peer": false (routed to another ECU of
+                                                   #   the topology: not also to the default peer)}
 
 
 @dataclass

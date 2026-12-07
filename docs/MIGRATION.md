@@ -33,11 +33,35 @@ và mép tiêu đề cột.
 |---|---|
 | **DBC của mạng cũ**, mỗi bus một file | Tên bus = attribute `DBName` của file (không có thì lấy tên file). Hai file cùng một bus: chỉ dùng file đầu, báo lỗi. |
 | **Routing table của gateway cũ** (`.xlsx` / `.csv`) | Cùng format với routing table của tool gateway: mỗi dòng route một message (Routing Type 0) hoặc một signal (1) từ network đánh dấu `S` sang các network đánh dấu `D`. |
+| **BSW IO list của phần mềm HPC** (`.xlsx`, tùy chọn) | Message nào HPC thật sự dùng: xem mục *HPC chỉ nhận message phần mềm của nó dùng* bên dưới. Để trống thì HPC nhận mọi message gateway cũ nhận (như trước). |
 | **Tên node gateway** trong DBC | Để trống thì tool tự đoán: ở mỗi bus, node gửi nhiều message đích của routing table nhất. Bus mà routing table không route gì tới (thường là bus chẩn đoán): node gửi trên bus đó nhiều bản copy nhất (cùng CAN ID) của message mà node khác gửi trên bus khác. Không có routing table thì lấy node có trong nhiều file DBC nhất. Gateway có thể mang tên khác nhau ở mỗi DBC: cột *Gateway* của danh sách DBC cho thấy tên ở từng bus. Nhập tay nếu đoán sai. Nhiều tên thì ngăn bằng dấu phẩy. |
 
 **Cột network của routing table ↔ bus:** tool ghép theo tên (bỏ qua hoa/thường, `_`, `-`). Ví dụ bus `Chassis_CAN` tự
 ghép với cột `ChassisCAN`. Tên khác hẳn (bus `PowerCAN`, cột `PwrCAN`) thì **double-click cột *Table column*** của
 bus đó để chọn cột (`*` = chọn tay).
+
+### HPC chỉ nhận message phần mềm của nó dùng (BSW IO list)
+
+Gateway cũ nhận (DBC hoặc routing table) rất nhiều message; HPC thay gateway cũ nên mặc định nhận hết, kể cả message
+chỉ đi từ zonal ECU này sang zonal ECU kia. Có **BSW IO list** của phần mềm HPC thì HPC chỉ nhận message mà phần mềm
+của nó dùng:
+
+- Đọc sheet **`SWC_INF`**: dòng header có cột *Description* và *Status* (tìm trong 30 dòng đầu). Dùng các cột *Type*
+  (`CAN` / `LIN` / …), *Description* (= **tên signal** trong DBC), *Status* (**`ADD`** = phần mềm HPC dùng, không phân
+  biệt hoa thường), *TxEcu*, *RxEcu*. Cột khác không đọc.
+- Từ tên signal tool tìm ra message: message node gửi trên bus của nó và các bản copy gateway cũ route nguyên message.
+  Tên signal (không phân biệt hoa thường nếu không khớp đúng) nằm trong message của nhiều flow: giữ flow có bus mà
+  node gateway của bus đó nằm trong *RxEcu*, rồi flow mà *TxEcu* gửi; còn nhiều thì lấy hết.
+- Đường **gateway cũ → HPC** của message không có signal nào trong danh sách: trường hợp mới **not for the HPC**,
+  không sinh gì (HPC không nhận). Message đi zonal ECU → zonal ECU thì chỉ gửi tới zonal ECU kia
+  (`"also_to_default_peer": false` trong file network).
+- Message phần mềm HPC dùng mà gateway cũ không nhận: tool thêm đường tới HPC (ghi chú *the old gateway did not receive
+  it*).
+- **Không đổi:** node đã merge vào HPC vẫn nhận message của nó; message của chính gateway cũ (HPC gửi); NM / Diag / XCP.
+- Signal **LIN** chưa áp dụng (frame LIN vẫn lên HPC như trước, cảnh báo); signal không có trong DBC nào: cảnh báo.
+- File không đọc được (không có sheet `SWC_INF`, không có header …): lỗi ở tab 3, không sinh file được.
+
+Sheet *HPC software* của báo cáo Excel: mỗi signal `ADD` một dòng, với message tìm được.
 
 Network của routing table không có file DBC:
 - **LIN / Ethernet:** chỉ báo `[INFO]`. Các dòng có nguồn là LIN vẫn hiện, với nguồn là "LIN <tên network>", vì chưa
@@ -71,7 +95,7 @@ Thêm vài quy tắc:
 ### Trong tab
 
 - **Trái:** danh sách DBC (*Add…*/*Remove*; dòng đỏ là bus chưa có cột routing table), routing table (`…` để chọn,
-  `×` để bỏ), tên node gateway, và bảng *Networks of the routing table* (dòng đỏ là network CAN chưa có DBC).
+  `×` để bỏ), BSW IO list của HPC (`…` / `×`), tên node gateway, và bảng *Networks of the routing table* (dòng đỏ là network CAN chưa có DBC).
 - **Phải, Message flow:** mỗi message một dòng: CAN ID, tên, Type, *From* (node @ bus), *Routed by the gateway*
   (`gateway: bus nguồn -> bus đích [as tên mới] [(signals …)]`), *To* (node @ bus), lỗi/ghi chú.
   - Mở dòng (▸) để xem từng nơi nhận: trực tiếp (*direct*) hay qua những hop nào.
@@ -122,6 +146,7 @@ Ngoài ra:
   ngay từ bây giờ, vì HPC sẽ nhận các mạng LIN của gateway cũ. Khi HPC có LIN thì zonal ECU không phải sửa gì. Phần
   LIN ở HPC vẫn là "later".
 - **ignored:** node gửi hoặc nhận đang *Ignore for now*.
+- **not for the HPC:** gateway cũ nhận message nhưng phần mềm HPC không dùng (BSW IO list, tab 1): không gửi lên HPC.
 - **no place** (lỗi): node chưa có chỗ, bus chưa thuộc Ethernet node nào, message nguồn không có trong DBC …
 
 Trong tab:
@@ -222,7 +247,7 @@ không**:
 
 | Message zonal ECU nhận trên CAN đi tới | Trong file network / cột *Handled by* (CAN Gateway trang 4) |
 |---|---|
-| Node trong HPC (kể cả gateway cũ), node / bus của zonal ECU khác | CAN → ETH tới các ECU đó (tới zonal ECU khác thì cũng gửi HPC): `Gateway` |
+| Node trong HPC (kể cả gateway cũ), node / bus của zonal ECU khác | CAN → ETH tới các ECU đó (tới zonal ECU khác thì cũng gửi HPC; có BSW IO list của HPC thì chỉ khi phần mềm HPC dùng): `Gateway` |
 | Chỉ phần mềm của node đã merge vào chính zonal ECU đó (Com RX trên CAN) | không lên Ethernet (`"ethernet": false`, `app`): `App` |
 | Chỉ bus CAN khác của chính zonal ECU đó (CAN → CAN, signal) | không lên Ethernet: `Not needed`; route CAN → CAN là dòng riêng |
 | Cả Ethernet lẫn phần mềm của node đã merge | CAN → ETH + Com RX: `Gateway + App` |
@@ -293,6 +318,7 @@ ECU đang chọn. Cài đặt message do tool sinh (đánh dấu `"migration": t
 | Problems | Mọi lỗi và cảnh báo (cả mạng mới) |
 | Buses | Bus cũ, file DBC, cột routing table, node gateway |
 | Table networks | Các cột network của routing table |
+| HPC software | Chỉ khi có BSW IO list: mỗi signal `ADD` một dòng (Type, TxEcu, RxEcu, message tìm được, ghi chú) |
 | New paths | Mạng mới: mỗi cặp gửi → nhận một dòng: nơi cũ, nơi mới, trường hợp, đường đi mới, đường đi cũ. Đây là input của bước sinh file. |
 | Ethernet nodes | Mỗi Ethernet node làm gì (như bảng trong tab 3) |
 | New CAN buses | Bus mới, Ethernet node, node trên bus, số message, lỗi, cảnh báo |
@@ -302,7 +328,7 @@ ECU đang chọn. Cài đặt message do tool sinh (đánh dấu `"migration": t
 
 ## 6. File cài đặt (`.json`)
 
-*Save* lưu: các DBC, routing table, tên gateway, cột chọn tay (`columns`), `ethernet` (tên, role `hpc`/`zonal`),
+*Save* lưu: các DBC, routing table, `hpc_io` (BSW IO list của HPC), tên gateway, cột chọn tay (`columns`), `ethernet` (tên, role `hpc`/`zonal`),
 `can_buses` (tên, `ecu`, `old`, `fd`), `dropped` (bus cũ đã bỏ), `places` (node → `merge:<ECU>` / `bus:<bus>` /
 `ignore`), `cables` (cáp Ethernet `[[A, B], …]`; không có = ring theo thứ tự `ethernet`), `eth_speed` (Mbit/s).
 

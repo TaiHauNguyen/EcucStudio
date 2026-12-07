@@ -343,7 +343,7 @@ def highlight(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, name:
             sn = f.origin_nodes[0] if f.origin_kind == asis.CAN and f.origin_nodes else ""
             dn = x.leg.node or "?"
             c.lines.append(f"{(sn + ' ' if sn else '')}{_where(s)} → {dn} {_where(d)}: {x.text}")
-            if x.case in (tobe.NOT_CONVERTED, tobe.LATER, tobe.SKIPPED, tobe.PROBLEM):
+            if x.case in (tobe.NOT_CONVERTED, tobe.LATER, tobe.SKIPPED, tobe.PROBLEM, tobe.NOT_USED):
                 continue
             if s.kind == tobe.ON_CAN:
                 _add(c.tx, (s.ecu, s.bus, sn))

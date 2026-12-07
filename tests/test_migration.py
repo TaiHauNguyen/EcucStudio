@@ -968,6 +968,142 @@ class GenerateTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(out, "ZonalNetwork.json")))
 
 
+def _hpc_io(path, rows, sheet="SWC_INF"):
+    """A synthetic BSW IO list: a title row, an empty row, the header row, then *rows* (Type, Description, Status,
+    TxEcu, RxEcu)."""
+    wb = openpyxl.Workbook()
+    wb.active.title = "Cover"
+    ws = wb.create_sheet(sheet)
+    ws.append(["Software IO list"])
+    ws.append([])
+    ws.append(["Port Interface", "Type", "Description", "DataType", "Min", "Max", "Unit", "Sender", "Interface Type",
+               "SWC", "Status", "Receiver", "Checked", "TxEcu", "RxEcu"])
+    for t, d, st, tx, rx in rows:
+        ws.append([f"If_{d}", t, d, "uint8", 0, 255, "", "", "SenderReceiver", "AppSwc", st, "", "", tx, rx])
+    wb.save(path)
+    return path
+
+
+HPC_IO_ROWS = [("CAN", "BrakePressed", "ADD", "Brake", "CGW"),     # BrakeInfo (TxEcu: not the gateway's PwrToGw)
+               ("CAN", "BrakePressed", "ADD", "Brake", "CGW"),     # the same signal again: once
+               ("CAN", "Angle", "DEL", "Steering", "CGW"),         # not used: SteerAngle no longer goes to the HPC
+               ("CAN", "light", "add", "DoorCtl", "LampCtl"),      # DoorToLamp: the old gateway did not receive it
+               ("CAN", "GwTime", "ADD", "CGW", ""),                # the old gateway's own message: the HPC sends it
+               ("CAN", "NoSuchSignal", "ADD", "Brake", "CGW"),     # in no DBC file
+               ("LIN", "SwPos", "ADD", "", ""),                    # LIN: not applied
+               ("IoHwAb", "AdcValue", "ADD", "", "")]              # not a bus signal
+
+
+@unittest.skipUnless(HAVE_CANTOOLS and HAVE_OPENPYXL, "cantools / openpyxl is not installed")
+class HpcSoftwareTest(unittest.TestCase):
+    """BSW IO list of the HPC software: the HPC gets only the messages with a signal its software uses."""
+
+    @classmethod
+    def setUpClass(cls):
+        from ecucstudio.gateway import nodes as node_table
+        from ecucstudio.gateway.migration import generate
+        cls.gen = generate
+        cls.tmp = tempfile.mkdtemp()
+        cls.io = _hpc_io(os.path.join(cls.tmp, "io.xlsx"), HPC_IO_ROWS)
+        cls.cfg, _rep = zonal_config()
+        cls.cfg.hpc_io = cls.io
+        cls.cfg.path = os.path.join(cls.tmp, "Zonal.json")
+        cls.rep = cls.cfg.analyze()
+        cls.plan = tobe.plan(cls.cfg, cls.rep)
+        cls.table = [node_table.EthNode("Central", "", "10.0.0.1", 50000, "hpc"),
+                     node_table.EthNode("ZoneA", "", "10.0.0.2", 50000, "zonal"),
+                     node_table.EthNode("ZoneB", "", "10.0.0.3", 50000, "zonal")]
+        cls.g = generate.generate(cls.cfg, cls.rep, cls.plan, "", cls.table, force=True, channels={"BODYCAN": 3})
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def leg(self, msg, node):
+        return next(x for x in self.plan.legs if x.flow.message == msg and x.leg.node == node)
+
+    def test_read(self):
+        from ecucstudio.gateway.migration import appio
+        app = appio.read(self.io)
+        self.assertEqual((app.sheet, app.rows), ("SWC_INF", 8))
+        self.assertEqual([(s.signal, s.kind, s.tx, s.rx, s.row) for s in app.signals][:2],
+                         [("BrakePressed", "CAN", "Brake", ["CGW"], 4), ("BrakePressed", "CAN", "Brake", ["CGW"], 5)])
+        self.assertEqual([s.signal for s in app.signals],
+                         ["BrakePressed", "BrakePressed", "light", "GwTime", "NoSuchSignal", "SwPos", "AdcValue"])
+        with self.assertRaisesRegex(ValueError, "has no sheet SWC_INF"):
+            appio.read(_hpc_io(os.path.join(self.tmp, "other.xlsx"), HPC_IO_ROWS, sheet="Other"))
+
+    def test_match(self):
+        use = self.rep.hpc_use
+        self.assertEqual(sorted(f.message for f in self.rep.flows if id(f) in use.flows), ["BrakeInfo", "DoorToLamp"])
+        self.assertEqual((use.own, use.missing, use.other), (["GwTime"], ["NoSuchSignal"], ["SwPos"]))
+        self.assertIn("HPC software (io.xlsx): 4 CAN signal(s) with status ADD -> 2 message(s) of the old network go "
+                      "to the HPC; 1 not in the DBC files; 1 LIN signal(s) not applied", self.rep.infos)
+        self.assertEqual(use.rows[0], ("BrakePressed", "CAN", "Brake", "CGW", "BrakeInfo (0x200)",
+                                       "Brake @ Chassis_CAN", ""))
+
+    def test_new_paths(self):
+        for msg in ("SteerAngle", "BattState", "DoorState"):    # the old gateway received it, the software does not
+            x = self.leg(msg, "CGW")
+            self.assertEqual((x.case, x.steps, x.problem), (tobe.NOT_USED, [], ""))
+        self.assertEqual(self.leg("BattState", "Radio").case, tobe.ETH)     # a node merged into the HPC: unchanged
+        x = self.leg("BrakeInfo", "CGW")
+        self.assertEqual((x.case, x.text), (tobe.ETH, "ZoneA: CAN->ETH from Chassis_CAN -> Central: Com RX "
+                                                      "(HPC software: BrakePressed)"))
+        x = self.leg("DoorToLamp", "CGW")                       # added: the old gateway did not receive it
+        self.assertEqual((x.case, x.dst.ecu), (tobe.ETH, "Central"))
+        self.assertIn("the old gateway did not receive it", x.text)
+        self.assertEqual(self.leg("LampReq", "CGW").case, tobe.INTERNAL)
+        self.assertEqual(self.leg("NM_Battery", "CGW").case, tobe.NOT_CONVERTED)
+        self.assertEqual(self.plan.warnings[:2], [
+            "1 CAN signal(s) of the HPC software (BSW IO list, status ADD) are in no DBC file of the old network: "
+            "NoSuchSignal",
+            "1 LIN signal(s) of the HPC software (BSW IO list, status ADD): not applied, the LIN frames go to the HPC "
+            "as before"])
+
+    def test_unreadable_list(self):
+        cfg, _rep = zonal_config()
+        cfg.hpc_io = os.path.join(self.tmp, "missing.xlsx")
+        rep = cfg.analyze()
+        self.assertIsNone(rep.hpc_use)
+        self.assertTrue(any(p.startswith("BSW IO list of the HPC software: ") for p in rep.problems), rep.problems)
+        self.assertTrue(any("cannot be read" in p for p in tobe.plan(cfg, rep).problems))
+
+    def test_network_file(self):
+        from ecucstudio.gateway import zonal
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        from ecucstudio.gateway.topology.planner import make_topology_plan
+        rows = {(r[0], r[3]): r for r in self.gen.frame_rows(self.g)}
+        self.assertEqual(rows[("Chassis_CAN", "SteerAngle")][8], "CAN->ETH (ZoneB)")
+        self.assertEqual(rows[("PowerCAN", "BattState")][8], "CAN->ETH (ZoneB, Central)")
+        self.assertIn(("ZoneB", tobe.A_TX_ETH, "DoorToLamp"), [(e.ecu, e.action, e.message) for e in self.g.eth_com])
+        t = TopologyConfig.load(self.g.network_path)
+        bodies = {os.path.basename(b.dbc): b for e in t.ecus for b in e.gateway.buses}
+        self.assertFalse(bodies["Chassis_CAN.dbc"].messages["SteerAngle"]["also_to_default_peer"])
+        self.assertEqual(bodies["PowerCAN.dbc"].messages["BattState"]["eth_peers"], ["ZoneB", "Central"])
+        t.target = "ZoneA"
+        plan = make_topology_plan(zonal.planning_config(t))
+        self.assertEqual(plan.errors, [])
+        routes = {(r.direction, r.bus.name, r.message.name): r for r in plan.plans["ZoneA"].routes}
+        self.assertEqual(routes[("CAN->ETH", "Chassis_CAN", "SteerAngle")].peers, ["ZoneB"])   # zone -> zone only
+        self.assertEqual(routes[("CAN->ETH", "Chassis_CAN", "BrakeInfo")].peers, ["Central"])
+        self.assertEqual(routes[("CAN->ETH", "PowerCAN", "BattState")].peers, ["ZoneB", "Central"])
+
+    def test_report_and_config(self):
+        from ecucstudio.gateway.migration import appio, report
+        out = report.write_xlsx(self.rep, os.path.join(self.tmp, "flow.xlsx"), tobe=self.plan, cfg=self.cfg)
+        wb = openpyxl.load_workbook(out, read_only=True)
+        rows = list(wb["HPC software"].iter_rows(values_only=True))
+        wb.close()
+        self.assertEqual((rows[0], len(rows)), (appio.APP_COLUMNS, 5))
+        os.makedirs(os.path.join(self.tmp, "sub"), exist_ok=True)
+        p = os.path.join(self.tmp, "sub", "mig.json")
+        cfg = MigrationConfig.from_dict(self.cfg.to_dict(), self.cfg.path)
+        cfg.save(p)
+        with open(p, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["hpc_io"], "../io.xlsx")          # relative, as the other paths
+        self.assertEqual(os.path.normcase(MigrationConfig.load(p).hpc_io_path()), os.path.normcase(self.io))
+
 
 VLC_OLD = os.path.join(FIX, "vlc_old.arxml")            # converter output of the four old DBC files
 ZONEB_IMPORT = os.path.join(FIX, "zoneb_import_paths.txt")   # converter paths of the new DBC files of ZoneB

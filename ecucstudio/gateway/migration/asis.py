@@ -208,6 +208,8 @@ class FlowReport:
     flows: list[Flow] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)       # not tied to one message (files, table rows, columns)
     infos: list[str] = field(default_factory=list)
+    hpc_use: object = None          # appio.AppUse: the messages the HPC software uses (BSW IO list), None = no list
+    hpc_error: str = ""             # the BSW IO list could not be read
 
     def bus(self, name: str) -> Bus | None:
         return next((b for b in self.buses if b.name == name), None)

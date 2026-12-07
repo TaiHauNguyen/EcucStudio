@@ -21,6 +21,12 @@ CAN bus without owner, or a LIN / Ethernet network of the old table are listed, 
 such a network to a CAN bus of a zonal ECU: the HPC will have the old gateway's LIN networks, so the zonal ECU gets it
 from the HPC (ETH -> CAN) already now.
 
+The old gateway (merged into the HPC) received every message it routed or that its DBC files give it. With the BSW
+IO list of the HPC software (appio.py) such a pair goes to the HPC only when the message carries a signal the HPC
+software uses (else case NOT_USED: nothing is sent to the HPC for it), and a message the HPC software uses that the
+old gateway did not receive gets a pair to the HPC. The other receivers in the HPC (nodes merged into it, its CAN
+buses) are not changed.
+
 The CAN buses of the new network are checked: two messages with one CAN id, CAN FD frames on a classic bus, nodes
 from a classic bus on a CAN FD bus, nodes from a bus with another baud rate.
 """
@@ -36,7 +42,8 @@ MERGED, ON_CAN, IGNORED, NO_PLACE, EXTERNAL = "merged", "CAN", "ignored", "no pl
 # cases
 DIRECT, CAN_CAN, COM_CAN, ETH, INTERNAL = "direct", "CAN->CAN", "Com (same ECU)", "Ethernet", "internal"
 NOT_CONVERTED, LATER, SKIPPED, PROBLEM = "not converted", "later (LIN / no DBC)", "ignored", "no place"
-CASES = (ETH, CAN_CAN, COM_CAN, DIRECT, INTERNAL, NOT_CONVERTED, LATER, SKIPPED, PROBLEM)
+NOT_USED = "not for the HPC"        # the old gateway received it, the HPC software does not use it (BSW IO list)
+CASES = (ETH, CAN_CAN, COM_CAN, DIRECT, INTERNAL, NOT_CONVERTED, LATER, SKIPPED, NOT_USED, PROBLEM)
 
 # steps of an Ethernet node
 A_CAN_CAN, A_CAN_ETH, A_ETH_CAN = "CAN->CAN", "CAN->ETH", "ETH->CAN"
@@ -308,6 +315,10 @@ def plan(cfg: MigrationConfig, rep: asis.FlowReport) -> ToBe:
     for n, nb in node_buses(rep).items():
         for b in nb:
             place(n, b)
+    hpc, use = cfg.hpc(), rep.hpc_use
+    if getattr(cfg, "hpc_io", "") and use is None:
+        out.problems.append(f"The BSW IO list of the HPC software cannot be read ({rep.hpc_error or 'not read'}): "
+                            f"1 Old network")
     for f in rep.flows:
         if f.origin_kind != asis.CAN:
             src = _external(f)
@@ -316,8 +327,22 @@ def plan(cfg: MigrationConfig, rep: asis.FlowReport) -> ToBe:
                 p.startswith("source not found") for p in f.problems) else "(no transmitter)")
         else:
             src = place(f.origin_nodes[0], f.origin_bus)
-        for leg in f.legs():
-            if not leg.node:                    # the hop goes to a network without DBC file / message
+        legs = f.legs()
+        app = use.flows.get(id(f)) if use is not None and hpc else None
+        added = None
+        for leg in legs + [None]:
+            if leg is None:                     # the HPC software uses it, nothing of the old network brings it there
+                if not app or f.kind != asis.APP or f.own or any(
+                        y.dst.kind == MERGED and y.dst.ecu == hpc and y.case not in (NOT_CONVERTED, SKIPPED, PROBLEM,
+                                                                                    NOT_USED)
+                        for y in out.legs if y.flow is f):
+                    break
+                b = rep.bus(f.origin_bus)
+                leg = added = asis.Leg(next(iter(b.gateways if b is not None else []), "") or hpc, f.origin_bus,
+                                       f.message, uses=True)
+            if leg is added:
+                dst = Place(MERGED, ecu=hpc, note="HPC software")
+            elif not leg.node:                  # the hop goes to a network without DBC file / message
                 kind = asis.network_kind(leg.bus)
                 if rep.bus(leg.bus) is not None:
                     dst = Place(NO_PLACE, note=f"(receivers unknown: {leg.message} is not in the DBC file)")
@@ -327,7 +352,24 @@ def plan(cfg: MigrationConfig, rep: asis.FlowReport) -> ToBe:
                     dst = Place(EXTERNAL, note=f"{kind} {leg.bus}")
             else:
                 dst = place(leg.node, leg.bus)
-            out.legs.append(_classify(rep, f, leg, src, dst, cfg.hpc()))
+            x = _classify(rep, f, leg, src, dst, hpc)
+            if use is not None and hpc and leg.uses and dst.kind == MERGED and dst.ecu == hpc and \
+                    x.case not in (NOT_CONVERTED, SKIPPED, INTERNAL):
+                if not app:                     # the old gateway received it, the HPC software does not use it
+                    x.case, x.steps, x.problem = NOT_USED, [], ""
+                    x.text = "not sent to the HPC: its software does not use the message (BSW IO list)"
+                else:
+                    x.text += (f" (HPC software: {', '.join(app[:3])}{' …' if len(app) > 3 else ''}"
+                               f"{'; the old gateway did not receive it' if leg is added else ''})")
+            out.legs.append(x)
+    if use is not None and hpc:
+        if use.missing:
+            out.warnings.append(f"{len(use.missing)} CAN signal(s) of the HPC software (BSW IO list, status ADD) are in "
+                                f"no DBC file of the old network: {', '.join(use.missing[:8])}"
+                                f"{' ...' if len(use.missing) > 8 else ''}")
+        if use.other:
+            out.warnings.append(f"{len(use.other)} LIN signal(s) of the HPC software (BSW IO list, status ADD): not "
+                                f"applied, the LIN frames go to the HPC as before")
     _check_buses(cfg, rep, buses, out)
     _summaries(cfg, buses, out)
     return out

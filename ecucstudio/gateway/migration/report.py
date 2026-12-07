@@ -2,7 +2,7 @@
 new network (generate.Generation).
 
 Sheets: Summary, Message flow (one row per message), Paths (one row per destination node), Problems, Buses,
-Table networks; with the zonal network of step 2 (tobe.ToBe) also New paths (one row per sender -> receiver pair),
+Table networks, HPC software (the signals of its BSW IO list and their messages); with the zonal network of step 2 (tobe.ToBe) also New paths (one row per sender -> receiver pair),
 Ethernet nodes (what each one does), New CAN buses and Node places. Every sheet has a header row with a filter and
 frozen panes.
 """
@@ -24,7 +24,7 @@ _WIDTH = {"CAN ID": 11, "Message": 30, "Type": 12, "From node": 18, "From bus": 
           "Made from old bus": 16, "Warnings": 60, "New place": 30, "Set by": 9, "Old bus(es)": 30, "TX": 6, "RX": 6,
           "Sender": 18, "Receivers": 40, "Comes from": 50, "In the gateway": 34, "Old DBC (bus)": 16,
           "Source bus": 16, "Signal": 26, "Destination bus(es)": 30, "Dest message": 30, "Dest signal": 26,
-          "Com": 14, "Peer(s)": 20, "Merged node(s)": 24}
+          "Com": 14, "Peer(s)": 20, "Merged node(s)": 24, "TxEcu": 16, "RxEcu": 30, "From": 30}
 
 
 def _book():
@@ -93,6 +93,9 @@ def write_xlsx(rep: asis.FlowReport, path: str, inputs: dict | None = None, tobe
     sheet("Buses", asis.BUS_COLUMNS, asis.bus_rows(rep))
     if rep.networks:
         sheet("Table networks", asis.NETWORK_COLUMNS, asis.network_rows(rep))
+    if rep.hpc_use is not None:
+        from . import appio
+        sheet("HPC software", appio.APP_COLUMNS, rep.hpc_use.rows)
     if tobe is not None:
         sheet("New paths", _tobe.LEG_COLUMNS, _tobe.leg_rows(tobe), problem_col=_tobe.LEG_COLUMNS.index("Problem"))
         sheet("Ethernet nodes", _tobe.ECU_COLUMNS, _tobe.ecu_rows(tobe))

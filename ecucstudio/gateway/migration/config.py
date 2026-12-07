@@ -1,7 +1,8 @@
 """Settings of a zonal migration (JSON).
 
 Step 1, the old network: its DBC files (one per bus), the routing table of the old gateway, the gateway node name(s)
-(empty = guessed) and the routing table column of a bus when its name differs from the bus name.
+(empty = guessed), the routing table column of a bus when its name differs from the bus name and the BSW IO list of
+the HPC software (optional: the HPC then gets only the messages whose signals it uses, appio.py).
 
 Step 2, the zonal network: the Ethernet nodes (one HPC, the zonal ECUs), the CAN buses of the new network (each owned
 by one Ethernet node, by default made from one old bus with the same name) and where every node of the old network
@@ -62,6 +63,9 @@ class MigrationConfig:
     table: str = ""                                         # routing table of the old gateway (.xlsx / .csv)
     gateways: list[str] = field(default_factory=list)       # gateway node(s) in the DBC files, [] = guessed
     columns: dict = field(default_factory=dict)             # bus -> routing table column, when not found by name
+    hpc_io: str = ""                                        # BSW IO list of the HPC software (.xlsx, sheet SWC_INF):
+                                                            # the HPC gets only the messages whose signals it uses
+                                                            # ('' = everything the old gateway received)
     ethernet: list[EthNode] = field(default_factory=list)   # step 2: HPC + zonal ECUs
     can_buses: list[NewBus] = field(default_factory=list)   # step 2: CAN buses of the new network
     dropped: list[str] = field(default_factory=list)        # old buses that get no new bus of the same name
@@ -83,8 +87,20 @@ class MigrationConfig:
     def table_path(self) -> str:
         return self._abs(self.table)
 
+    def hpc_io_path(self) -> str:
+        return self._abs(self.hpc_io)
+
     def analyze(self, cache: dict | None = None) -> asis.FlowReport:
-        return asis.analyze(self.dbc_paths(), self.table_path(), self.gateways, self.columns, cache)
+        rep = asis.analyze(self.dbc_paths(), self.table_path(), self.gateways, self.columns, cache)
+        if self.hpc_io:
+            from . import appio
+            try:
+                rep.hpc_use = appio.match(rep, appio.read(self.hpc_io_path()))
+                rep.infos.append(rep.hpc_use.summary())
+            except Exception as exc:        # a file that cannot be read (openpyxl raises its own types): a problem
+                rep.hpc_error = f"{type(exc).__name__}: {exc}" if not str(exc) else str(exc)
+                rep.problems.append(f"BSW IO list of the HPC software: {rep.hpc_error}")
+        return rep
 
     # ------------------------------------------------------------------ step 2 model
     def eth(self, name: str) -> EthNode | None:
@@ -219,6 +235,7 @@ class MigrationConfig:
         base = self._base() if self.path else None
         rel = (lambda p: _rel(p, base) if p else p) if base else (lambda p: p)
         d = {"kind": KIND, "dbcs": [rel(p) for p in self.dbc_paths()], "table": rel(self.table_path()),
+             "hpc_io": rel(self.hpc_io_path()),
              "gateways": list(self.gateways), "columns": dict(sorted(self.columns.items())),
              "ethernet": [asdict(e) for e in self.ethernet], "can_buses": [asdict(b) for b in self.can_buses],
              "dropped": list(self.dropped), "places": dict(sorted(self.places.items()))}
@@ -257,6 +274,7 @@ class MigrationConfig:
             if str(k).strip() and (v == IGNORE or v.startswith((MERGE, BUS)) and len(v.split(":", 1)[1]) > 0):
                 places[str(k).strip()] = v
         return cls(dbcs=[str(x) for x in d.get("dbcs") or []], table=str(d.get("table") or ""),
+                   hpc_io=str(d.get("hpc_io") or ""),
                    gateways=[str(g).strip() for g in gws if str(g).strip()],
                    columns={str(k).strip(): str(v).strip() for k, v in (d.get("columns") or {}).items()
                             if str(k).strip() and str(v).strip()},
@@ -273,9 +291,9 @@ class MigrationConfig:
 
     def save(self, path: str | None = None):
         if path:
-            dbcs, table = self.dbc_paths(), self.table_path()
+            dbcs, table, hpc_io = self.dbc_paths(), self.table_path(), self.hpc_io_path()
             self.path = os.path.abspath(path)
-            self.dbcs, self.table = dbcs, table
+            self.dbcs, self.table, self.hpc_io = dbcs, table, hpc_io
         if not self.path:
             raise ValueError("No file name for the migration file.")
         with open(self.path, "w", encoding="utf-8", newline="\n") as fh:
