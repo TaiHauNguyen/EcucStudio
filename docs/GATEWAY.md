@@ -466,7 +466,7 @@ Ví dụ HPC gửi `HpcCmd` (CAN ID 0x12C) cho zone ECU; zone ECU gửi message 
 layout** — mỗi bus một PDU Ethernet riêng, header ID `<channel id><CAN ID>` (Remark `own Ethernet PDU per CAN bus
 (channel id): also on …`, một INFO). Mọi PDU CAN của bus có channel id **luôn** có header ID `<channel id><CAN ID>`
 (phần *Bắt đầu nhanh*, dòng *header ID* của bảng). Com RX của node đã merge chỉ dùng chung PDU với route của gateway khi bản Com là của **cùng
-bus** (cùng channel id); khác bus thì PDU riêng.
+bus** (cùng channel id; route nhận từ ECU khác: bus mà ECU gửi lấy message); khác bus thì PDU riêng.
 Ngoại lệ: route nhận từ ECU khác (zone → zone) vẫn 1:N vì ECU gửi chỉ gửi một PDU; chọn tay *1:N* (chuột phải) vẫn
 gộp. Một bus thiếu channel id thì dùng quy tắc bên dưới.
 

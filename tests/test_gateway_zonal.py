@@ -164,10 +164,11 @@ class ZonalTest(unittest.TestCase):
         # to ZoneA too (routing table rows 3 / 4)
         zone_b.com = [{"message": "Door2", "direction": "TX", "bus": "OldBody", "can_id": "0x200", "length": 4,
                        "channel": 9, "peers": ["ZoneA"]}]
-        # ZoneA's merged software receives Door of the same CAN bus (channel 1) on the PDU of its gateway's Door
+        # ZoneA's merged software receives Door of the sender's CAN bus (BusC, channel 3) on the PDU that ZoneB sends
+        # its gateway (BusC -> BusA): one PDU, not the channel of the receiving bus (BusA, channel 1)
         zone_a = self.cfg.ecus[0]
         zone_a.com = [{"message": "Door", "direction": "RX", "bus": "OldDoor", "can_id": "0x200", "length": 8,
-                       "channel": 1, "peers": ["ZoneB"]}]
+                       "channel": 3, "peers": ["ZoneB"]}]
         tplan = make_topology_plan(self.cfg)
         self.assertEqual(tplan.errors, [])
         a, b = self.routes(tplan, "ZoneA"), self.routes(tplan, "ZoneB")
@@ -180,6 +181,12 @@ class ZonalTest(unittest.TestCase):
         self.assertEqual(tplan.com_ids[("ZoneB", "ZoneA", "Door2")][0], 0x00090200)   # the Com PDU
         self.assertIs(tplan.com_shared[("ZoneA", "Door")], a["BusA/Door", "ETH->CAN"])
         self.assertEqual(tplan.com_ids[("ZoneB", "ZoneA", "Door")][0], 0x200)         # on that PDU: the CAN id
+        zone_a.com[0]["channel"] = 1                                                    # another bus's copy
+        tp1 = make_topology_plan(self.cfg)
+        self.assertNotIn(("ZoneA", "Door"), tp1.com_shared)
+        self.assertIn("another CAN bus (channel 0x03; the copy of OldDoor has channel 0x01)",
+                      tp1.com_notes[("ZoneA", "Door")])
+        zone_a.com[0]["channel"] = 3
         self.assertEqual(a["BusA/Wheel", "CAN->ETH"].header_id, 0x101)                # message row
         self.assertEqual(b["BusC/Wheel", "ETH->CAN"].header_id, 0x101)
         self.assertEqual(a["BusA/EngineData", "CAN->ETH"].header_id, 0x00010100)      # signal row: channel id

@@ -698,7 +698,8 @@ class TopologyPlanner:
         routes that are not assigned in _assign_headers (an ECU's ETH -> CAN fed by another ECU's Com) and of the Com
         PDUs (plan.com_ids); returns the others by ref_key."""
         cfg, plan = self.cfg, self.plan
-        fed = {id(cr.dst) for cr in plan.enabled_cross}
+        feed = {id(cr.dst): cr.src for cr in plan.enabled_cross}     # ETH -> CAN fed by another ECU: its route
+        fed = set(feed)
         plain = {id(r) for cr in plan.enabled_cross if cr.table_message for r in (cr.src, cr.dst)}   # the CAN id
         shares = self._com_shares(second)
         users, late = [], []
@@ -730,14 +731,16 @@ class TopologyPlanner:
                 if row.get("direction") == "TX":
                     users += [IdUser((name, p), cid, msg, length, ch, (name, p, msg), where) for p in peers]
                 elif (name, msg) in shares:         # on the gateway's Ethernet PDU: a use of that PDU
-                    g = shares[(name, msg)]
-                    users.append(IdUser((peers[0], name), cid, g.message.name, g.length, g.bus.cfg.channel_id,
+                    g = shares[(name, msg)]          # the PDU of the sender's bus when another ECU feeds it
+                    users.append(IdUser((peers[0], name), cid, g.message.name, g.length,
+                                        (feed.get(id(g)) or g).bus.cfg.channel_id,
                                         (peers[0], name, msg), where, "",
                                         f"{name}/{g.bus.name}" if g.fanout_conflict else "", id(g) in plain))
                 else:                               # from another ECU's gateway route: its bus's channel id
                     src = second.get(peers[0])
-                    g = next((x for x in src.plan.enabled_routes if x.direction == CAN_TO_ETH and name in x.peers
-                              and x.message.can_id == cid), None) if src is not None else None
+                    sent = [x for x in src.plan.enabled_routes if x.direction == CAN_TO_ETH and name in x.peers
+                            and x.message.can_id == cid] if src is not None else []
+                    g = next((x for x in sent if bus_channel(x.bus.cfg.channel_id) == ch), sent[0] if sent else None)
                     users.append(IdUser((peers[0], name), cid, msg, length, g.bus.cfg.channel_id if g else ch,
                                         (peers[0], name, msg), where, plain=g is not None and id(g) in plain))
         chosen, missing = channel_choice(users)
@@ -785,10 +788,11 @@ class TopologyPlanner:
         peer sends the CAN id once when the ECU's gateway routes it ETH -> CAN from the same peer and the copy of the
         old DBC file does not clash with the copies of the gateway's buses (planner.layout_conflict: whole frames,
         then only the signals the merged nodes / the bus receivers read; names and lengths do not count; with channel
-        ids on both sides: only the PDU of the same CAN bus, the user's rule). The Ethernet PDU gets the longest length (Route.eth_length; the CAN buses get the first bytes). Returns
+        ids on both sides: only the PDU of the same CAN bus, the user's rule; a route another ECU feeds carries the PDU of the sender's CAN bus). The Ethernet PDU gets the longest length (Route.eth_length; the CAN buses get the first bytes). Returns
         {(ECU, message): Route}; plan.com_notes tells why a Com RX keeps a PDU of its own."""
         plan = self.plan
         out, notes, longer = {}, {}, []
+        feed = {id(cr.dst): cr.src for cr in plan.enabled_cross}     # fed by another ECU: its PDU, its bus
         for node in self.cfg.ecus:
             pl = second.get(node.name)
             if pl is None:
@@ -814,7 +818,7 @@ class TopologyPlanner:
                 g, why = None, ""
                 row_ch = bus_channel(row.get("channel"))
                 for r in cands:
-                    r_ch = bus_channel(r.bus.cfg.channel_id)
+                    r_ch = bus_channel((feed.get(id(r)) or r).bus.cfg.channel_id)
                     if row_ch is not None and r_ch is not None:     # channel ids: the PDU of the same CAN bus only
                         if r_ch == row_ch:
                             g = r
