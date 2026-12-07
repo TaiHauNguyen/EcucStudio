@@ -847,18 +847,17 @@ class TopologyPlanner:
         return None
 
     def _com_shares(self, second: dict) -> dict:
-        """Com RX of the software of merged nodes (EcuNode.com) on the Ethernet PDU of the ECU's own gateway: the
-        receiver follows what the sender sends. An ECU of the network file sends it: the PDU it sends (a route another
-        ECU feeds carries the PDU of the sender's CAN bus). A node outside the network file (the HPC) sends the ECU
-        the PDUs of its gateway's ETH -> CAN routes of that CAN id: the Com RX takes one of them - the one of the same
-        CAN bus (channel id) as the copy of the old DBC file, else the one of the same length, else the longest - when
-        the old copy does not clash with it (planner.layout_conflict, a check that Com reads the right bits: whole
-        frames, then only the signals the merged nodes / the bus receivers read; names and lengths do not count; the
-        same CAN bus is not compared). Only a clash gives the Com RX a PDU of its own, which the sender must send too
-        (a warning, the contract). The Ethernet PDU gets the longest length (Route.eth_length; the CAN buses get the
-        first bytes). Returns {(ECU, message): Route}; plan.com_notes tells why a Com RX keeps a PDU of its own."""
+        """Com RX of the software of merged nodes (EcuNode.com) on the Ethernet PDU of the ECU's own gateway. An ECU of
+        the network file sends it: the PDU it sends (a route another ECU feeds carries the PDU of the sender's CAN bus).
+        A node outside the network file (the HPC) sends the ECU a PDU per CAN bus its gateway puts the CAN id on
+        (<channel id of that bus><CAN id>) and the Com its own (<channel id of the old bus><CAN id>): one PDU only when
+        both header ids are the same - the copy of the old DBC file is the one of the same CAN bus (one header id on
+        the link: one PDU whatever the layouts, a warning when they clash), or neither has a channel id (the layout
+        rule, planner.layout_conflict: whole frames, then only the signals the merged nodes / the bus receivers read;
+        names and lengths do not count). The Ethernet PDU gets the longest length (Route.eth_length; the CAN buses get
+        the first bytes). Returns {(ECU, message): Route}; plan.com_notes tells why a Com RX keeps a PDU of its own."""
         plan = self.plan
-        out, notes, longer, apart = {}, {}, [], []
+        out, notes, longer, odd = {}, {}, [], []
         feed = {id(cr.dst): cr.src for cr in plan.enabled_cross}     # fed by another ECU: its PDU
         for node in self.cfg.ecus:
             pl = second.get(node.name)
@@ -889,36 +888,40 @@ class TopologyPlanner:
                     pdu = self._pick(sent, row_ch, msg)[1]
                     g = next((r for r in cands if _same(self._feeder(second, r, node.name, feed)[1], pdu)), None)
                     why = f"{peers[0]} sends it on another Ethernet PDU ({_pdu_text(pdu)})"
-                size = m.length if m is not None else (parse_int(row.get("length")) or 0)
-                same_bus = lambda r: row_ch is not None and bus_channel(r.bus.cfg.channel_id) == row_ch
-                pos = {id(r): i for i, r in enumerate(cands)}
-                order = [] if sent else sorted(cands, key=lambda r: (not same_bus(r), r.length != size, -r.length,
-                                                                     pos[id(r)]))
-                for r in order:             # the PDUs the HPC sends the ECU: the same CAN bus, then the layouts
-                    if same_bus(r):
+                chan = lambda ch: ch if ch is not None and cid <= 0xFFFF else None     # the channel of the id
+                text = lambda ch: f"channel 0x{ch:02X}" if ch is not None else "no channel id"
+                nodes = row.get("nodes") or ()     # the merged nodes that receive it
+                used = (signals_read(m.signals, only_by=nodes) if nodes else list(m.signals)) if m else []
+                clash = lambda r: next((c for c, _n in (
+                    layout_conflict(x.message.signals, used_signals(x), m.signals, used, x.bus.name, label)
+                    for x in [r] + members.get(id(r), [])) if c), "")
+                for r in [] if sent else cands:     # the HPC: one PDU when the header ids are the same
+                    r_ch = chan(bus_channel(r.bus.cfg.channel_id))
+                    if r_ch != chan(row_ch):        # another header id: the HPC sends the Com a PDU of its own
+                        why = why or (f"another CAN bus ({text(r_ch)}; the copy of {row.get('bus', '')} has "
+                                      f"{text(chan(row_ch))})")
+                        continue
+                    if r_ch is not None:            # the same CAN bus: one header id, one PDU
+                        bad = clash(r) if m is not None else ""
+                        if bad:
+                            odd.append(f"{node.name} {msg} on {r.key}: {bad}")
                         g = r
                         break
-                    if m is None:           # no old DBC file: the same message and length only
+                    if m is None:           # no channel ids, no old DBC file: the same message and length only
                         ok = r.message.name == msg and r.length == (parse_int(row.get("length")) or 0)
                         if not ok:
                             why = why or f"no DBC file of {row.get('bus', '')} to compare the layouts"
                             continue
                         g = r
                         break
-                    nodes = row.get("nodes") or ()     # the merged nodes that receive it
-                    used = signals_read(m.signals, only_by=nodes) if nodes else list(m.signals)
-                    found = [layout_conflict(x.message.signals, used_signals(x), m.signals, used, x.bus.name, label)
-                             for x in [r] + members.get(id(r), [])]
-                    bad = next((c for c, _n in found if c), "")
+                    bad = clash(r)          # no channel ids: the layout rule
                     if bad:
                         why = why or bad
                         continue
                     g = r
                     break
                 if g is None:
-                    notes[(node.name, msg)] = f"a PDU of its own, not the one of {(order or cands)[0].key}: {why}"
-                    if not sent:
-                        apart.append(f"{node.name} {msg} from {peers[0]}")
+                    notes[(node.name, msg)] = f"a PDU of its own, not the one of {cands[0].key}: {why}"
                     continue
                 out[(node.name, msg)] = mine[id(g)] = g
                 length = m.length if m is not None else (parse_int(row.get("length")) or 0)
@@ -931,11 +934,11 @@ class TopologyPlanner:
                                        f"copy on it): {r.bus.name} gets the first {r.length} (CanIf truncates)")
                         longer.append(f"{node.name}/{r.key} {r.length} of {g.eth_length}")
         plan.com_shared, plan.com_notes = out, notes
-        if apart:
-            self.warn(f"{len(apart)} Com RX PDU(s) get an Ethernet PDU of their own although the ECU's gateway gets "
-                      f"the CAN id from the same node (the signal layout of the old DBC file clashes, Remark): "
-                      f"{', '.join(apart[:6])}{' ...' if len(apart) > 6 else ''}. The sender must send that PDU too "
-                      f"(contract file, Message report).")
+        if odd:
+            self.warn(f"{len(odd)} Com RX PDU(s) share the gateway's Ethernet PDU of the same CAN bus (one header id: "
+                      f"one PDU) although the old DBC file has another signal layout: {', '.join(odd[:4])}"
+                      f"{' ...' if len(odd) > 4 else ''}. The software of the merged node reads the bytes of the new "
+                      f"bus: align the DBC files.")
         if longer:
             self.warn(f"ETH -> CAN with a longer Ethernet PDU (a Com RX of the ECU with a longer copy shares it): "
                       f"{', '.join(longer[:4])}{' ...' if len(longer) > 4 else ''} bytes. PduR hands it to CanIf, "
@@ -947,6 +950,11 @@ class TopologyPlanner:
     def _build_links(self, second: dict):
         cfg, plan = self.cfg, self.plan
         cross_dst = {(c.src_ecu, c.src.key, c.dst_ecu): c for c in plan.enabled_cross}
+        com = collections.defaultdict(str)          # the Com RX on a gateway route's Ethernet PDU: one PDU for both
+        for (ecu, msg), g in plan.com_shared.items():
+            row = next((x for x in getattr(cfg.ecu(ecu), "com", None) or []
+                        if x.get("direction") == "RX" and x.get("message") == msg), {})
+            com[id(g)] += f" + Com RX ({row.get('bus', '')})/{msg}"
         for node in cfg.ecus:
             pl = second[node.name]
             for r in pl.plan.enabled_routes:
@@ -963,7 +971,7 @@ class TopologyPlanner:
                         other = cfg.node(p)
                         c = cross_dst.get((node.name, r.key, p))
                         link.receivers.append((p, f"{sp.remote_ip or (other.ip if other else '?')}:{sp.remote_port}",
-                                               f"{c.dst.bus.name}/{c.dst.message.name}" if c else ""))
+                                               f"{c.dst.bus.name}/{c.dst.message.name}{com[id(c.dst)]}" if c else ""))
                     plan.links.append(link)
                 else:
                     src = r.peers[0] if r.peers else ""
@@ -974,7 +982,8 @@ class TopologyPlanner:
                     link = EthLink(f"{src}->{node.name}/{r.key}", src, "", r.message.name, r.message.id_text,
                                    r.eth_length or r.length, r.eth_pdu, r.header_id, r.header_note,
                                    f"{sp.remote_ip or (other.ip if other else '?')}:{sp.remote_port}")
-                    link.receivers.append((node.name, f"{node.ip}:{sp.local_port}", f"{r.bus.name}/{r.message.name}"))
+                    link.receivers.append((node.name, f"{node.ip}:{sp.local_port}",
+                                           f"{r.bus.name}/{r.message.name}{com[id(r)]}"))
                     plan.links.append(link)
 
 

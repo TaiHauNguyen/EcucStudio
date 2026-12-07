@@ -11,8 +11,8 @@ import and the software of the merged nodes keeps its data mapping.
   per peer carries the gateway routes and the Com PDUs). Elements the ECU's DBC import already has (the converter
   run as DaVinci runs it: its own DBC files + the gateway's .vsde, ECU extract: PDUs of the same message on a bus of
   the same name, SYSTEM-SIGNALs, data types, I-PDU groups) are referenced, not copied. A message the ECU receives from a peer whose CAN id its gateway also routes to CAN from
-  the same peer is one PDU on the link when the layouts do not clash (decided with the header ids:
-  TopologyPlan.com_shared, the user's layout rule; names and lengths do not count): the Com signals are added to the
+  the same peer is one PDU on the link when both have the same header id (decided with the header ids:
+  TopologyPlan.com_shared; without channel ids the user's layout rule): the Com signals are added to the
   gateway's Ethernet PDU, which gets the longest length (DaVinci: PduR from SoAd to Com and CanIf).
 * ECU without CAN bus: a file of its own with only the Com PDUs (as the ETH Database writes it).
 
@@ -22,8 +22,9 @@ socket and its nPdu buffer with the gateway's PDUs.
 
 Header ids: the one the topology plan chose (TopologyPlan.com_ids: <channel id><CAN id> of the old bus, or the id of
 the PDU another ECU sends), else the one of the peer's gateway route of that message (ETH -> CAN from this ECU, CAN ->
-ETH to it), else the CAN id; checked unique per link with the ECU's own gateway routes. A Com RX shares the gateway's
-Ethernet PDU only when the lengths match; else it is a PDU of its own (header id with the channel id).
+ETH to it), else the CAN id; checked unique per link with the ECU's own gateway routes. A Com RX from the HPC shares the
+gateway's Ethernet PDU only when both have the same header id (the copy of the old DBC file is the one of the same CAN
+bus); else it is a PDU of its own (<channel id of the old bus><CAN id>) that the HPC sends too.
 """
 from __future__ import annotations
 

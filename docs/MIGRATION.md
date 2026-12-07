@@ -284,18 +284,17 @@ mọi zonal ECU, cả zonal ECU không có bus CAN:
   chiều): trùng thì báo lỗi, tắt một dòng Com.
 - Com RX một CAN id mà chính gateway của ECU cũng route ETH → CAN từ cùng node bên kia (ví dụ HPC gửi, zonal ECU vừa
   forward ra CAN vừa cho phần mềm của node đã merge dùng): **một** PDU trên Ethernet (PDU gateway, 1:N ETH → CAN +
-  Com RX), header id của PDU gateway (`<channel id><CAN id>` của bus gateway; CAN id khi bus không có channel id), Com
-  nhận signal từ PDU đó: bên nhận theo cái bên gửi gửi. Quyết định theo quy tắc layout của *CAN Gateway* mục 3.5:
+  Com RX) khi header id hai bên **trùng nhau**: bus cũ của bản Com **cùng channel id** với bus mà gateway đưa CAN id ra
+  (không so layout; layout khác thì WARNING `… share the gateway's Ethernet PDU of the same CAN bus …`, sửa DBC cho khớp),
+  hoặc cả hai không có channel id. Khác channel id thì Com RX có PDU **riêng** `<channel id của bus cũ><CAN id>`, HPC
+  gửi thêm PDU đó (contract: dòng `Com RX (<bus cũ>)/<message>`). Ví dụ bản Com của bus cũ channel 0x01, gateway của
+  ECU đưa CAN id đó ra bus channel 0x02: hai PDU `0x0002…` (gateway) và `0x0001…` (Com). Không có channel id: quy tắc
+  layout của *CAN Gateway* mục 3.5:
   so bản copy của DBC cũ (Com) với bản copy của mọi bus mà gateway forward ra, cả frame rồi chỉ các signal được đọc
   (signal node đã merge nhận / node trên bus nhận); **không so tên message, độ dài**. Bản Com dài hơn thì PDU Ethernet
   lấy độ dài đó, bus CAN nhận các byte đầu (CanIf cắt; Remark `Ethernet PDU of 12 bytes (Com of … receives a longer
   copy on it): … gets the first 8`, một WARNING). Xung đột thì Com RX có PDU riêng (Remark `a PDU of its own, not the
-  one of …: signal layout clash: …`), header id `<channel id><CAN id>` cho cả hai, và WARNING `… Com RX PDU(s) get an
-  Ethernet PDU of their own …`: HPC phải gửi thêm PDU đó. **Có channel id** (tab 2): HPC gửi mỗi bus một PDU, Com RX
-  lấy một trong các PDU đó: PDU của bus cùng channel id với bản Com (không so layout), rồi cùng độ dài, rồi dài nhất,
-  rồi thứ tự bus, PDU đầu tiên không xung đột layout. Ví dụ bản Com của bus cũ channel 0x01, gateway của ECU chỉ đưa CAN
-  id đó ra bus channel 0x02: Com RX nhận PDU `0x0002…`, không có PDU
-  `0x0001…` riêng. Message mà **zonal ECU khác** gửi sang
+  one of …: signal layout clash: …`). Message mà **zonal ECU khác** gửi sang
   (route CAN → ETH, hoặc Com TX của node đã merge vào nó): PDU mà ECU gửi quyết định — route ETH → CAN và Com RX nhận
   đúng PDU đó (header ID của nó, không phải channel id của bus nhận), cùng một PDU thì dùng chung; ECU gửi có PDU khác
   cùng CAN ID khớp channel id của bản Com (rồi cùng tên message) thì Com RX nhận PDU đó (Remark `a PDU of its own, not the one of …: … sends
