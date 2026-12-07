@@ -485,6 +485,37 @@ class ZonalTest(unittest.TestCase):
         r = {x.key: x for x in tp.plans["ZoneC"].routes if x.direction == "ETH->CAN"}
         self.assertEqual([r[f"{b}/TempInfo"].header_id for b in ("BusS", "BusC", "BusP")], [0x2EA] * 3)
 
+    def test_same_can_id_motorola_copy_with_more_signals(self):
+        """Motorola message, the copy on one bus has two more signals on bits the other copy leaves free, every other
+        signal with the same start bit and length (CANdb++ shows the LSB, the DBC file keeps the MSB): one PDU."""
+        from ecucstudio.gateway import zonal
+
+        def msb(lsb, n):                    # the DBC start bit of a Motorola signal from its LSB
+            for _ in range(n - 1):
+                lsb = lsb - 15 if lsb % 8 == 7 else lsb + 1
+            return lsb
+        t = self.tmp
+        common = [("Crc", 0, 8), ("Alive", 8, 4), ("Sys", 12, 3), ("PctValid", 27, 1), ("Pct", 28, 12), ("Gear", 32, 3),
+                  ("GearValid", 35, 1), ("Mode", 36, 3), ("ModeValid", 39, 1), ("Drv", 41, 3), ("Req", 44, 2)]
+        more = [("PedalFault", 46, 1), ("SysFault", 52, 4)]
+        for name, sigs in (("BusS", common), ("BusR", common + more)):
+            text = 'VERSION ""\n\nNS_ :\n\nBS_:\n\nBU_: ZoneC Rcv\n\nBO_ 217 DrvStatus: 8 ZoneC\n'
+            text += "".join(f' SG_ {s} : {msb(lsb, n)}|{n}@0+ (1,0) [0|0] "" Rcv\n' for s, lsb, n in sigs)
+            text += f'\nBA_DEF_ "DBName" STRING ;\nBA_DEF_DEF_ "DBName" "";\nBA_ "DBName" "{name}";\n'
+            with open(os.path.join(t, f"{name}.dbc"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        cfg = TopologyConfig(name="moto", one_socket=True, default_peer="Central", target="ZoneC")
+        cfg.peers.append(PeerNode(name="Central", ip="10.0.9.1", tx_port=41100))
+        g = GatewayConfig(output=os.path.join(t, "ZoneC_Gateway.arxml"), ecu="ZoneC",
+                          buses=[BusInput(dbc=os.path.join(t, f"{b}.dbc"), node="ZoneC", channel_id=ch)
+                                 for b, ch in (("BusS", 1), ("BusR", 2))])
+        cfg.ecus.append(EcuNode(name="ZoneC", ip="10.0.9.4", tx_port=41400, gateway=g))
+        tp = make_topology_plan(zonal.planning_config(cfg))
+        self.assertEqual(tp.errors, [])
+        r = {x.key: x for x in tp.plans["ZoneC"].routes if x.direction == "ETH->CAN"}
+        self.assertIs(r["BusR/DrvStatus"].fanout_of, r["BusS/DrvStatus"])
+        self.assertEqual((r["BusS/DrvStatus"].header_id, r["BusR/DrvStatus"].header_id), (0xD9, 0xD9))
+
     def test_pdu_collection_of_the_target_ecu(self):
         """Main window: PDU collection is set per ECU in the network file; the plan, the gateway file and the CANoe test
         follow it."""
