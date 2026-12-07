@@ -14,8 +14,8 @@ from ..gui.widgets import Tooltip, dialog_header
 from . import dbcread, dvproject, paths, report, start
 from .base import DEFAULT_SCHEMA, SCHEMAS, Base, new_document
 from .config import BusInput, EthPeer, GatewayConfig, Naming, PduCollection, SocketSide
-from .planner import (CAN_TO_ETH, COLLISION_FLAG_HELP, ETH_TO_CAN, CanRoute, Route, SignalRoute, layout_clashes,
-                      load_base, make_plan, new_ecu_name, used_signals)
+from .planner import (CAN_TO_ETH, COLLISION_FLAG_HELP, ETH_TO_CAN, CanRoute, Route, SignalRoute, display_start,
+                      layout_clashes, load_base, make_plan, new_ecu_name, used_signals)
 from .regen import config_from_file
 from .suggest import apply as apply_suggestions
 from .suggest import suggest as suggest_settings
@@ -520,8 +520,8 @@ class FanoutDialog(tk.Toplevel):
             text.insert("end", f"{r.bus.name} / {r.message.name}  (length {r.length}, header "
                                f"{r.header_text if r.header_id >= 0 else '-'})\n", "head")
             used = {s.name for s in used_signals(r)}
-            for s in sorted(r.message.signals, key=lambda x: x.start):
-                line = (f"   {s.name:<40} start {s.start:>4}  length {s.length:>3}  "
+            for s in sorted(r.message.signals, key=display_start):      # start bit as CANdb++ shows it
+                line = (f"   {s.name:<40} start {display_start(s):>4}  length {s.length:>3}  "
                         f"{'Intel' if s.little_endian else 'Motorola'}{'' if s.name in used else '  (no receiver)'}\n")
                 text.insert("end", line, ("diff",) if (r.key, s.name) in clash else ())
             text.insert("end", "\n")

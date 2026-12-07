@@ -1491,8 +1491,10 @@ class Planner:
 
         Automatic (the user's rule, copy_conflict): the copies of the DBC files of the buses share the Ethernet PDU when
         their signal layouts do not clash - first the whole frames, then only the signals the receivers of each bus
-        read. Names, signedness, value types, signals only one copy has and the length do not count. A copy joins the
-        first group it clashes with none of; the longest copy of a group keeps the Ethernet PDU (owner, fanout_of of
+        read. Names, signedness, value types, signals only one copy has and the length do not count. The copies that
+        clash with the fewest others are grouped first (the odd copy gets the PDU of its own, a copy that fits two
+        groups stays with its equals), each joins the first group it clashes with none of; the longest copy of a
+        group (then the first bus) keeps the Ethernet PDU (owner, fanout_of of
         the others), a shorter CAN PDU gets the first bytes (PduR hands the length over, CanIf truncates:
         CanIfTxPduTruncation). A copy that clashes keeps an Ethernet PDU of its own (fanout_conflict); its header id
         follows the channel id rule (<channel id><CAN id>), else it clashes (error).
@@ -1518,14 +1520,27 @@ class Planner:
                 forced.add(family)
         n, layout, renamed, cut, unused, clashed = 0, [], [], [], [], []
         for family, rs in groups.items():
+            pos = {id(r): i for i, r in enumerate(rs)}
+            pairs: dict = {}
+
+            def apart(a, b):                            # copy_conflict of a pair, computed once
+                k = (id(a), id(b))
+                if k not in pairs:
+                    pairs[k] = copy_conflict(a, b)
+                return pairs[k]
+            # the copies that clash with the fewest others are grouped first: the copies that fit together share one
+            # PDU and the odd copy gets one of its own (a copy that fits two groups stays with its equals, whatever
+            # the order of the buses)
+            degree = {} if family in forced or len(rs) < 3 else {
+                id(r): sum(1 for x in rs if x is not r and (x.bus is r.bus or apart(x, r)[0])) for r in rs}
             clusters: list[list] = []                   # [owner, members ...]; the longest copy owns the PDU
-            for r in sorted(rs, key=lambda x: -x.length):
+            for r in sorted(rs, key=lambda x: (degree.get(id(x), 0), -x.length, pos[id(x)])):
                 why, why_of = "", None
                 for c in clusters:
                     if any(x.bus is r.bus for x in c):
                         why, why_of = (why, why_of) if why else (f"the CAN id is twice on {r.bus.name}", c[0])
                         continue
-                    found = [copy_conflict(x, r) for x in c]
+                    found = [apart(x, r) for x in c]
                     bad_of, bad = next(((x, p) for x, (p, _note) in zip(c, found) if p), (None, ""))
                     if bad and family not in forced:
                         why, why_of = (why, why_of) if why else (bad, bad_of)
@@ -1535,9 +1550,9 @@ class Planner:
                         r.notes.append(f"1:N although the signal layout differs from {bad_of.bus.name} in the DBC "
                                        f"files")
                         layout.append(r.key)
-                    note = next((x for _p, x in found if x), "")
+                    partner, note = next(((x, t) for x, (_p, t) in zip(c, found) if t), (None, ""))
                     if note and not bad:
-                        r.notes.append(f"1:N with {c[0].key}: {note}")
+                        r.notes.append(f"1:N with {partner.key}: {note}")
                         unused.append(r.key)
                     break
                 else:
@@ -1548,6 +1563,14 @@ class Planner:
                             r.fanout_conflict = why
                             clashed.append(r.key)
                     clusters.append([r])
+            for c in clusters:                          # the longest copy (then the first bus) owns the PDU
+                founder = c[0]
+                c.sort(key=lambda x: (-x.length, pos[id(x)]))
+                if c[0] is not founder and founder.fanout_reason:     # the group's own-PDU reason goes to its owner
+                    c[0].fanout_reason, c[0].fanout_conflict = founder.fanout_reason, founder.fanout_conflict
+                    founder.fanout_conflict = ""
+                    if c[0].fanout_reason not in c[0].notes:
+                        c[0].notes.append(c[0].fanout_reason)
             for first, *members in clusters:
                 if not members:
                     continue
@@ -2463,12 +2486,35 @@ def used_signals(r: Route) -> list:
     return signals_read(r.message.signals, not_by=own)
 
 
-def _sig_text(s) -> str:
-    return f"{s.name} {s.start}|{s.length}@{1 if s.little_endian else 0}"
+def display_start(s) -> int:
+    """Start bit of signal *s* as CANdb++ shows it: its least significant bit (a DBC file keeps the most significant
+    bit of a Motorola signal)."""
+    if s.little_endian:
+        return s.start
+    pos = s.start
+    for _ in range(s.length - 1):
+        pos = pos + 15 if pos % 8 == 0 else pos - 1
+    return pos
+
+
+def _bits_text(bits) -> str:
+    runs: list[list] = []
+    for b in sorted(bits):
+        if runs and b == runs[-1][1] + 1:
+            runs[-1][1] = b
+        else:
+            runs.append([b, b])
+    return ("bit " if len(bits) == 1 else "bits ") + ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in runs)
 
 
 def _clash_text(pairs: list[tuple], a_label: str, b_label: str) -> str:
-    text = ", ".join(f"{a_label} {_sig_text(x)} / {b_label} {_sig_text(y)}" for x, y in pairs[:3])
+    """'BusA X 46|2 / BusB Y 46|1 on bit 46': start bit as CANdb++ shows it | length, the byte order when it differs,
+    the bits both signals use."""
+    def sig(s, other):
+        order = "" if s.little_endian == other.little_endian else (" Intel" if s.little_endian else " Motorola")
+        return f"{s.name} {display_start(s)}|{s.length}{order}"
+    text = ", ".join(f"{a_label} {sig(x, y)} / {b_label} {sig(y, x)} on {_bits_text(signal_bits(x) & signal_bits(y))}"
+                     for x, y in pairs[:3])
     return text + (f" (+{len(pairs) - 3})" if len(pairs) > 3 else "")
 
 

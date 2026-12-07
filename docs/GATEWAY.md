@@ -477,9 +477,14 @@ Ví dụ HPC gửi `HpcCmd` (CAN ID 0x12C) cho zone ECU; zone ECU gửi message 
   CAN id đó ETH → CAN từ cùng node gửi: không xung đột thì Com nhận trên PDU Ethernet của gateway (một PDU, header ID
   = CAN ID; bản Com dài hơn thì PDU Ethernet lấy độ dài đó, bus CAN nhận các byte đầu).
 
-  Bản copy xung đột với một nhóm thì thử nhóm tiếp theo; không vào được nhóm nào thì có **PDU Ethernet riêng**
-  (Remark `not 1:N with BusA/X: signal layout clash: BusA T0 0|8@1 / BusP T0 0|16@1`, một INFO). Header ID của các PDU
-  đó theo quy tắc channel id: `<channel id><CAN ID>` khi bus CAN có channel id, nếu không là ERROR trùng header ID;
+  Chia nhóm: bản copy **xung đột với ít bản khác nhất** được xếp trước, nên các bản hợp nhau ở cùng một nhóm và bản
+  "lạc" có PDU riêng. Một bản hợp với cả hai nhóm (ví dụ ít signal hơn) ở lại với các bản giống nó, không phụ thuộc thứ
+  tự bus. Bản copy xung đột với một nhóm thì thử nhóm tiếp theo; không vào được nhóm nào thì có **PDU Ethernet riêng**
+  (Remark `not 1:N with BusP/X: signal layout clash: BusP PedalFault 46|1 / BusC Park 46|2 on bit 46`, một INFO; start
+  bit như **CANdb++** hiển thị, tức bit thấp nhất của signal Motorola, file DBC lưu bit cao nhất; `on bit …` là bit cả
+  hai signal cùng dùng; byte order chỉ ghi khi khác nhau). Header ID của các PDU đó theo quy tắc channel id:
+  `<channel id><CAN ID>` cho **mọi** PDU của CAN ID đó trên link khi bus CAN có channel id, nếu không là ERROR trùng
+  header ID;
 - mỗi nhóm có **một** PDU Ethernet và **một** header ID, tên theo bản copy **dài nhất** (cùng độ dài: bus đầu tiên),
   ví dụ `HpcCmd_oBusA_Eth`, header `0x0000012C`; HPC chỉ gửi một lần. Bus có PDU CAN ngắn hơn nhận các byte đầu:
   PduR chuyển nguyên độ dài, CanIf cắt theo độ dài PDU CAN (`CanIfTxPduTruncation = true`, mặc định; length handling
@@ -501,7 +506,8 @@ Ví dụ HPC gửi `HpcCmd` (CAN ID 0x12C) cho zone ECU; zone ECU gửi message 
   theo layout của nó; Remark `1:N although the signal layout differs from BusP in the DBC files` và một WARNING
   nhắc kiểm tra DBC. *1:N: automatic (one PDU when the signal layouts do not clash)* bỏ lựa chọn này;
 - cửa sổ generator một ECU: chuột phải một dòng ETH->CAN → **1:N with the same CAN id…**. Hộp thoại liệt kê signal
-  của message trên từng bus (start bit, độ dài, byte order; `(no receiver)` = không node nào trên bus đó đọc), signal
+  của message trên từng bus (start bit như CANdb++, độ dài, byte order; `(no receiver)` = không node nào trên bus đó
+  đọc), signal
   đè cùng bit với bus khác mà khác start bit / độ dài / byte order tô màu cam. Chọn:
   - **One Ethernet PDU for all these buses (1:N)**: gộp cả khi xung đột. PduR chuyển nguyên PDU, node nhận trên
     mỗi bus đọc byte theo layout của nó. WARNING vẫn hiện để nhắc;
