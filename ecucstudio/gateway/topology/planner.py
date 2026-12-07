@@ -48,6 +48,7 @@ class CrossRoute:
     change: str = ""
     header_id: int = -1
     eth_pdu: str = ""
+    table_message: bool = False     # a message row of the routing table: header id = CAN id (no channel id)
 
 
 @dataclass
@@ -371,7 +372,7 @@ class TopologyPlanner:
                     self._mark(a, b, row, net, "duplicate", f"{text}: also an earlier row")
                     continue
                 seen.add(key)
-                cr = CrossRoute(key, a, src, b, dst, f"routing table {row.label}")
+                cr = CrossRoute(key, a, src, b, dst, f"routing table {row.label}", table_message=True)
                 reason, notes = pair_problem(src, dst, f"{a}/{src.bus.name}", f"{b}/{dst.bus.name}")
                 cr.notes += notes
                 first_cr = taken.get((b, id(dst)))
@@ -698,6 +699,7 @@ class TopologyPlanner:
         PDUs (plan.com_ids); returns the others by ref_key."""
         cfg, plan = self.cfg, self.plan
         fed = {id(cr.dst) for cr in plan.enabled_cross}
+        plain = {id(r) for cr in plan.enabled_cross if cr.table_message for r in (cr.src, cr.dst)}   # the CAN id
         shares = self._com_shares(second)
         users, late = [], []
         for ecu, pl in second.items():
@@ -708,7 +710,7 @@ class TopologyPlanner:
                 u = lambda link: IdUser(link, header_base_id(r.message, hcfg), r.message.name, r.length,
                                         r.bus.cfg.channel_id, r, f"{ecu}/{r.bus.name}",
                                         f"{ecu}/{r.bus.name}" if r.direction == CAN_TO_ETH else "",
-                                        f"{ecu}/{r.bus.name}" if r.fanout_conflict else "")
+                                        f"{ecu}/{r.bus.name}" if r.fanout_conflict else "", id(r) in plain)
                 if r.direction == CAN_TO_ETH:
                     users += [u((ecu, p)) for p in r.peers]
                 elif id(r) not in fed:              # the receiving end of a cross route has the sender's id
@@ -731,13 +733,13 @@ class TopologyPlanner:
                     g = shares[(name, msg)]
                     users.append(IdUser((peers[0], name), cid, g.message.name, g.length, g.bus.cfg.channel_id,
                                         (peers[0], name, msg), where, "",
-                                        f"{name}/{g.bus.name}" if g.fanout_conflict else ""))
+                                        f"{name}/{g.bus.name}" if g.fanout_conflict else "", id(g) in plain))
                 else:                               # from another ECU's gateway route: its bus's channel id
                     src = second.get(peers[0])
                     g = next((x for x in src.plan.enabled_routes if x.direction == CAN_TO_ETH and name in x.peers
                               and x.message.can_id == cid), None) if src is not None else None
                     users.append(IdUser((peers[0], name), cid, msg, length, g.bus.cfg.channel_id if g else ch,
-                                        (peers[0], name, msg), where))
+                                        (peers[0], name, msg), where, plain=g is not None and id(g) in plain))
         chosen, missing = channel_choice(users)
         gaps = channel_gaps(users)
         if gaps:

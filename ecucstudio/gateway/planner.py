@@ -2231,6 +2231,7 @@ class IdUser:
                                 # PDUs); "" = a use of the PDU of that layout (receiving end, Com PDU)
     split: str = ""             # ETH -> CAN route with an Ethernet PDU of its own because its signal layout clashes
                                 # with the other copies (Route.fanout_conflict): its bus; "" = the first copy
+    plain: bool = False         # a message row of the routing table (ECU -> ECU): header id = CAN id, no channel id
 
 
 def ref_key(ref):
@@ -2242,6 +2243,7 @@ def channel_choice(users: list[IdUser]) -> tuple[dict, list[str]]:
 
     The user's rule: every CAN PDU on Ethernet whose CAN bus has a channel id gets <channel id><CAN id>, always (also
     a CAN id that is once in the network); uses on one bus share it (1:N on one bus, a Com RX on that bus's PDU).
+    Except a message the routing table routes as a whole message to another ECU (IdUser.plain): the CAN id.
 
     A PDU without channel id (or with a CAN id longer than 2 bytes) keeps the CAN id unless it is twice on one link for
     different PDUs: another layout (another message, or the same message with another length), a copy routed ETH ->
@@ -2253,7 +2255,7 @@ def channel_choice(users: list[IdUser]) -> tuple[dict, list[str]]:
     out, missing, done = {}, [], set()
     for u in users:
         ch = bus_channel(u.channel)
-        hid = channel_header_id(ch, u.base_id) if ch is not None else None
+        hid = channel_header_id(ch, u.base_id) if ch is not None and not u.plain else None
         if hid is not None:
             out.setdefault(ref_key(u.ref), (hid, f"channel {ch} + CAN id"))
             done.add(id(u))
@@ -2292,6 +2294,9 @@ def channel_choice(users: list[IdUser]) -> tuple[dict, list[str]]:
             note = f"channel {ch} + CAN id (also {others} on the link)"
             for u in same:
                 out.setdefault(ref_key(u.ref), (hid, note))
+    for u in users:                         # unless twice on its link (above): the CAN id on purpose
+        if u.plain:
+            out.setdefault(ref_key(u.ref), (u.base_id, "CAN id (message row of the routing table)"))
     return out, missing
 
 
@@ -2303,6 +2308,8 @@ def channel_gaps(users: list[IdUser]) -> list[str]:
     out = []
     for u in users:
         ch = bus_channel(u.channel)
+        if u.plain:
+            continue                        # a message row of the routing table: the CAN id on purpose
         if ch is None or channel_header_id(ch, u.base_id) is None:
             t = f"{u.where or u.name} ({'no channel id' if ch is None else 'CAN id longer than 2 bytes'})"
             if t not in out:
