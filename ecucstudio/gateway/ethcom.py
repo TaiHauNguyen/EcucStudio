@@ -16,6 +16,10 @@ import and the software of the merged nodes keeps its data mapping.
   gateway's Ethernet PDU, which gets the longest length (DaVinci: PduR from SoAd to Com and CanIf).
 * ECU without CAN bus: a file of its own with only the Com PDUs (as the ETH Database writes it).
 
+PDU collection (SoAd nPdu): the Com TX PDUs follow the ECU's collection settings, as its gateway's CAN -> ETH PDUs
+(GatewayConfig.ethernet.collection: collect / immediate by the mode, or "eth_send" of the Com row); they share the
+socket and its nPdu buffer with the gateway's PDUs.
+
 Header ids: the one the topology plan chose (TopologyPlan.com_ids: <channel id><CAN id> of the old bus, or the id of
 the PDU another ECU sends), else the one of the peer's gateway route of that message (ETH -> CAN from this ECU, CAN ->
 ETH to it), else the CAN id; checked unique per link with the ECU's own gateway routes. A Com RX shares the gateway's
@@ -61,7 +65,7 @@ def has_com(t, ecu: str) -> bool:
 
 def eth_config(t, target: str, rows: list[dict]) -> EthDbConfig:
     """ETH database view of the Com PDUs of *target*: the network's nodes and ports, the merged nodes as members,
-    sender / receivers and origin copy of every message as listed."""
+    sender / receivers and origin copy of every message as listed, the PDU collection of the ECU (its gateway's)."""
     cfg = EthDbConfig(dbcs=list(t.com_dbcs), target=target, vlan=t.ethernet.vlan_id,
                       netmask=t.ethernet.netmask or "255.255.255.0")
     me = t.ecu(target)
@@ -85,7 +89,13 @@ def eth_config(t, target: str, rows: list[dict]) -> EthDbConfig:
             cfg.set_route(msg, peers[0], [target])
         if r.get("bus"):
             cfg.origins[msg] = r["bus"]
-    cfg.collection.enabled = False
+        if r.get("direction") == TX and r.get("eth_send") in ("collect", "immediate"):
+            cfg.eth_send[msg] = r["eth_send"]
+    gw = getattr(me, "gateway", None) if me is not None else None
+    if gw is not None:                      # PDU collection as the ECU's gateway (one socket, one nPdu buffer)
+        cfg.collection = copy.deepcopy(gw.ethernet.collection)
+    else:
+        cfg.collection.enabled = False
     return cfg
 
 
@@ -271,6 +281,7 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
         cp.rows.append(r)
     ep.rows = list(cp.rows)
     ep.warnings[:] = [x for x in ep.warnings if "unknown Ethernet ECU" not in x]
+    _collection_messages(cp, own)
     # header ids: as the peer's gateway carries the message, else the CAN id; one PDU with the own gateway
     com_ids = getattr(tp, "com_ids", None) or {}
     for r in cp.enabled_rows:
@@ -330,6 +341,48 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
     return cp
 
 
+def _collection_messages(cp: ComPlan, own):
+    """PDU collection of the Com TX PDUs that stay on (planned again by the ETH database planner after the rows the
+    network file switches off) and its texts; the ones the gateway of the ECU reports too (no timeout, buffer above
+    one UDP datagram) only for an ECU without gateway plan."""
+    ep = cp.ep
+    for kind in ("errors", "warnings", "infos"):
+        getattr(ep, kind)[:] = [x for x in getattr(ep, kind) if not x.startswith("PDU collection")]
+    ep.load = []
+    for r in ep.rows:
+        r.eth_send, r.eth_send_why = "", ""
+    eplanner._plan_collection(ep)
+    for kind in ("errors", "warnings", "infos"):
+        for x in getattr(ep, kind):
+            if not x.startswith("PDU collection"):
+                continue
+            if own is not None and ("collection timeout" in x or "IP fragmented" in x):
+                continue
+            text = x.replace("PDU collection", "PDU collection of the Com PDUs", 1)
+            getattr(cp, kind).append(f"{cp.target}: {text}" if kind == "errors" else text)
+    if own is None or not any(r.eth_send for r in cp.enabled_rows if r.direction == TX):
+        return
+    if any(r.eth_send for r in own.enabled_routes):
+        return                              # the gateway already reports sockets it does not create
+    for (d, peer), sp in own.sides.items():
+        if d == CAN_TO_ETH and not sp.local_new and any(peer in r.peers for r in cp.enabled_rows
+                                                        if r.direction == TX and r.eth_send):
+            cp.warnings.append(f"PDU collection of the Com PDUs: socket {sp.local.rsplit('/', 1)[-1]} is not created "
+                               f"by this file: set SoAdSocketnPduUdpTxBufferMin and SoAdSocketUdpTriggerTimeout of its "
+                               f"socket connection group in DaVinci (the trigger mode of every PDU is in the file).")
+            break
+
+
+def eth_send_label(r: MessagePlan, cp: ComPlan) -> str:
+    """ETH send column of a Com TX PDU, as planner.eth_send_label for a gateway route."""
+    if r.direction != TX or not r.eth_send:
+        return ""
+    if r.eth_send == "collect":
+        t = cp.cfg.collection.timeout_ms if cp.cfg is not None else 0
+        return f"collect <= {t:g} ms" + (" (chosen)" if r.eth_send_why == "chosen" else "")
+    return "immediate" + (f" ({r.eth_send_why})" if r.eth_send_why else "")
+
+
 def _check_links(cp: ComPlan, own):
     """A header id must be unique per link: the target's gateway routes and its Com PDUs together (a Com RX on the
     gateway's Ethernet PDU is that PDU)."""
@@ -375,7 +428,8 @@ def row_values(cp: ComPlan) -> list[tuple]:
         out.append((APP if on else (OFF if not r.enabled else NOT_ROUTED), "", DIRECTION_TEXT[r.direction],
                     f"{lin} (LIN)" if lin else r.bus, r.name, f"0x{m.can_id:02X}" if lin else m.id_text,
                     ("EXT" if m.extended else "STD") + (" FD" if m.fd else ""), m.length, m.cycle_ms or "",
-                    "", (r.pdu or "").rsplit("/", 1)[-1], ", ".join(r.peers) if on else "", "",
+                    "", (r.pdu or "").rsplit("/", 1)[-1], ", ".join(r.peers) if on else "",
+                    eth_send_label(r, cp) if on else "",
                     hid if on else "", r.header_note if on else "",
                     "; ".join(([r.reason] if not on and r.reason else []) + ([r.blocked] if r.blocked else [])
                               + r.notes)))
@@ -394,6 +448,13 @@ class GatewayComWriter(ComMixin, Writer):
 
     def side_of(self, r: MessagePlan, peer: str):
         return self.p.sides[(CAN_TO_ETH if r.direction == TX else ETH_TO_CAN, sanitize(peer))]
+
+    def collects(self, sp) -> bool:
+        """The gateway's CAN -> ETH PDUs or the Com TX PDUs on socket *sp* are collected / sent through the nPdu
+        buffer: the socket gets the buffer size and timeout."""
+        mine = lambda peer: getattr(self.p.sides.get((CAN_TO_ETH, sanitize(peer))), "local", None) == sp.local
+        return Writer.collects(self, sp) or any(r.eth_send and r.direction == TX and any(mine(x) for x in r.peers)
+                                                for r in self.cp.enabled_rows)
 
     def header_id_for(self, r: MessagePlan, peer: str) -> int:
         return self.cp.ids.get((r.direction, r.name), {}).get(peer, r.header_id)
@@ -506,4 +567,5 @@ def gateway_writer(cp: ComPlan):
 
 
 __all__ = ["ComPlan", "ComResult", "DIRECTION_TEXT", "EthComWriter", "GatewayComWriter", "com_ecus", "eth_config",
-           "gateway_writer", "generate_alone", "imported_paths", "make_com_plan", "row_values", "rows_of"]
+           "eth_send_label", "gateway_writer", "generate_alone", "imported_paths", "make_com_plan", "row_values",
+           "rows_of"]

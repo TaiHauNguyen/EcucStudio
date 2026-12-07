@@ -23,8 +23,8 @@ BURST_COLUMNS = ("Gateway", "CAN bus", "ETH -> CAN PDUs", "Frames / window", "Bu
                  "Note")
 TABLE_COLUMNS = ("Row", "Type", "From", "Message / signal", "To", "Gateway", "Status", "Detail")
 COM_COLUMNS = ("ECU", "Handled by", "Direction", "Old bus", "Message", "CAN ID", "Length", "Cycle ms", "Ethernet PDU",
-               "Peer", "Header ID", "Header note", "Remark")
-_COM_FROM_ROW = (0, 2, 3, 4, 5, 7, 8, 10, 11, 13, 14, 15)   # report.COLUMNS indexes of the COM_COLUMNS after "ECU"
+               "Peer", "ETH send", "Header ID", "Header note", "Remark")
+_COM_FROM_ROW = (0, 2, 3, 4, 5, 7, 8, 10, 11, 12, 13, 14, 15)   # report.COLUMNS indexes of the COM_COLUMNS after "ECU"
 _ARROW = " → "
 
 

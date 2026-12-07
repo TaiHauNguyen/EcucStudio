@@ -268,7 +268,7 @@ class Writer:
         proto = (eth.protocol or "UDP").upper()
         col = eth.collection
         # PDU collection: the local socket CAN -> ETH PDUs are sent from (SoAd nPdu buffer and its timeout)
-        collect = col.enabled and any(d == CAN_TO_ETH and s.local == sp.local for (d, _p), s in p.sides.items()) and             any(r.eth_send for r in p.enabled_routes)
+        collect = col.enabled and self.collects(sp)
 
         def tp(port):
             if proto == "TCP":
@@ -307,6 +307,12 @@ class Writer:
                                                      R("SOCKET-ADDRESS-REF", "SOCKET-ADDRESS", sp.remote))),
                               T("TCP-ROLE", (eth.tcp_role or "CONNECT").upper()) if proto == "TCP" else None)
             self.attach(self.lst(sp.local, "STATIC-SOCKET-CONNECTIONS"), conn, sp.local)
+
+    def collects(self, sp) -> bool:
+        """Socket *sp* sends CAN -> ETH PDUs that are collected or sent through the nPdu buffer (PDU collection)."""
+        p = self.p
+        return (any(d == CAN_TO_ETH and s.local == sp.local for (d, _p), s in p.sides.items())
+                and any(r.eth_send for r in p.enabled_routes))
 
     def id_set(self):
         p = self.p

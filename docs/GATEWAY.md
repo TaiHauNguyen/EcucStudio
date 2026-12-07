@@ -40,7 +40,7 @@ cần làm tiếp (nút **Show** mở đúng trang). Mọi thứ lưu trong mộ
 | **1 Network** | các node Ethernet: một HPC và các ECU zonal (tên, MAC, IPv4, port base); VLAN, netmask. Mỗi node gửi **và** nhận trên port base của nó (một socket / node): A → B là `port A → port B`, ví dụ HPC 50100 → zone 50200 |
 | **2 Buses (DBC / LDF)** | *Add DBC / LDF / ARXML files…* (chọn nhiều file một lần). Tool tìm node gateway và ECU của từng DBC (node trùng tên ECU, thuộc tính `ECU` của node, tên ECU là một từ của tên node, hoặc node đã gán ở DBC khác); double-click để sửa node / ECU / cột routing table. Dòng màu cam là chưa đủ. File **LDF**, hoặc **ARXML** có LIN-CLUSTER (mỗi cluster một dòng) = bus LIN của ECU (ECU là LIN master): xem *Bus LIN* bên dưới |
 | **3 Routing table** | file Excel (hoặc CSV) của khách hàng. Bảng *Network columns*: cột mạng nào là bus nào của ECU nào; bảng *Rows*: mỗi dòng đi đường nào (CAN → CAN trong một ECU, ECU → ECU qua Ethernet, LIN, lỗi …), có ô lọc (cả theo tên signal của message trong dòng) |
-| **4 Generate** | ECU cần sinh file (hoặc **`<All ECUs>`**: mọi ECU một lần, bên dưới), tên *ECU instance in DaVinci*, file ra, **PDU collection** của ECU đó (gom PDU CAN → ETH vào một gói UDP: timeout, buffer, gửi ngay message event / chu kỳ ngắn; mục 16), **cờ header ID khi trùng CAN ID** (*Same CAN id twice on one link …*, bảng header ID dưới đây); **Analyze**, **Generate**, **Message report**, **CANoe test** |
+| **4 Generate** | ECU cần sinh file (hoặc **`<All ECUs>`**: mọi ECU một lần, bên dưới), tên *ECU instance in DaVinci*, file ra, **PDU collection** của ECU đó (gom PDU CAN → ETH và Com TX (ETH) của node đã merge vào một gói UDP: timeout, buffer, gửi ngay message event / chu kỳ ngắn; mục 16), **cờ header ID khi trùng CAN ID** (*Same CAN id twice on one link …*, bảng header ID dưới đây); **Analyze**, **Generate**, **Message report**, **CANoe test** |
 
 **`<All ECUs>`** (ô *ECU to generate*, khi mạng có từ 2 ECU): *Analyze* / *Generate* / *Message report* / *CANoe
 test* làm cho mọi ECU có file DBC (hoặc Com PDU trên Ethernet) một lần: mỗi ECU một file gateway (+ `.vsde`) hoặc
@@ -1288,6 +1288,11 @@ Lưu ý:
   file.
 - Phía nhận (máy tính trung tâm) phải đọc được nhiều PDU trong một datagram.
 - Mạng nhiều ECU: cài đặt gom nằm trong cấu hình gateway của từng ECU (`ethernet.collection`).
+- **Com PDU trên Ethernet của node đã merge** (Zonal Migration, dòng `Com TX (ETH)`): gom theo cùng cài đặt của ECU,
+  như route CAN → ETH (cùng socket, cùng buffer nPdu): identifier có `PDU-COLLECTION-*`, socket có buffer / timeout cả
+  khi chỉ Com PDU được gom (gateway không gom gì); cột **ETH send** và cột *ETH send* của phần Com trong Message report
+  ghi kết quả. Chọn tay từng message: `"eth_send": "collect"` / `"immediate"` trong dòng Com của file mạng. Analyze báo
+  ước lượng riêng (`PDU collection of the Com PDUs to …`). `Com RX (ETH)`: không cần, SoAd tự tách datagram.
 
 ## 17. Routing table của khách hàng (CAN → CAN theo bảng)
 

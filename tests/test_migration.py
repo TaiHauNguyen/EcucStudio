@@ -1315,6 +1315,64 @@ class EthComTest(unittest.TestCase):
         with open(res.output, "rb") as a, open(res2.output, "rb") as c:
             self.assertEqual(a.read(), c.read())
 
+    def test_com_tx_pdu_collection(self):
+        """PDU collection (SoAd nPdu) of the ECU also for the Com TX PDUs of its merged nodes, as for its gateway's CAN
+        -> ETH PDUs: collected (or immediate: chosen in the Com row of the network file / by the mode), the socket gets
+        buffer and timeout also when only Com PDUs are collected (ZoneB's gateway sends none here); RX: nothing."""
+        from ecucstudio.arxml import q
+        from ecucstudio.gateway import ethcom, paths, zonal
+        from ecucstudio.gateway.base import Base
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        from ecucstudio.gateway.topology.planner import make_topology_plan
+        from ecucstudio.gateway.topology.writer import generate_topology
+
+        def plan(target, immediate=""):
+            t = TopologyConfig.load(self.g.network_path)
+            col = t.ecu(target).gateway.ethernet.collection
+            col.enabled, col.timeout_ms, col.buffer = True, 5, 1400
+            for row in t.ecu(target).com:
+                if row["message"] == immediate:
+                    row["eth_send"] = "immediate"
+            t.target = target
+            tp = make_topology_plan(zonal.planning_config(t, {}), {}, {})
+            return tp, ethcom.make_com_plan(t, tp, target, {}, converter_output=VLC_OLD,
+                                            external=self.zoneb_import if target == "ZoneB" else set())
+
+        def collection(b, msg):             # the Com PDU's header id (PDU triggering PT_<message>)
+            el = next(b.el(p) for p in b.of_type("SO-CON-I-PDU-IDENTIFIER")
+                      if (b.el(p).findtext(q("PDU-TRIGGERING-REF")) or "").endswith(f"/PT_{msg}"))
+            return (el.findtext(q("PDU-COLLECTION-SEMANTICS")), el.findtext(q("PDU-COLLECTION-TRIGGER")),
+                    el.findtext(q("PDU-COLLECTION-PDU-TIMEOUT")))
+
+        def socket_buffers(b):
+            return [b.el(p).findtext(q("PDU-COLLECTION-MAX-BUFFER-SIZE")) for p in b.of_type("SOCKET-ADDRESS")
+                    if b.el(p).find(q("CONNECTOR-REF")) is not None]
+        # ZoneC (no CAN bus): a file of its own
+        tp, cp = plan("ZoneC", immediate="GwBodyInfo")
+        self.assertEqual(cp.errors, [])
+        sends = {(r.direction, r.name): label for r, label in zip(cp.rows, (v[12] for v in ethcom.row_values(cp)))}
+        self.assertEqual(sends, {("RX", "BattState"): "", ("RX", "GwOwnBody"): "", ("TX", "DoorState"): "collect <= 5 ms",
+                                 ("TX", "DoorToLamp"): "collect <= 5 ms", ("TX", "GwBodyInfo"): "immediate (chosen)"})
+        self.assertTrue(any(x.startswith("PDU collection of the Com PDUs to ZoneB: 3 PDUs (1 sent at once)")
+                            for x in cp.infos), cp.infos)
+        b = Base(ethcom.generate_alone(cp, os.path.join(self.tmp, "ZoneC_col.arxml")).output)
+        self.assertEqual(collection(b, "DoorState"), ("QUEUED", "NEVER", "0.005"))
+        self.assertEqual(collection(b, "GwBodyInfo"), ("QUEUED", "ALWAYS", None))
+        self.assertEqual(collection(b, "BattState"), (None, None, None))         # RX
+        self.assertIn("1400", socket_buffers(b))
+        # ZoneB: its gateway file; only the Com TX LampReq is collected
+        tp, cp = plan("ZoneB")
+        self.assertEqual((tp.errors, cp.errors), ([], []))
+        self.assertFalse(any(r.eth_send for r in tp.plans["ZoneB"].enabled_routes))
+        self.assertEqual([r.eth_send for r in cp.enabled_rows if r.direction == "TX"], ["collect"])
+        res = generate_topology(tp, ["ZoneB"], {"ZoneB": ethcom.gateway_writer(cp)})[0][1]
+        b = Base(res.output)
+        self.assertEqual(collection(b, "LampReq"), ("QUEUED", "NEVER", "0.005"))
+        self.assertIn("1400", socket_buffers(b))
+        rep = paths.report_of_topology(tp, {"ZoneB": cp})
+        lamp = next(dict(zip(paths.COM_COLUMNS, r)) for r in rep.com if r[4] == "LampReq")
+        self.assertEqual(lamp["ETH send"], "collect <= 5 ms")
+
     def test_com_rx_from_a_gateway_route_takes_its_header_id(self):
         """A Com RX that another zonal ECU's gateway route sends (CAN -> ETH): the PDU of that route, its header id
         (channel id of the bus it comes from), also when the Com copy is of another old bus (another channel id)."""

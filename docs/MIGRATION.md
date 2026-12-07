@@ -308,7 +308,6 @@ ECU đang chọn. Cài đặt message do tool sinh (đánh dấu `"migration": t
 **Chưa sinh ở bước này** (có trong báo cáo):
 
 - Bus LIN, HPC (HPC chỉ là peer).
-- PDU collection cho Com PDU trên Ethernet.
 - Một bus mới không tạo từ bus cũ nào: header lấy từ DBC cũ có nhiều message nhất; kiểm tra attribute baud rate
   (nhất là CAN FD) trước khi import.
 - Gateway cũ ghép message B từ A mà giờ A và B ở cùng một bus: routing table không có dòng nguồn = đích trên cùng
