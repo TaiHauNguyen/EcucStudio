@@ -768,8 +768,8 @@ class TopologyPlanner:
         """Com RX of the software of merged nodes (EcuNode.com) on the Ethernet PDU of the ECU's own gateway: the
         peer sends the CAN id once when the ECU's gateway routes it ETH -> CAN from the same peer and the copy of the
         old DBC file does not clash with the copies of the gateway's buses (planner.layout_conflict: whole frames,
-        then only the signals the merged nodes / the bus receivers read; names and lengths do not count). The
-        Ethernet PDU gets the longest length (Route.eth_length; the CAN buses get the first bytes). Returns
+        then only the signals the merged nodes / the bus receivers read; names and lengths do not count; with channel
+        ids on both sides: only the PDU of the same CAN bus, the user's rule). The Ethernet PDU gets the longest length (Route.eth_length; the CAN buses get the first bytes). Returns
         {(ECU, message): Route}; plan.com_notes tells why a Com RX keeps a PDU of its own."""
         plan = self.plan
         out, notes, longer = {}, {}, []
@@ -796,7 +796,16 @@ class TopologyPlanner:
                     continue
                 label = f"Com {row.get('bus', '')}"
                 g, why = None, ""
+                row_ch = bus_channel(row.get("channel"))
                 for r in cands:
+                    r_ch = bus_channel(r.bus.cfg.channel_id)
+                    if row_ch is not None and r_ch is not None:     # channel ids: the PDU of the same CAN bus only
+                        if r_ch == row_ch:
+                            g = r
+                            break
+                        why = why or (f"another CAN bus (channel 0x{r_ch:02X}; the copy of {row.get('bus', '')} has "
+                                      f"channel 0x{row_ch:02X})")
+                        continue
                     if m is None:           # no old DBC file: the same message and length only
                         ok = r.message.name == msg and r.length == (parse_int(row.get("length")) or 0)
                         if not ok:

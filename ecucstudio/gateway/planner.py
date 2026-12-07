@@ -80,6 +80,9 @@ class SignalSpec:
     transfer: str
 
 
+PER_BUS = "own Ethernet PDU per CAN bus (channel id)"     # ETH->CAN copies of one CAN id: the user's rule
+
+
 @dataclass
 class Route:
     key: str                    # "<bus>/<message>"
@@ -115,7 +118,8 @@ class Route:
     fanout_of: "Route | None" = None    # ETH->CAN 1:N: this bus gets the Ethernet PDU of that route (no own PDU)
     no_com: bool = False        # ETH->CAN: Com of the ECU does not send the CAN PDU (.vsde file of the DBC files)
     fanout_reason: str = ""     # ETH->CAN: why it does not share the Ethernet PDU of the same CAN id on another bus
-    fanout_conflict: str = ""   # ETH->CAN: not shared because the signal layouts clash (copy_conflict): its own PDU
+    fanout_conflict: str = ""   # ETH->CAN: not shared because the signal layouts clash (copy_conflict), or PER_BUS:
+                                # its own PDU
     eth_length: int = 0         # ETH->CAN: Ethernet PDU longer than the CAN PDU (0 = the same): a Com RX of the ECU
                                 # with a longer copy shares it (topology); the CAN bus gets the first bytes
     eth_send: str = ""          # CAN->ETH with PDU collection: "immediate" (TRIGGER_ALWAYS) | "collect" ("" = off)
@@ -1501,7 +1505,11 @@ class Planner:
 
         Not one PDU either: an own Ethernet PDU / header id chosen for a bus (override "eth_pdu" / "header_id", or
         "fanout": false), the CAN id twice on one bus. "fanout": true on a bus (chosen by the user after checking the
-        DBC files) makes every copy one Ethernet PDU, also when the layouts clash."""
+        DBC files) makes every copy one Ethernet PDU, also when the layouts clash.
+
+        The user's rule when every bus of the copies has a channel id (BusInput.channel_id): no 1:N and no layout
+        compare - every bus gets an Ethernet PDU of its own (PER_BUS), header id <channel id><CAN id>. Not for copies
+        whose Ethernet PDU another ECU defines (override "eth_pdu": the receiving end of an ECU -> ECU route)."""
         plan = self.plan
         for r in plan.routes:
             r.fanout_of, r.fanout_reason, r.fanout_conflict = None, "", ""
@@ -1518,8 +1526,16 @@ class Planner:
             groups.setdefault(family, []).append(r)
             if over.get("fanout") is True:
                 forced.add(family)
-        n, layout, renamed, cut, unused, clashed = 0, [], [], [], [], []
+        n, layout, renamed, cut, unused, clashed, per_bus = 0, [], [], [], [], [], []
         for family, rs in groups.items():
+            if family not in forced and len(rs) > 1 and not any(family[3:]) and all(
+                    bus_channel(r.bus.cfg.channel_id) is not None for r in rs):
+                for r in rs:                            # an Ethernet PDU per bus, header id <channel id><CAN id>
+                    r.fanout_conflict = PER_BUS
+                    r.fanout_reason = f"{PER_BUS}: also on {', '.join(x.bus.name for x in rs if x is not r)}"
+                    r.notes.append(r.fanout_reason)
+                per_bus.append(f"{rs[0].message.id_text} ({len(rs)})")
+                continue
             pos = {id(r): i for i, r in enumerate(rs)}
             pairs: dict = {}
 
@@ -1611,6 +1627,10 @@ class Planner:
                 r.notes.append(r.fanout_reason)
         if n:
             self.info(f"ETH -> CAN 1:N: {n} Ethernet PDU(s) forwarded to several CAN buses (one PDU, one header id).")
+        if per_bus:
+            self.info(f"ETH -> CAN: {len(per_bus)} CAN id(s) on several CAN buses with channel ids "
+                      f"({', '.join(per_bus[:6])}{' ...' if len(per_bus) > 6 else ''}): an Ethernet PDU per bus, header "
+                      f"id <channel id><CAN id> (no 1:N).")
         if cut:
             self.warn(f"ETH -> CAN 1:N with another length: {', '.join(cut[:4])}{' ...' if len(cut) > 4 else ''} "
                       f"bytes. The Ethernet PDU has the longest length; PduR hands it to CanIf, which sends only the "
@@ -2226,11 +2246,35 @@ def channel_choice(users: list[IdUser]) -> tuple[dict, list[str]]:
     (channel_header_id), all of them or none: when one PDU of the group has no channel id (or a CAN id longer than 2
     bytes) every one keeps the CAN id (a clash: error, or the collision flag). Uses of one PDU (same message and length:
     1:N, a Com PDU on the gateway's PDU) count once; a use without a source when the copies come from two buses (a Com
-    RX) gets no id here (it takes the id of the sender's route). Returns ({ref_key: (header id, note)}, texts of the PDUs that need a channel id and have none)."""
+    RX) gets no id here (it takes the id of the sender's route).
+
+    First (the user's rule): a CAN id on two or more CAN buses (channel ids) among all *users* - every link, every
+    ECU, also an ECU with only one of these buses - gets <channel id><CAN id> on every PDU, when each of them has a
+    channel id; uses on one bus share the id (1:N on one bus, a Com RX on that bus's PDU). Returns ({ref_key:
+    (header id, note)}, texts of the PDUs that need a channel id and have none)."""
+    out, missing, done = {}, [], set()
+    by_id = collections.defaultdict(list)
+    for u in users:
+        by_id[u.base_id].append(u)
+    for base, us in by_id.items():
+        chans = list(dict.fromkeys(bus_channel(u.channel) for u in us))
+        if len(chans) < 2 or None in chans or (base & 0x7FFFFFFF) > 0xFFFF:
+            continue                        # on one bus only, or a bus without channel id: the rule per link below
+        where = {}
+        for u in us:
+            if u.where:
+                where.setdefault(bus_channel(u.channel), []).append(u.where)
+        for u in us:
+            ch = bus_channel(u.channel)
+            others = list(dict.fromkeys(w for c, ws in where.items() if c != ch for w in ws))
+            others = ", ".join(others[:4]) + (f" + {len(others) - 4} more" if len(others) > 4 else "")
+            out.setdefault(ref_key(u.ref), (channel_header_id(ch, base), f"channel {ch} + CAN id (CAN id also on "
+                                                                         f"{others or 'another bus'})"))
+            done.add(id(u))
     groups = collections.defaultdict(list)
     for u in users:
-        groups[(u.link, u.base_id)].append(u)
-    out, missing = {}, []
+        if id(u) not in done:
+            groups[(u.link, u.base_id)].append(u)
     for (link, base), us in groups.items():
         layouts: dict = {}
         for u in us:

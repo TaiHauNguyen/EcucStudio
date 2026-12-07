@@ -531,9 +531,9 @@ class FanoutDialog(tk.Toplevel):
                                     "(orange)"),
                              ("off", "An own Ethernet PDU per bus (enter another header id for each: the same "
                                      "header id twice on one link is an error)"),
-                             ("auto", "Automatic: one Ethernet PDU unless signals on the same bits have another "
-                                      "start bit, length or byte order (whole frames, then only signals a receiver "
-                                      "reads)")):
+                             ("auto", "Automatic: every bus has a channel id -> an Ethernet PDU per bus, header id "
+                                      "<channel id><CAN id>; else one Ethernet PDU unless signals on the same bits "
+                                      "have another start bit, length or byte order")):
             ttk.Radiobutton(f, text=label, value=value, variable=self.choice).pack(anchor="w")
         lengths = {r.length for r in routes}
         if len(lengths) > 1:

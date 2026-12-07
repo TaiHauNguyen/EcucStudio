@@ -135,7 +135,7 @@ default nodes* lấy lại. Đổi vai trò: chọn node → *Set as HPC*, hoặ
 | HW-Accelerator = 1 | vẫn route (bỏ tick ở trang 3 để để lại cho LLCE / PFE) |
 | message không có trong bảng | chỉ lên HPC / chỉ lấy từ HPC; giữa các ECU tool **không** tự ghép theo tên |
 | header ID | = CAN ID (đệm 0 lên 32 bit), duy nhất trên từng **cặp node gửi → node nhận**. Cùng CAN ID tới / từ node khác: không sao. **Cùng CAN ID trên một cặp gửi → nhận nhưng khác layout** (message khác, hoặc cùng message khác độ dài; route gateway và Com PDU trên Ethernet tính chung), **hoặc cùng message route CAN → ETH từ hai bus CAN của ECU** (bus dự phòng / backup: hai bản giống hệt nhau, node nhận phải phân biệt được bản nào đến từ đường nào để tự chọn bản còn tốt — kiểm E2E / timeout từng bản; gateway không chọn), và bus CAN có **channel id** (1..255; `"channel_id"` của bus trong file network, Zonal Migration tab 2): **mỗi** PDU đó có header ID = `<reserved 0x00 (1 byte)><channel id (1 byte)><CAN ID (2 byte)>`, ví dụ channel 0x03, CAN ID 0x49A → `0x0003049A`, Header note `channel 3 + CAN id (also … on the link)`; hai đầu link dùng cùng giá trị. Cả nhóm có channel id hoặc không PDU nào có: một PDU của nhóm thiếu channel id (hoặc CAN ID dài hơn 2 byte) thì mọi PDU của nhóm giữ CAN ID (trùng: như dưới đây) và WARNING liệt kê bus cần channel id. Header ID giữ từ file trước / lock file cũng theo luật này (nhóm có channel id → `<channel id><CAN id>`; CAN ID chỉ còn một lần trên link → CAN ID lại), WARNING `... follow the CAN channel id rule now: ...` liệt kê các header ID đã đổi để báo node Ethernet đầu kia; chỉ header ID nhập tay là giữ nguyên. Com RX của một message mà ECU gửi lên từ hai bus: nhận header ID của route đầu tiên của ECU gửi. Cùng CAN ID, cùng node gửi, cùng node nhận: **ERROR** (mặc định), dòng route màu đỏ, Header note `conflict: …`. Bật **Same CAN id twice on one link: header id + a flag bit** (trang 4 Generate, theo ECU; cửa sổ một ECU: tab Options; JSON `"header": {"collision_flag": true}`): PDU đến sau nhận CAN ID + cờ `k << 29` (`0x20000000`, `0x40000000`, … — bit 29..31 mà CAN ID 29 bit không dùng; với *bit 31 for extended ids* chỉ bit 29..30), Header note `flag k: 0x… is used by …`, một WARNING liệt kê các header ID có cờ. PDU đến trước (hoặc giữ từ file trước / lock file) giữ CAN ID; header ID có cờ của file trước được giữ khi bật (tắt thì trở lại CAN ID). Header ID nhập tay không bao giờ được thêm cờ (trùng vẫn ERROR). **Node Ethernet đầu kia phải dùng đúng header ID có cờ** (cột Header ID / Message report; ECU sinh bằng ETH Database: nhập header ID đó bằng tay) |
-| cùng CAN ID trên nhiều bus, cùng node gửi (ETH → CAN) | là **một** message: một PDU Ethernet, một header ID, forward ra mọi bus đó (1:N, mục 3.5), không cần dòng routing table — **trừ khi layout signal xung đột** (quy tắc mục 3.5: so cả frame, rồi chỉ các signal có node nhận; hai signal đè cùng bit phải cùng start bit, độ dài, byte order; không so tên / signed / kiểu giá trị / độ dài). Bản copy xung đột có PDU Ethernet riêng, header ID `<channel id><CAN ID>` (dòng trên). Đã kiểm tra DBC và vẫn muốn gộp thì chuột phải dòng đó → *1:N: one Ethernet PDU for this CAN id, also when the signal layouts clash…* |
+| cùng CAN ID trên nhiều bus, cùng node gửi (ETH → CAN) | mọi bus có **channel id**: mỗi bus một PDU Ethernet, header ID `<channel id><CAN ID>`, không so layout (mục 3.5). Không có channel id: là **một** message: một PDU Ethernet, một header ID, forward ra mọi bus đó (1:N, mục 3.5), không cần dòng routing table — **trừ khi layout signal xung đột** (quy tắc mục 3.5: so cả frame, rồi chỉ các signal có node nhận; hai signal đè cùng bit phải cùng start bit, độ dài, byte order; không so tên / signed / kiểu giá trị / độ dài). Bản copy xung đột có PDU Ethernet riêng, header ID `<channel id><CAN ID>` (dòng trên). Đã kiểm tra DBC và vẫn muốn gộp thì chuột phải dòng đó → *1:N: one Ethernet PDU for this CAN id, also when the signal layouts clash…* |
 
 Ví dụ: ZoneA có BusA, BusB; ZoneB có BusC; HPC là Central.
 
@@ -460,7 +460,18 @@ cùng VLAN. Thêm DBC của bus thuộc zone khác vào **CAN buses** và chọn
 ### 3.5 Một message Ethernet ra nhiều bus CAN (ETH → CAN 1:N)
 
 Ví dụ HPC gửi `HpcCmd` (CAN ID 0x12C) cho zone ECU; zone ECU gửi message này trên cả BusA và BusB (cùng CAN ID, cùng
-độ dài; frame CAN thường hay CAN FD không quan trọng):
+độ dài; frame CAN thường hay CAN FD không quan trọng).
+
+**Khi mọi bus có channel id** (Zonal Migration tab 2; `"channel_id"` của bus trong file network): **không gộp, không so
+layout** — mỗi bus một PDU Ethernet riêng, header ID `<channel id><CAN ID>` (Remark `own Ethernet PDU per CAN bus
+(channel id): also on …`, một INFO). Luật channel id tính **cả mạng**: một CAN ID mà từ hai PDU Ethernet trở lên ở bất
+kỳ đâu dùng (route ETH → CAN, CAN → ETH, Com PDU trên Ethernet; mọi ECU, mọi link) đến từ / đi tới các bus khác nhau thì
+**mọi** PDU của CAN ID đó có `<channel id><CAN ID>`, kể cả ECU chỉ có một bus mang CAN ID đó. Com RX của node đã merge
+chỉ dùng chung PDU với route của gateway khi bản Com là của **cùng bus** (cùng channel id); khác bus thì PDU riêng.
+Ngoại lệ: route nhận từ ECU khác (zone → zone) vẫn 1:N vì ECU gửi chỉ gửi một PDU; chọn tay *1:N* (chuột phải) vẫn
+gộp. Một bus thiếu channel id thì dùng quy tắc bên dưới.
+
+Không có channel id:
 
 - cùng CAN ID **từ cùng một node gửi** là **một** message: tool gộp, có hay không có routing table, khi layout signal
   của các bản copy (DBC của từng bus) **không xung đột**. Quy tắc:
