@@ -839,10 +839,6 @@ def generate(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, folder
         if len(names) > 1:
             g.warnings.append(f"CAN channel id {ch} is used by {', '.join(names)}: header ids <channel id><CAN id> "
                               f"can clash; give each bus its own channel id (2 Zonal network)")
-    no_ch = [b.table_network or os.path.basename(b.dbc) for e in t.ecus for b in e.gateway.buses if b.channel_id is None]
-    if no_ch:
-        g.warnings.append(f"CAN bus(es) without channel id: {', '.join(no_ch)}: their PDUs on Ethernet keep the CAN id as "
-                          f"header id (the others: <channel id><CAN id>); set the channel id in 2 Zonal network")
     g.network_path = os.path.join(g.folder, NETWORK_NAME)
     if keep_user_settings(t, g.network_path):
         g.infos.append(f"{NETWORK_NAME} existed: the settings made in the CAN Gateway window are kept")

@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from ..base import ANY, link_key, link_owners
 from ..config import EthPeer, GatewayConfig, HeaderSettings, SocketSide
 from ..planner import (CAN_TO_ETH, CLASH_HELP, ETH_TO_CAN, IdUser, Planner, Route, _norm_gateway_name, _valid_ip,
-                       breaks_channel_rule, bus_channel, channel_choice, channel_form, channel_gaps, flag_warning,
+                       breaks_channel_rule, bus_channel, channel_choice, channel_form, flag_warning,
                        flagged_ids, fmt,
                        header_base_id, layout_conflict, load_base, old_flag, pair_problem, parse_int,
                        rechannel_warning, ref_key, sanitize, signals_read, used_signals)
@@ -708,16 +708,20 @@ class TopologyPlanner:
             for r in pl.plan.enabled_routes:
                 if r.fanout_of is not None or not any((r.direction, p) in pl.plan.sides for p in r.peers):
                     continue
-                u = lambda link: IdUser(link, header_base_id(r.message, hcfg), r.message.name, r.length,
-                                        r.bus.cfg.channel_id, r, f"{ecu}/{r.bus.name}",
+                u = lambda link, ch=r.bus.cfg.channel_id: IdUser(
+                                        link, header_base_id(r.message, hcfg), r.message.name, r.length,
+                                        ch, r, f"{ecu}/{r.bus.name}",
                                         f"{ecu}/{r.bus.name}" if r.direction == CAN_TO_ETH else "",
                                         f"{ecu}/{r.bus.name}" if r.fanout_conflict else "", id(r) in plain)
                 if r.direction == CAN_TO_ETH:
                     users += [u((ecu, p)) for p in r.peers]
                 elif id(r) not in fed:              # the receiving end of a cross route has the sender's id
-                    users.append(u((r.peers[0], ecu)))
-                    pdu = self._feeder(second, r, ecu, feed)[1]
-                    if pdu is not None:             # what another ECU sends (its Com TX): that PDU's id
+                    fch, pdu = self._feeder(second, r, ecu, feed)
+                    if pdu is None:
+                        users.append(u((r.peers[0], ecu)))
+                    else:                           # what another ECU sends: a use of that PDU, its id
+                        if not isinstance(pdu, tuple):      # (its Com TX is a use of its own, below)
+                            users.append(u((r.peers[0], ecu), fch))
                         fed_by.append((r, pdu))
                     if cfg.ecu(r.peers[0]) is not None and (r.header_id < 0 or r.locked):
                         late.append((r, header_base_id(r.message, hcfg)))
@@ -747,13 +751,6 @@ class TopologyPlanner:
         for r, pdu in fed_by:                # ETH -> CAN fed by another ECU's PDU: the id that ECU sends
             if ref_key(pdu) in chosen:
                 chosen[ref_key(r)] = chosen[ref_key(pdu)]
-        gaps = channel_gaps(users)
-        if gaps:
-            self.warn(f"{len(gaps)} CAN PDU(s) on Ethernet keep the CAN id as header id: the header id is "
-                      f"<channel id><CAN id> for every CAN bus with a channel id, these have none (or a CAN id longer "
-                      f"than 2 bytes): {', '.join(gaps[:8])}{' ...' if len(gaps) > 8 else ''}. Set the channel id of "
-                      f"their CAN bus (Zonal Migration tab 2, then Generate files again; or \"channel_id\" of the bus "
-                      f"in the network file).")
         plan.com_ids = {k: v for k, v in chosen.items() if isinstance(k, tuple)}
         for r, base in late:                 # fed by another ECU's Com: a kept id follows the rule too
             if ref_key(r) in chosen:
