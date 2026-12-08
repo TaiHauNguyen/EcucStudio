@@ -241,7 +241,8 @@ ECU, attribute `ECU` = tên zonal ECU để bộ convert DBC của Vector tạo 
   bỏ (cảnh báo), node nhận của nó nhận NM được giữ.
 
 **Routing table mới:** route giữa các bus CAN của zonal ECU, trong một zonal ECU (CAN → CAN) hoặc từ zonal ECU này sang
-zonal ECU kia (qua Ethernet): dòng message, hoặc dòng signal khi gateway cũ ghép message từ signal. Route từ / tới bus
+zonal ECU kia (qua Ethernet): dòng message, hoặc dòng signal khi gateway cũ ghép message từ signal (signal chép sang
+đúng message đó, cùng CAN ID và length: dòng message, phía nhận lấy PDU của phía gửi). Route từ / tới bus
 của HPC không cần dòng nào (luật của cửa sổ CAN Gateway, bên dưới).
 
 **File network:** luật của cửa sổ CAN Gateway: message zonal ECU gửi ra CAN lấy từ HPC, trừ khi routing table ghi nguồn

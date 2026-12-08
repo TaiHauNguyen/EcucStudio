@@ -416,6 +416,8 @@ def _table_rows(g: Generation, rep, plan, zb):
             same_bus.add((x.src.bus, f.message, leg.message))
             continue
         sig_hop = next((h for h in reversed(leg.hops) if h.kind == asis.SIGNAL), None)
+        if sig_hop is not None and tobe._same_frame(rep, f, leg) and src_fr.length == dst_fr.length:
+            sig_hop = None          # signals copied into the same frame: the message is routed (one PDU, one sender)
         if sig_hop is None:
             key = (x.src.bus, f.message, "", leg.message, "")
             pairs = [("", "")]

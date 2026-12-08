@@ -805,6 +805,37 @@ class GenerateTest(unittest.TestCase):
                           ("message", "", "SteerAngle", 0x210, "Chassis_CAN", ["BodyCAN", "ZoneB_Extra"],
                            "SteerAngle", "", 0x210, [])])
 
+    def test_signal_rows_into_the_same_frame_are_a_message_row(self):
+        """The old gateway copied SteerAngle to BodyCAN by signal rows (same frame): one message row, so the CAN
+        Gateway pairs the receiving ETH -> CAN with the sender's PDU (not the default peer)."""
+        from ecucstudio.gateway import routing_table
+        folder = os.path.join(self.tmp, "sigrow")
+        os.makedirs(folder, exist_ok=True)
+        table = os.path.join(folder, "routing.csv")
+        with open(TABLE, encoding="utf-8") as fh:
+            text = fh.read()
+        old = "4;;SteerAngle;CAN_FD;0x210;0;1;;;D;;S;;;SteerAngle;CAN_HS;0x210"
+        self.assertIn(old, text)
+        with open(table, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text.replace(old, "4;Angle;SteerAngle;CAN_FD;0x210;1;0;;;D;;S;;Angle;SteerAngle;CAN_HS;0x210"))
+        with mock.patch.dict(globals(), {"TABLE": table}):
+            cfg, rep = zonal_config()
+        cfg.path = os.path.join(folder, "Sig.json")
+        g = self.gen.generate(cfg, rep, tobe.plan(cfg, rep), "", self.table, force=True, channels={})
+        t = routing_table.read(g.table_path)
+        self.assertEqual([(r.routing, r.src_msg, r.source, r.dests) for r in t.rows],
+                         [("signal", "BrakeInfo", "Chassis_CAN", ["PowerCAN"]),
+                          ("message", "SteerAngle", "Chassis_CAN", ["BodyCAN", "ZoneB_Extra"])])
+        from ecucstudio.gateway import zonal
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        from ecucstudio.gateway.topology.planner import make_topology_plan
+        t = TopologyConfig.load(g.network_path)
+        t.target = "ZoneB"
+        plan = make_topology_plan(zonal.planning_config(t))
+        r = next(r for r in plan.plans["ZoneB"].routes if (r.direction, r.bus.name, r.message.name) ==
+                 ("ETH->CAN", "BodyCAN", "SteerAngle"))
+        self.assertEqual((r.enabled, r.peers), (True, ["ZoneA"]))       # not the default peer
+
     def test_network_plans(self):
         from ecucstudio.gateway import zonal
         from ecucstudio.gateway.topology.config import TopologyConfig
