@@ -655,9 +655,12 @@ def extract_delta(base: Base, added: list, path: str, meta: tuple | None = None)
     return arxml.XmlFile(path, raw)
 
 
-def generate(plan: Plan, base: Base | None = None, output: str | None = None, make_writer=None) -> Result:
+def generate(plan: Plan, base: Base | None = None, output: str | None = None, make_writer=None,
+             meta: bool = True) -> Result:
     """Apply *plan* to a fresh copy of the base file and write *output* (default: plan.cfg.output). *make_writer*
-    (plan, base) -> Writer: a writer that adds more (Com PDUs on Ethernet, gateway/ethcom.py)."""
+    (plan, base) -> Writer: a writer that adds more (Com PDUs on Ethernet, gateway/ethcom.py). *meta*: the file
+    carries its configuration (ADMIN-DATA, to open it again in the gateway window); False for the files of a network
+    file, which has the configuration (regeneration reads the previous file's content)."""
     if not plan.ok:
         raise ValueError("The plan has errors:\n" + "\n".join(plan.errors))
     cfg = plan.cfg
@@ -668,15 +671,18 @@ def generate(plan: Plan, base: Base | None = None, output: str | None = None, ma
     w = make_writer(plan, base) if make_writer is not None else Writer(plan, base)
     w.apply()
     # the file carries its configuration and the list of what this generation added (to regenerate it later)
-    conf = cfg.to_dict(os.path.dirname(out))
-    conf["output"] = conf["previous"] = ""
-    meta = (conf, owned_items(base, w.added))
+    data = None
+    if meta:
+        conf = cfg.to_dict(os.path.dirname(out))
+        conf["output"] = conf["previous"] = ""
+        data = (conf, owned_items(base, w.added))
     if plan.delta:
         # DaVinci project: only the new elements, as an additional input file next to the DBC files
-        doc = extract_delta(base, w.added, out, meta)
+        doc = extract_delta(base, w.added, out, data)
         doc.save(backup=os.path.exists(out))
     else:
-        write_meta(base.root, *meta)
+        if data is not None:
+            write_meta(base.root, *data)
         base.xf.path = out
         base.xf.save(backup=os.path.exists(out))
     ext = write_extension(plan, out)

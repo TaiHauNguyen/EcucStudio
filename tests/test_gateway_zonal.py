@@ -129,6 +129,14 @@ class ZonalTest(unittest.TestCase):
         res = dict(generate_topology(tplan))
         self.assertEqual(list(res), ["ZoneB"])
         self.assertTrue(os.path.isfile(res["ZoneB"].output))
+        with open(res["ZoneB"].output, "rb") as fh:
+            v1 = fh.read()
+        self.assertNotIn(b"ADMIN-DATA", v1)           # the network file has the configuration, not the gateway file
+        # generating again (the file is the previous one): the same file
+        tplan = make_topology_plan(self.cfg)
+        generate_topology(tplan)
+        with open(res["ZoneB"].output, "rb") as fh:
+            self.assertEqual(fh.read(), v1)
         rep = paths.report_of_topology(tplan)
         rows = {(r[0], r[5]): r for r in rep.table}
         self.assertEqual(rows["row 3 #1", "ZoneA"][6], "routed")

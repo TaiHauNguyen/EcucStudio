@@ -112,7 +112,8 @@ def generate_topology(tplan: TopologyPlan, only: list[str] | None = None, writer
     results = []
     for name in names:
         plan = tplan.plans[name]
-        results.append((name, generate(plan, load_base(plan.cfg), make_writer=(writers or {}).get(name))))
+        results.append((name, generate(plan, load_base(plan.cfg), make_writer=(writers or {}).get(name),
+                                       meta=False)))      # the network file has the configuration
     if cfg.path:
         cfg.save_lock(tplan.header_ids)
         write_contract(tplan, com_plans=com_plans)

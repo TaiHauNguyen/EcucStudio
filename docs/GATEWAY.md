@@ -724,7 +724,8 @@ Tool đảm bảo route giữ nguyên ra **y hệt** lần trước:
 
 Cấu hình được nhúng trong ADMIN-DATA/SDGS ở gốc file (`SDG GID="EcucStudio.CanEthGateway"`); DaVinci bỏ qua phần
 này. Đường dẫn trong cấu hình được ghi tương đối so với file gateway. Nếu chuyển máy mà base hoặc DBC không còn
-ở chỗ cũ, tool báo để chọn lại.
+ở chỗ cũ, tool báo để chọn lại. File sinh từ **file network** (cửa sổ nhiều ECU, Zonal Migration) **không** có phần
+này: cấu hình nằm trong file network; generate lại vẫn giữ tên PDU Ethernet và header ID nhờ đọc nội dung file trước.
 
 ## 8. Command line
 
