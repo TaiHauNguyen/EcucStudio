@@ -135,6 +135,7 @@ class EthCom:
     peers: list[str] = field(default_factory=list)       # TX: receiving Ethernet nodes; RX: the sending one
     nodes: list[str] = field(default_factory=list)       # merged nodes that send / receive it
     notes: list[str] = field(default_factory=list)
+    peer_bus: dict = field(default_factory=dict)         # peer -> old bus of the message on the way to it
 
     @property
     def direction(self) -> str:
@@ -472,6 +473,7 @@ def _eth_com(g: Generation, plan, roles, zb, msg):
             return
         if peer not in e.peers:
             e.peers.append(peer)
+        e.peer_bus.setdefault(peer, old_bus)
         for n in nodes:
             if n and n not in e.nodes:
                 e.nodes.append(n)
@@ -787,6 +789,14 @@ def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None, 
             ch = cfg.old_channel(e.old_bus, g.old_buses, channels)
             if ch is not None:
                 row["channel"] = ch
+            # the user's rule: what a zonal ECU's software sends the HPC has the channel of the bus the message was on
+            # in the old network (the Com PDU may be the copy of another bus, which another zonal ECU needs)
+            hpc = cfg.hpc()
+            old = e.peer_bus.get(hpc, e.old_bus) if e.direction == "TX" and hpc in e.peers else e.old_bus
+            if old != e.old_bus:
+                hch = cfg.old_channel(old, g.old_buses, channels)
+                if hch is not None and hch != ch:
+                    row["peer_channels"] = {hpc: hch}
             node.com.append(row)
     if g.eth_com:
         t.com_dbcs = list(cfg.dbc_paths())

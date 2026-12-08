@@ -1414,6 +1414,39 @@ class EthComTest(unittest.TestCase):
         self.assertEqual(tp.com_ids[("ZoneA", "ZoneC", "BattState")],
                          (0x00050100, "as ZoneA sends it (CAN->ETH)"))        # PowerCAN, not the channel 9
 
+    def test_com_tx_to_the_hpc_has_the_channel_of_the_old_bus(self):
+        """The user's rule for zonal ECU -> HPC: Steering merged into ZoneA (which has its old bus Chassis_CAN) sends
+        SteerAngle; the old gateway routed it to BodyCAN (now ZoneB) and received it (now the HPC). ZoneA's Com sends
+        one Com PDU, the copy of BodyCAN ZoneB needs: ZoneB gets <channel of BodyCAN><CAN id>, the HPC <channel of
+        Chassis_CAN><CAN id> - the bus of the message in the old network."""
+        from ecucstudio.gateway import ethcom, zonal
+        from ecucstudio.gateway import nodes as node_table
+        from ecucstudio.gateway.migration import generate
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        from ecucstudio.gateway.topology.planner import make_topology_plan
+        from ecucstudio.gateway.topology.writer import contract_rows
+        cfg, rep = zonal_config(Steering="merge:ZoneA")
+        cfg.path = os.path.join(self.tmp, "Steer", "Zonal.json")
+        os.makedirs(os.path.dirname(cfg.path))
+        table = [node_table.EthNode(n, "", f"10.0.0.{i + 1}", 50000, r) for i, (n, r) in enumerate(
+            [("Central", "hpc"), ("ZoneA", "zonal"), ("ZoneB", "zonal")])]
+        g = generate.generate(cfg, rep, tobe.plan(cfg, rep), "", table, force=True,
+                              channels={"POWERCAN": 5, "BODYCAN": 3, "CHASSISCAN": 2})
+        t = TopologyConfig.load(g.network_path)
+        row = next(r for r in t.ecu("ZoneA").com if r["message"] == "SteerAngle")
+        self.assertEqual((row["direction"], row["bus"], row["channel"], row["peers"], row["peer_channels"]),
+                         ("TX", "BodyCAN", 3, ["ZoneB", "Central"], {"Central": 2}))
+        t.target = "ZoneA"
+        tp = make_topology_plan(zonal.planning_config(t, {}), {}, {})
+        self.assertEqual(tp.errors, [])
+        self.assertEqual(tp.com_ids[("ZoneA", "ZoneB", "SteerAngle")][0], 0x00030210)
+        self.assertEqual(tp.com_ids[("ZoneA", "Central", "SteerAngle")][0], 0x00020210)
+        cp = ethcom.make_com_plan(t, tp, "ZoneA", {}, converter_output=VLC_OLD, external=set())
+        self.assertEqual(cp.ids[("TX", "SteerAngle")], {"ZoneB": 0x00030210, "Central": 0x00020210})
+        rows = {(r[0], r[8], r[2]): r[6] for r in contract_rows(tp, {"ZoneA": cp})}
+        self.assertEqual((rows[("ZoneA", "ZoneB", "SteerAngle")], rows[("ZoneA", "Central", "SteerAngle")]),
+                         ("0x00030210", "0x00020210"))
+
     def test_com_rx_with_a_layout_clash_is_a_pdu_of_its_own(self):
         """The topology plan decides whether a Com RX is on the gateway's PDU (TopologyPlan.com_shared, the layout
         rule). Not on it (a clash): a PDU of its own, with the header id the topology plan chose (<channel id><CAN

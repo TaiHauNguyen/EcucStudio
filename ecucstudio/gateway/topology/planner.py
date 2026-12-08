@@ -745,8 +745,10 @@ class TopologyPlanner:
                     continue
                 length, ch = parse_int(row.get("length")) or 0, bus_channel(row.get("channel"))
                 where = f"{name} Com ({row.get('bus', '')})"
-                if row.get("direction") == "TX":
-                    users += [IdUser((name, p), cid, msg, length, ch, (name, p, msg), where) for p in peers]
+                if row.get("direction") == "TX":       # peer_channels: the channel to that peer (the HPC: the bus
+                    pch = row.get("peer_channels") or {}   # of the message in the old network)
+                    users += [IdUser((name, p), cid, msg, length, bus_channel(pch[p]) if p in pch else ch, (name, p, msg),
+                                     where) for p in peers]
                 elif (name, msg) in shares:         # on the gateway's Ethernet PDU: a use of that PDU
                     g = shares[(name, msg)]
                     fch, pdu = self._feeder(second, g, name, feed)   # another ECU feeds it: the PDU it sends
