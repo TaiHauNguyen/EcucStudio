@@ -121,6 +121,50 @@ class ZonalTest(unittest.TestCase):
         st = {s.row.index: s for s in tplan.plans["ZoneB"].table_rows}
         self.assertEqual(st["1"].status, "HW accelerator")
 
+    def test_zone_to_zone_check(self):
+        """Zone -> zone check (TopologyPlanner._auto_pair, _verify_zones)."""
+        from unittest import mock
+        from ecucstudio.gateway.topology.planner import TopologyPlanner
+        zone_a, zone_b = self.cfg.ecus
+        zone_a.gateway.buses[0].messages = {"Extra": {"eth_peers": ["ZoneB", "Central"]}}
+        tplan = make_topology_plan(self.cfg)
+        self.assertEqual(tplan.errors, [])
+        a, b = self.routes(tplan, "ZoneA"), self.routes(tplan, "ZoneB")
+        # ZoneA sends Extra to ZoneB (network file), no table row: ZoneB takes that PDU, not the default peer's
+        s, r = a["BusA/Extra", "CAN->ETH"], b["BusC/Extra", "ETH->CAN"]
+        self.assertEqual((r.peers, r.eth_pdu, r.header_id), (["ZoneA"], s.eth_pdu, s.header_id))
+        self.assertTrue(any("ZoneB/BusC/Extra takes the PDU ZoneA sends it" in w for w in tplan.warnings),
+                        tplan.warnings)
+        self.assertTrue(any("header ids match" in i for i in tplan.infos), tplan.infos)
+        real = TopologyPlanner._assign_headers
+
+        def route(second, ecu, key, direction):
+            return next(x for x in second[ecu].plan.routes if (x.key, x.direction) == (key, direction))
+
+        def odd(planner, second):           # a receiver with another header id than its sender (a bug elsewhere)
+            real(planner, second)
+            route(second, "ZoneB", "BusC/Wheel", "ETH->CAN").header_id = 0x7FF
+        with mock.patch.object(TopologyPlanner, "_assign_headers", odd):
+            tplan = make_topology_plan(self.cfg)
+        self.assertEqual(self.routes(tplan, "ZoneB")["BusC/Wheel", "ETH->CAN"].header_id, 0x101)   # the sender's
+        self.assertTrue(any("ZoneB/BusC/Wheel 0x000007FF -> 0x00000101" in w for w in tplan.warnings),
+                        tplan.warnings)
+        # two PDUs with one header id in one direction: ZoneA's Com sends another message with Wheel's CAN id
+        zone_a.com = [{"message": "Other", "direction": "TX", "bus": "Old", "can_id": "0x101", "length": 4,
+                       "peers": ["ZoneB"]}]
+        zone_b.com = [{"message": "Other", "direction": "RX", "bus": "Old", "can_id": "0x101", "length": 4,
+                       "peers": ["ZoneA"]}]
+        tplan = make_topology_plan(self.cfg)
+        self.assertTrue(any("used by two PDUs in one direction" in e and "ZoneA/BusA/Wheel" in e and
+                            "ZoneA Com Other" in e for e in tplan.errors), tplan.errors)
+        # a PDU ZoneB takes from ZoneA that ZoneA does not send
+        zone_a.com = []
+        zone_b.com = [{"message": "Ghost", "direction": "RX", "bus": "Old", "can_id": "0x7F0", "length": 8,
+                       "peers": ["ZoneA"]}]
+        tplan = make_topology_plan(self.cfg)
+        self.assertTrue(any("does not send: ZoneB Com Ghost 0x000007F0 from ZoneA" in w for w in tplan.warnings),
+                        tplan.warnings)
+
     def test_generate_target_and_report(self):
         from ecucstudio.gateway import paths
         for e in self.cfg.ecus:

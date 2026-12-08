@@ -15,6 +15,11 @@
    this rule, only ids set by the user stay). Else twice on one link is an
    error, or with the collision flag option (header.collision_flag) the later PDU gets k << 29. Both ends get the
    same value.
+5. Zone -> zone check: an ETH -> CAN route of a CAN id another ECU sends this ECU takes that PDU (before step 3, not
+   the default peer's: two PDUs, two header ids); after step 4, on every link between two ECUs of the network file,
+   the header ids of what one sends (CAN -> ETH, Com TX) and the other takes (ETH -> CAN, Com RX) must be the same: a
+   receiver with another id of the same CAN id gets the sender's (fixed, a warning); two PDUs with one id in one
+   direction is an error; a PDU nobody takes or nobody sends is a warning.
 """
 from __future__ import annotations
 
@@ -65,6 +70,15 @@ class EthLink:
     header_note: str
     sender_addr: str
     receivers: list = field(default_factory=list)   # (node, "ip:port", "bus/message" of an ECU or "")
+
+
+@dataclass
+class _End:
+    """One end of a PDU on a link between two ECUs of the network file (zone -> zone check)."""
+    what: str                       # "<ecu>/<bus>/<message>" or "<ecu> Com <message>"
+    pdu: str                        # Ethernet PDU of a route, "Com <message>" of a Com PDU
+    can_id: int
+    ref: object                     # the Route, or (sender, receiver, message) of a Com PDU
 
 
 @dataclass
@@ -130,6 +144,7 @@ class TopologyPlanner:
             self.plan.plans = {n: pl.plan for n, pl in first.items()}
             return self.plan
         self._pair(first)
+        self._auto_pair(first)
         overrides = self._overrides(first)
         second = {}
         for node in self.cfg.ecus:
@@ -145,6 +160,7 @@ class TopologyPlanner:
             for pl in second.values():
                 pl.assign_header_ids()
                 pl.finish()
+            self._verify_zones(second)
             self._build_links(second)
         for name, pl in second.items():
             for kind, items in (("err", pl.plan.errors), ("warn", pl.plan.warnings), ("info", pl.plan.infos)):
@@ -947,6 +963,152 @@ class TopologyPlanner:
                       f"which sends only the first bytes: keep CanIfTxPduTruncation = true (default) and the PduR "
                       f"length handling of the path at UNUSED / IGNORE.")
         return out
+
+    # ------------------------------------------------------------------ zone -> zone check
+    def _auto_pair(self, first: dict):
+        """An ETH -> CAN route no ECU -> ECU route feeds, of a frame another ECU of the network file sends this ECU
+        (its CAN -> ETH route goes to it: network file, signal row, or this route names that ECU as its source), takes
+        that PDU: otherwise it comes from the default peer, another PDU with another header id than the one the other
+        ECU sends."""
+        cfg, plan = self.cfg, self.plan
+        paired = {id(c.dst) for c in plan.cross}
+        to = collections.defaultdict(set)               # id(CAN -> ETH route) -> ECUs it goes to
+        for c in plan.enabled_cross:
+            to[id(c.src)].add(c.dst_ecu)
+        for _a, s, b in self._signal_sends:
+            to[id(s)].add(b)
+        senders = []
+        for a, pl in first.items():
+            fed = {id(cr.dst) for cr in pl.plan.enabled_can_routes}
+            senders += [(a, s, to[id(s)] | set(s.peers)) for s in pl.plan.routes
+                        if s.direction == CAN_TO_ETH and self._candidate(s, fed)]
+        com_tx = {(name, row.get("message")) for name, rows in self._all_com() for row in rows
+                  if row.get("direction") == "TX" and row.get("enabled") is not False}
+        for b, pl in first.items():
+            fed = {id(cr.dst) for cr in pl.plan.enabled_can_routes}
+            for r in pl.plan.routes:
+                if r.direction != ETH_TO_CAN or id(r) in paired or not self._candidate(r, fed):
+                    continue
+                mine = r.bus.cfg.messages.get(r.message.name, {}) if isinstance(r.bus.cfg.messages, dict) else {}
+                named = mine.get("eth_peer") or ""
+                if named and (cfg.ecu(named) is None or (named, r.message.name) in com_tx):
+                    continue                            # its source is named: a node outside, or that ECU's Com
+                hits = [(a, s) for a, s, dst in senders
+                        if a != b and (a == named or (not named and b in dst))
+                        and (s.message.can_id, s.message.extended) == (r.message.can_id, r.message.extended)
+                        and not pair_problem(s, r)[0]]
+                if len(hits) != 1:
+                    continue
+                a, s = hits[0]
+                cr = CrossRoute(f"{a}/{s.key} -> {b}/{r.key}", a, s, b, r, "zone -> zone check")
+                over = cfg.routes.get(cr.key, {}) if isinstance(cfg.routes, dict) else {}
+                if "enabled" in over and not over["enabled"]:
+                    continue
+                cr.notes += pair_problem(s, r)[1] + ["zone -> zone check: the PDU the other ECU sends"]
+                plan.cross.append(cr)
+                was = "nothing" if named else "the default peer"
+                self.warn(f"Zone -> zone check: {b}/{r.key} takes the PDU {a} sends it ({a}/{s.key}), not one of "
+                          f"{was}: one PDU, the same header id at both ends (fixed).")
+
+    def _com_id(self, second: dict, key: tuple, tx: bool, can_id: int) -> int:
+        """Header id of a Com PDU on Ethernet (as gateway/ethcom.py gives it): the topology's, else the one of the
+        gateway route of the other end that carries the message, else the CAN id."""
+        if key in self.plan.com_ids:
+            return self.plan.com_ids[key][0]
+        a, b, msg = key
+        pl = second.get(b if tx else a)
+        for g in pl.plan.enabled_routes if pl is not None else []:
+            if g.message.name != msg or g.header_id < 0:
+                continue
+            if (tx and g.direction == ETH_TO_CAN and g.peers[:1] == [a]) or (
+                    not tx and g.direction == CAN_TO_ETH and b in g.peers):
+                return g.header_id
+        return can_id
+
+    def _verify_zones(self, second: dict):
+        """On every link between two ECUs of the network file: the header ids of what one sends and the other takes
+        are the same (a receiver with another id of the same CAN id gets the sender's: fixed), one id is one PDU in
+        one direction, every PDU sent is taken and every PDU taken is sent."""
+        cfg, plan = self.cfg, self.plan
+        ecus = {n.name for n in cfg.ecus} | set(getattr(cfg, "peer_com", None) or {})
+        signal_only = {(a, s.key, b) for a, s, b in self._signal_sends}     # reported: signal gateway not made
+        signal_only -= {(c.src_ecu, c.src.key, c.dst_ecu) for c in plan.enabled_cross}
+        tx, rx = collections.defaultdict(list), collections.defaultdict(list)
+        for a, pl in second.items():
+            for r in pl.plan.enabled_routes:
+                if r.fanout_of is not None or r.header_clash or r.header_id < 0:
+                    continue
+                if r.direction == CAN_TO_ETH:
+                    for b in r.peers:
+                        if b in ecus and b != a and (a, r.key, b) not in signal_only:
+                            tx[(a, b)].append(_End(f"{a}/{r.key}", r.eth_pdu, r.message.can_id, r))
+                elif r.peers and r.peers[0] in ecus and r.peers[0] != a:
+                    rx[(r.peers[0], a)].append(_End(f"{a}/{r.key}", r.eth_pdu, r.message.can_id, r))
+        for name, rows in self._all_com():
+            for row in rows:
+                cid, msg = parse_int(row.get("can_id")), row.get("message", "")
+                peers = [p for p in row.get("peers") or [] if p and p != name]
+                if row.get("enabled") is False or cid is None or not msg or not peers:
+                    continue
+                if row.get("direction") == "TX":
+                    for b in peers:
+                        if b in ecus:
+                            tx[(name, b)].append(_End(f"{name} Com {msg}", f"Com {msg}", cid, (name, b, msg)))
+                elif peers[0] in ecus and (name, msg) not in plan.com_shared:
+                    rx[(peers[0], name)].append(_End(f"{name} Com {msg}", f"Com {msg}", cid, (peers[0], name, msg)))
+
+        def hid(e, sent):
+            return e.ref.header_id if isinstance(e.ref, Route) else self._com_id(second, e.ref, sent, e.can_id)
+        fixed, dup, untaken, unsent, n = [], [], [], [], 0
+        for a, b in sorted(set(tx) | set(rx)):
+            sent, took = tx[(a, b)], rx[(a, b)]
+            n += len(sent)
+            ids = collections.defaultdict(list)
+            for e in sent:
+                ids[hid(e, True)].append(e)
+            for h, es in ids.items():
+                if len({e.pdu for e in es}) > 1:
+                    dup.append(f"{a} -> {b} 0x{h:08X}: {', '.join(e.what for e in es)}")
+            taken = collections.defaultdict(list)
+            for e in took:
+                h = hid(e, False)
+                if h not in ids:
+                    same = [s for s in sent if s.can_id == e.can_id]
+                    s = next((x for x in same if x.pdu == e.pdu), next((x for x in same if isinstance(x.ref, Route)
+                             and isinstance(e.ref, Route) and x.ref.message.name == e.ref.message.name),
+                             same[0] if len(same) == 1 else None))
+                    if s is None:
+                        unsent.append(f"{e.what} 0x{h:08X} from {a}")
+                        continue
+                    old, h = h, hid(s, True)
+                    note = f"as {a} sends it (zone -> zone check)"
+                    if isinstance(e.ref, Route):
+                        for x in [e.ref] + [x for x in second[b].plan.routes if x.fanout_of is e.ref]:
+                            x.header_id, x.header_note, x.locked = h, note, False
+                    else:
+                        plan.com_ids[e.ref] = (h, note)
+                    fixed.append(f"{e.what} 0x{old:08X} -> 0x{h:08X} ({s.what})")
+                taken[h].append(e)
+            for h, es in taken.items():
+                if len({e.pdu for e in es}) > 1:
+                    dup.append(f"{a} -> {b} 0x{h:08X} at {b}: {', '.join(e.what for e in es)}")
+            untaken += [f"{e.what} 0x{h:08X} to {b}" for h, es in ids.items() if h not in taken for e in es]
+        show = lambda items: f"{', '.join(items[:6])}{' ...' if len(items) > 6 else ''}"
+        if fixed:
+            self.warn(f"Zone -> zone check: {len(fixed)} receiver(s) had another header id than the sender: they get "
+                      f"the sender's (fixed): {show(fixed)}.")
+        if dup:
+            self.err(f"Zone -> zone check: {len(dup)} header id(s) used by two PDUs in one direction between two "
+                     f"ECUs: {show(dup)}. {CLASH_HELP}")
+        if unsent:
+            self.warn(f"Zone -> zone check: {len(unsent)} PDU(s) an ECU takes but the other ECU does not send: "
+                      f"{show(unsent)}. Check the routing table / the source of the message in the network file.")
+        if untaken:
+            self.warn(f"Zone -> zone check: {len(untaken)} PDU(s) an ECU sends that the other ECU does not take (no "
+                      f"ETH -> CAN, no Com RX with that header id): {show(untaken)}.")
+        if n and not (fixed or dup or unsent or untaken):
+            self.info(f"Zone -> zone check: {n} PDU(s) between the ECUs of the network file: header ids match, no id "
+                      f"twice in one direction, every PDU sent is taken.")
 
     # ------------------------------------------------------------------ contract
     def _build_links(self, second: dict):

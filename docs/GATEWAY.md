@@ -1092,6 +1092,15 @@ thì không route). Message nhiều ECU cùng nhận (N:1) không được route
 - Header ID được cấp **một lần cho cả mạng**: = CAN ID, duy nhất trên từng **cặp ECU gửi → node nhận** (hai zone gửi
   cùng CAN ID lên default peer là hai cặp khác nhau: không sao), tính cả ID base các ECU đã dùng. Trùng trên một cặp
   thì ERROR (không thêm cờ). Thứ tự: nhập tay → file lock → file sinh lần trước → tự động.
+- **Zone → zone check** (mỗi lần Analyze / Generate, thông báo bắt đầu bằng `Zone -> zone check:`):
+  - ETH → CAN của một CAN ID mà ECU khác trong file network đang gửi cho ECU này (theo file network, theo dòng signal,
+    hoặc route ghi rõ nguồn là ECU đó), nhưng không có dòng routing table nào ghép: **tự ghép** vào PDU của ECU gửi
+    (thay vì nhận từ default peer, hai PDU hai header ID). Báo WARNING `(fixed)`.
+  - Sau khi cấp header ID, trên từng chiều ECU A → ECU B: so header ID của mọi thứ A gửi (CAN → ETH, Com TX) với mọi
+    thứ B nhận (ETH → CAN, Com RX). Bên nhận lệch ID với PDU cùng CAN ID bên gửi: **lấy ID bên gửi** (WARNING
+    `(fixed)`). Hai PDU khác nhau cùng một header ID trên một chiều: ERROR (không tự sửa: cho bus channel ID, hoặc
+    tắt một PDU). B nhận mà A không gửi, A gửi mà B không nhận: WARNING. Không có gì: một dòng INFO
+    `header ids match`.
 
 Bảng bên dưới:
 
