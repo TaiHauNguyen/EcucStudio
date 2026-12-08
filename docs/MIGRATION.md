@@ -235,6 +235,8 @@ ECU, attribute `ECU` = tên zonal ECU để bộ convert DBC của Vector tạo 
   attribute, attribute của network) lấy từ DBC của bus cũ mà bus mới được tạo ra (bus *Add…* không có bus cũ: bus cũ
   của phần lớn node trên nó); `DBName` = tên bus mới; bus CAN FD có `BusType` = `CAN FD` (protocol theo cột *CAN FD*
   của tab 2).
+- Tên dài hơn 32 ký tự (CANdb++ không nhận): signal giữ tên ngắn + `SystemSignalLongSymbol` của file cũ (node nhận
+  vẫn đúng); tên message dài ghi thẳng trong `BO_` được ghi ngắn lại (32 ký tự đầu) + `SystemMessageLongSymbol` = tên dài.
 - Mỗi zonal ECU chỉ gửi **một** NM message trên một bus (luật của bộ convert DBC): giữ NM của bus cũ cùng tên, NM khác
   bỏ (cảnh báo), node nhận của nó nhận NM được giữ.
 

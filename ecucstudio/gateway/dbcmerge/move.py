@@ -94,6 +94,7 @@ class _Block:
     transmitters: list[str]
     receivers: dict                 # signal -> receivers on the target
     stmts: list[tuple[str, str]] = field(default_factory=list)     # (keyword, text)
+    name: str = ""                  # written in BO_ in place of the name of the source
 
 
 def _defs(segs) -> dict:
@@ -474,7 +475,8 @@ def move_into(target: core.DbcText, sources: list[core.DbcText], nodes: list[str
 def _block_text(b: _Block, src_segs, nl) -> str:
     bo = core._BO.match(src_segs[b.msg.bo].text)
     sender = b.transmitters[0] if b.transmitters else core.DUMMY
-    lines = ["".join(bo.group(1, 2, 3, 4, 5, 6, 7)) + sender + bo.group(9).rstrip("\r\n") + nl]
+    lines = ["".join(bo.group(1, 2, 3)) + (b.name or bo.group(4)) + "".join(bo.group(5, 6, 7)) + sender +
+             bo.group(9).rstrip("\r\n") + nl]
     for _i, m, _rs in b.msg.signals:
         rx = b.receivers.get(m.group(2)) or [core.DUMMY]
         lines.append(m.group(1) + m.group(2) + m.group(3) + (m.group(4) or " ") + ",".join(rx) + m.group(6) + nl)

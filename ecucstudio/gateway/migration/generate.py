@@ -552,6 +552,29 @@ class _Attrs:
         return head + str(td.choices.index(choice)) + tail
 
 
+_MAX_NAME = 32         # longest DBC name CANdb++ takes: a longer one goes into a long-name attribute
+_MSG_LONG = "SystemMessageLongSymbol"
+_LONG = re.compile(r'BA_\s+"System(?:Message|Signal)LongSymbol"\s+(?:BO_\s+(\d+)|SG_\s+(\d+)\s+(\w+))\s+"([^"]*)"')
+
+
+def _long_names(segs) -> dict:
+    """Long names of a DBC text: {raw id: message name, (raw id, signal): signal name}."""
+    out = {}
+    for s in segs:
+        m = _LONG.match(s.text) if s.kind == "STMT" and s.word == "BA_" else None
+        if m:
+            out[int(m.group(1)) if m.group(1) else (int(m.group(2)), m.group(3))] = m.group(4)
+    return out
+
+
+def _short_name(name: str, used: set) -> str:
+    """The name written in BO_ for a name longer than CANdb++ takes."""
+    short, i = name[:_MAX_NAME], 0
+    while short in used:
+        short, i = f"{name[:_MAX_NAME - 5]}_{i:04d}", i + 1
+    return short
+
+
 def _norm(text: str, nl: str) -> str:
     text = text.replace("\r\n", "\n").replace("\n", nl)
     return text if text.endswith(nl) else text + nl
@@ -665,10 +688,21 @@ def dbc_text(g: Generation, rep: asis.FlowReport, bus) -> tuple[str, core.DbcTex
             key = keys[fr.source_bus] = f"{len(keys)}#{os.path.basename(st.path)}"
             sources.append(core.DbcText(key, st.text, st.encoding, st.bom))
         ssegs = segs[fr.source_bus]
-        m = dbcmove._messages(ssegs).get(fr.name)
+        msgs, longs = dbcmove._messages(ssegs), _long_names(ssegs)
+        m = msgs.get(fr.name) or next((x for x in msgs.values() if longs.get(x.raw_id) == fr.name), None)
         if m is None:
             continue
-        b = dbcmove._Block(m, key, list(fr.senders), {k: list(v) for k, v in fr.receivers.items()})
+        rx = {sm.group(2): list(fr.receivers.get(longs.get((m.raw_id, sm.group(2)), sm.group(2)), []))
+              for _i, sm, _r in m.signals}      # cantools names the signals by their long name
+        b = dbcmove._Block(m, key, list(fr.senders), rx)
+        if len(m.name) > _MAX_NAME and m.raw_id not in longs:
+            b.name = _short_name(m.name, {x.name or x.msg.name for x in blocks.values()})
+            b.stmts.append(("BA_", f'BA_ "{_MSG_LONG}" BO_ {m.raw_id} "{m.name}";{nl}'))
+            if _MSG_LONG not in attrs.t_defs:
+                d = f'BA_DEF_ BO_  "{_MSG_LONG}" STRING ;{nl}'
+                attrs.t_defs[_MSG_LONG] = dbcmove._Def("BA_DEF_", "BO_", "STRING", [], d)
+                adds["BA_DEF_"].append(d)
+                adds["BA_DEF_DEF_"].append(f'BA_DEF_DEF_  "{_MSG_LONG}" "";{nl}')
         members = set(fr.senders) | set(fr.receiver_list)
         s_defs = dbcmove._defs(ssegs)
         for s in ssegs:

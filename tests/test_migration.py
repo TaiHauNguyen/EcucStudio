@@ -752,6 +752,37 @@ class GenerateTest(unittest.TestCase):
         db = self.db("Chassis_CAN")
         self.assertEqual(sorted(self.msg(db, "BrakeInfo").receivers), ["Steering", "ZoneA"])
 
+    def test_long_names_of_the_old_dbc(self):
+        """Names longer than CANdb++ takes (32): a signal written short with SystemSignalLongSymbol keeps its
+        receivers; a message name too long in BO_ is written short with SystemMessageLongSymbol."""
+        from ecucstudio.gateway import dbcread
+        folder = os.path.join(self.tmp, "long")
+        os.makedirs(folder, exist_ok=True)
+        msg, sig = "PwrToGw_" + "Long" * 7, "NmBattery_" + "Long" * 7
+        files = []
+        for p in DBCS + [TABLE]:
+            with open(p, encoding="utf-8") as fh:
+                text = fh.read().replace("PwrToGw", msg)
+            if p.endswith("power.dbc"):
+                text = text.replace(" SG_ NmBattery ", f" SG_ {sig[:32]} ").replace(
+                    'BA_DEF_DEF_  "DBName" "";', 'BA_DEF_ SG_  "SystemSignalLongSymbol" STRING ;\nBA_DEF_DEF_  "DBName" "";')
+                text += f'BA_ "SystemSignalLongSymbol" SG_ 1280 {sig[:32]} "{sig}";\n'
+            files.append(os.path.join(folder, os.path.basename(p)))
+            with open(files[-1], "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+        with mock.patch.dict(globals(), {"DBCS": files[:-1], "TABLE": files[-1]}):
+            cfg, rep = zonal_config()
+        cfg.path = os.path.join(folder, "Long.json")
+        g = self.gen.generate(cfg, rep, tobe.plan(cfg, rep), "", self.table, force=True, channels={})
+        with open(g.dbc_files["PowerCAN"], encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn(f"BO_ 304 {msg[:32]}: 2 ZoneA", text)
+        self.assertIn(f'BA_ "SystemMessageLongSymbol" BO_ 304 "{msg}";', text)
+        self.assertIn(f'SG_ {sig[:32]} : 0|8@1+ (1,0) [0|0] "" ZoneA', text)
+        db = dbcread.load(g.dbc_files["PowerCAN"])
+        self.assertEqual([m.name for m in db.messages], ["BattState", msg, "NM_Battery"])
+        self.assertEqual(self.msg(db, "NM_Battery").receivers, ["ZoneA"])
+
     def test_frames_and_gateway_texts(self):
         rows = {(r[0], r[3]): r for r in self.gen.frame_rows(self.g)}
         self.assertEqual(rows[("BodyCAN", "DoorState")][8], "Com TX (merged node), not routed")
