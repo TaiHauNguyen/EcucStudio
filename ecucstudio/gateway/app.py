@@ -1276,12 +1276,13 @@ class GatewayApp:
                 self.show_messages(infos=["No CAN bus: the CANoe test covers the gateway routes, nothing to test."])
                 return
             infos, warnings, written = [], [], []
+            macs = capl_test.macs_of(self.cfg)
             for n in names:
                 plan = tp.plans[n]
                 out = plan.cfg.output or zonal.default_output(self.cfg, n)
                 path = os.path.splitext(out)[0] + "_canoe_test.can"
                 try:
-                    tm = capl_test.write_test_module(plan, path)
+                    tm = capl_test.write_test_module(plan, path, macs)
                 except OSError as exc:
                     messagebox.showerror(TITLE, f"Cannot write {path}:\n{exc}", parent=self.win)
                     return

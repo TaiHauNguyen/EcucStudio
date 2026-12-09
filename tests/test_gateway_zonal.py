@@ -398,25 +398,39 @@ class ZonalTest(unittest.TestCase):
         from ecucstudio.gateway import capl_test
         tplan = make_topology_plan(self.cfg)
         path = os.path.join(self.tmp, "ZoneA_canoe_test.can")
-        tm = capl_test.write_test_module(tplan.plans["ZoneA"], path)
-        self.assertEqual(tm.problems, [])
-        self.assertEqual(tm.counts, {"CAN -> ETH": 3, "ETH -> CAN": 1, "CAN -> CAN": 1, "signal": 0})
+        macs = {"ZoneA": "02-00-00-00-00-0a", "ZoneB": "020000000000B", "Central": "02:00:00:00:00:01"}
+        tm = capl_test.write_test_module(tplan.plans["ZoneA"], path, macs)
+        self.assertEqual(tm.problems, ["MAC address of ZoneB unknown (Ethernet node table): set gNodeMac"])
+        self.assertEqual(tm.counts, {"CAN -> ETH": 3, "ETH -> CAN": 1, "CAN -> CAN": 1, "signal": 0, "negative": 2})
         self.assertEqual(tm.buses, ["BusA", "BusB"])
         self.assertEqual([(s.ip, s.port, s.label) for s in tm.socks],
                          [("10.0.9.3", 41300, "ZoneB"), ("10.0.9.1", 41100, "Central")])
+        self.assertEqual([(x.name, x.mac) for x in tm.nodes], [("ZoneB", ""), ("Central", "02:00:00:00:00:01")])
         with open(path, "rb") as fh:
             raw = fh.read()
         self.assertIn(b"\r\n", raw)
         text = raw.decode("cp1252")
         self.assertEqual(text.count("{"), text.count("}"))
         self.assertNotIn("{{", text.replace("{{ ", ""))
-        names = re.findall(r"^testcase (\w+)\(\)", text, re.M)
-        self.assertEqual(len(names), 5)
-        self.assertEqual(sorted(names), sorted(re.findall(r"^  (TC\w+)\(\);", text, re.M)))   # all in MainTest
-        # Wheel goes to ZoneB and Central: both receive sockets must see it (mask 0x3)
-        self.assertIn("CheckCanToEth(2, 0, 0x101, 0, 0, 8, 0x00000101, 0x3,", text)
-        # Door comes from ZoneB: sent from ZoneB's socket to ZoneA's port
-        self.assertIn("CheckEthToCan(4, 0, 41200, 0x00000200, 8,", text)
+        names = re.findall(r"^testcase (TC\d\w+)\(\)", text, re.M)
+        self.assertEqual(len(names), 7)
+        # all in MainTest, run only when their CAN buses have a CANoe network
+        self.assertEqual(sorted(names), sorted(re.findall(r"^  if \(BusesOk\(0x\w+\)\) (TC\w+)\(\); else Skip", text,
+                                                          re.M)))
+        # raw Ethernet: ECU address, VLAN (untagged here), R-TAG, no socket of CANoe's TCP/IP stack
+        for line in ("const dword kEcuIp = 0x0A000902;", 'char  kEcuMac[18] = "02:00:00:00:00:0A";',
+                     "const int   kVlanId = -1;", "const int   kRTag = 1;",
+                     "dword gNodeIp[2] = { 0x0A000903, 0x0A000901 };", "const dword kFakeIp = 0x0A0009FA;"):
+            self.assertIn(line, text)
+        self.assertNotIn("UdpOpen", text)
+        # Wheel goes to ZoneB and Central: both receive sockets must see it (mask 0x3), within 5 ms
+        self.assertIn("CheckCanToEth(2, 0, 0x101, 0, 0, 8, 0x00000101, 0x3, 5,", text)
+        # Door comes from ZoneB: sent from ZoneB's socket to ZoneA's port, within 10 ms
+        self.assertIn("CheckEthToCan(4, 0, 41200, 0x00000200, 8, 10,", text)
+        self.assertIn("if (BusesOk(0x3)) TC005_CanToCan_BusA_EngineData(); else Skip(", text)   # needs BusA + BusB
+        # negative: an unknown header id and an unknown sender address give no CAN frame
+        self.assertIn("CheckNoCan(6, 0, 0, 41200, 0x00FFFFFE, 8,", text)
+        self.assertIn("CheckNoCan(7, 0, 1, 41200, 0x00000200, 8,", text)
         # signal routes: a target ECU with a Com signal gateway inside
         from ecucstudio.gateway.planner import make_plan
         from tests.test_gateway_routing_table import RoutingTableTest
@@ -429,6 +443,19 @@ class ZonalTest(unittest.TestCase):
             self.assertIn("CheckSignal(0, 0x100, 0, 0, 8, 0, 16, 1,", text)
         finally:
             rt.tearDown()
+
+    def test_canoe_test_message_without_route(self):
+        """CANoe test: a CAN message the gateway does not send on Ethernet is sent on CAN, its data pattern must not
+        come out on Ethernet (negative test); with a VLAN the frames carry its tag."""
+        from ecucstudio.gateway import capl_test
+        self.cfg.ecus[0].gateway.buses[0].messages = {"Extra": {"enabled": False}}
+        tplan = make_topology_plan(self.cfg)
+        tm = capl_test.build(tplan.plans["ZoneA"], {"ZoneA": "02:00:00:00:00:0A"})
+        tm.vlan = 20
+        text = capl_test.capl_text(tm)
+        self.assertIn("CheckNoEth(", text)
+        self.assertIn("BusA/Extra 0x102 (no route to Ethernet) -> not on Ethernet", text)
+        self.assertIn("const int   kVlanId = 20;", text)
 
     def test_same_can_id_other_length_one_pdu(self):
         """ETH -> CAN, the same CAN id from the HPC with 8 bytes on one bus and 16 on two others. The length does not
@@ -898,6 +925,7 @@ class ZonalTest(unittest.TestCase):
             text = fh.read()
         self.assertIn("PDU collection of ZoneA is on", text)
         self.assertIn(f"const dword kTimeoutEth = {capl_test.TIMEOUT_MS + 8};", text)
+        self.assertIn(f", {capl_test.LAT_CAN_ETH + 8}, ", text)          # latency limit + the collection timeout
 
     def test_ports_are_the_port_base_of_each_node(self):
         """Main window: a node sends from and receives on its port base (also for a network file saved with two
