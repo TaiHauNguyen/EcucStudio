@@ -1016,6 +1016,31 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(self.msg(db, "Ecu1Status").receivers, ["Ecu2", "Zone1"])
         self.assertTrue(any("NM_GwB (from BusB) not written" in w for w in g.warnings), g.warnings)
 
+    def test_new_bus_gets_the_nm_message_of_the_old_gateway(self):
+        """A CAN bus added in tab 2 (no old bus): the zonal ECU sends the NM message of the old gateway of the bus its
+        nodes come from, also when the old DBC names no receiver of it."""
+        a = _dbc(os.path.join(self.tmp, "ma.dbc"), "BusA", ["Ecu1", "GW_A"], [
+            (0x100, "Ecu1Status", "Ecu1", "GW_A"), (0x501, "NM_GwA", "GW_A", "Ecu1")])
+        b = _dbc(os.path.join(self.tmp, "mb.dbc"), "BusB", ["Ecu2", "Ecu3", "GW_B"], [
+            (0x200, "Ecu2Status", "Ecu2", "GW_B"), (0x503, "NM_Ecu2", "Ecu2", "GW_B"),
+            (0x502, "NM_GwB", "GW_B", "Vector__XXX")])
+        cfg = MigrationConfig(dbcs=[a, b], gateways=["GW_A", "GW_B"], ethernet=[EthNode("Hpc", "hpc"),
+                                                                                  EthNode("Zone1")])
+        rep = cfg.analyze()
+        olds = tobe.old_bus_names(rep)
+        cfg.materialize(olds)
+        cfg.bus("BusA", olds).ecu = "Zone1"
+        cfg.remove_bus("BusB", olds)
+        cfg.add_bus("NewBus", "Zone1", "", olds)
+        cfg.set_place(["Ecu2", "Ecu3"], "bus:NewBus")
+        g = self.gen.generate(cfg, rep, tobe.plan(cfg, rep), os.path.join(self.tmp, "newnm"), [], force=True)
+        db = self.db_of(g, "NewBus")
+        self.assertEqual([(m.name, m.can_id, m.senders) for m in db.messages if m.name.startswith("NM_")],
+                         [("NM_GwB", 0x502, ["Zone1"]), ("NM_Ecu2", 0x503, ["Ecu2"])])
+        self.assertEqual(self.msg(db, "NM_GwB").receivers, ["Ecu2"])       # the NM node of the bus
+        self.assertIn("CAN bus NewBus: Zone1 sends NM_GwB, the NM message of the old gateway on BusB", g.infos)
+        self.assertEqual([m.senders for m in self.db_of(g, "BusA").messages if m.name == "NM_GwA"], [["Zone1"]])
+
     def test_everything_the_gateway_receives_goes_to_the_hpc(self):
         """The old gateway goes into the HPC: every message it received in the old network reaches the HPC, also one
         it only routed (its DBC does not list the gateway as receiver)."""

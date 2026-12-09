@@ -338,6 +338,7 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
             else:
                 note(fr, f"{f.message} @ {x.src.bus} of {x.src.ecu} (HPC)")
     _one_nm(g, zb)
+    _gateway_nm(g, rep, plan, frame, note)
     for bus, frames in g.frames.items():
         for fr in frames.values():
             if fr.com and (fr.eth_from or any("CAN->CAN" in s or "Ethernet from" in s for s in fr.sources)):
@@ -382,6 +383,45 @@ def _one_nm(g: Generation, zb: dict):
             del frames[f.name]
             g.warnings.append(f"CAN bus {bus}: {z} sends one NM message: {keep.name} (from {keep.source_bus}) kept, "
                               f"{f.name} (from {f.source_bus}) not written")
+
+
+def _gateway_nm(g: Generation, rep, plan, frame, note):
+    """The zonal ECU sends an NM message on each of its buses, also on a new bus (made from no old bus): when no path
+    brought one, it sends the NM message of the old gateway of the old bus of the header (else of an old bus of its
+    nodes); its receivers are the NM nodes of the bus and the nodes that received it in the old DBC file."""
+    checks = {c.bus.name: c for c in plan.buses}
+    for b in g.buses:
+        z, frames = b.ecu, g.frames[b.name]
+        if any(f.kind == asis.NM and z in f.senders for f in frames.values()):
+            continue
+        c = checks.get(b.name)
+        olds = [_base_bus(rep, b, frames, c.nodes if c is not None else [])]
+        count = collections.Counter(g.origin[(b.name, n)] for n in g.nodes[b.name] if (b.name, n) in g.origin)
+        olds += [o for o, _n in count.most_common() if o not in olds]
+        ob = m = None
+        for o in olds:
+            ob = rep.bus(o)
+            m = next((x for x in (ob.db.messages if ob is not None else []) if asis.message_kind(x) == asis.NM
+                      and set(x.senders) & set(ob.gateways)), None)
+            if m is not None:
+                break
+        if m is None:
+            g.infos.append(f"CAN bus {b.name}: {z} sends no NM message: the old gateway sends none on "
+                              f"{', '.join(o for o in olds if o)}")
+            continue
+        if any((f.can_id, f.extended) == (m.can_id, m.extended) for f in frames.values()):
+            g.warnings.append(f"CAN bus {b.name}: NM message {m.name} of {ob.name} not added for {z}: CAN id "
+                              f"{m.id_text} is taken")
+            continue
+        fr = frame(b.name, ob.name, m.name, [z])
+        if fr is None:
+            continue
+        note(fr, f"NM of {', '.join(m.senders)} (from {ob.name}), sent by {z}")
+        nm = {n for f in frames.values() if f.kind == asis.NM for n in f.senders}
+        rx = [n for n in g.nodes[b.name] if n != z and (n in nm or any(n in s.receivers for s in m.signals))]
+        for s in fr.signals:
+            fr.receivers[s] = list(rx)
+        g.infos.append(f"CAN bus {b.name}: {z} sends {m.name}, the NM message of the old gateway on {ob.name}")
 
 
 def _base_bus(rep, b, frames: dict, nodes=()) -> str:

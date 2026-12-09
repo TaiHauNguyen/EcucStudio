@@ -239,6 +239,10 @@ ECU, attribute `ECU` = tên zonal ECU để bộ convert DBC của Vector tạo 
   vẫn đúng); tên message dài ghi thẳng trong `BO_` được ghi ngắn lại (32 ký tự đầu) + `SystemMessageLongSymbol` = tên dài.
 - Mỗi zonal ECU chỉ gửi **một** NM message trên một bus (luật của bộ convert DBC): giữ NM của bus cũ cùng tên, NM khác
   bỏ (cảnh báo), node nhận của nó nhận NM được giữ.
+- Bus chưa có NM của zonal ECU (vd. bus mới thêm ở tab 2, hoặc NM của gateway cũ không ghi node nhận): zonal ECU gửi
+  bản copy NM message của gateway cũ trên bus cũ cho header (không có thì bus cũ của các node), cùng CAN ID / layout;
+  node nhận = các node NM trên bus + node đã nhận nó trong DBC cũ. Không có NM gateway cũ hoặc trùng CAN ID: báo INFO /
+  WARNING, không thêm.
 
 **Routing table mới:** route giữa các bus CAN của zonal ECU, trong một zonal ECU (CAN → CAN) hoặc từ zonal ECU này sang
 zonal ECU kia (qua Ethernet): dòng message, hoặc dòng signal khi gateway cũ ghép message từ signal (signal chép sang
