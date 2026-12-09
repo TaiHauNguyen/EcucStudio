@@ -534,7 +534,12 @@ class TopologyPlanner:
             o["eth_peer"], o["eth_pdu"] = cr.src_ecu, name
             sources[(cr.dst_ecu, id(cr.dst))] = cr.src_ecu
         for (s, _rid), ds in dests.items():
-            slot(s, src_of[(s, _rid)])["eth_peers"] = ds + ([dp.name] if dp is not None and also.get((s, _rid)) else [])
+            r = src_of[(s, _rid)]       # the message's own Ethernet nodes stay (zonal migration: merged receivers)
+            mine = r.bus.cfg.messages.get(r.message.name, {}) if isinstance(r.bus.cfg.messages, dict) else {}
+            own = [p for p in mine.get("eth_peers") or [] if isinstance(p, str)]
+            more = [p for p in own if p not in ds and (dp is None or p != dp.name)]
+            to_dp = dp is not None and (also.get((s, _rid)) or dp.name in own)
+            slot(s, r)["eth_peers"] = ds + more + ([dp.name] if to_dp else [])
         # messages without a partner ECU: default peer, or not routed
         n_to = {(c.dst_ecu, id(c.dst)): c for c in self.plan.cross}
         for ecu, pl in first.items():

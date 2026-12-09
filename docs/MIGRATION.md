@@ -140,7 +140,8 @@ Ngoài ra:
   bằng route (CAN->CAN, ETH->CAN), ECU đó có thêm bước *signal gateway* để ghép M2 từ message nguồn. Ghép tại zonal
   của bus đích, sau khi message nguồn được gửi nguyên qua Ethernet. Nếu chính phần mềm của ECU gửi M2 (Com TX) thì
   không cần bước này.
-- **not converted:** NM, Diag, XCP (mỗi zonal tự làm NM trên bus của nó; chẩn đoán chưa làm).
+- **not converted:** NM, Diag, XCP (mỗi zonal tự làm NM trên bus của nó; chẩn đoán chưa làm). Node đã merge
+  vào zonal khác nhận NM ở bus cũ: không có Com RX trên Ethernet (NM không route).
 - **later:** nguồn hoặc đích là LIN / network không có DBC. Riêng message **từ LIN tới một node trên bus CAN của zonal
   ECU** (gateway cũ chuyển từ LIN ra CAN) thì thành **Ethernet**: zonal ECU nhận nó từ HPC qua Ethernet (ETH->CAN)
   ngay từ bây giờ, vì HPC sẽ nhận các mạng LIN của gateway cũ. Khi HPC có LIN thì zonal ECU không phải sửa gì. Phần
@@ -381,5 +382,4 @@ Ethernet node, lệnh in thêm phần mạng mới (mỗi Ethernet node làm gì
 | `CAN bus X: M is sent by A and should also be sent by B: A kept` | Hai nơi cùng gửi một message lên bus mới X (ví dụ node trên bus và zonal ECU). Kiểm tra mạng cũ; giữ bên gửi đầu tiên. |
 | `CAN bus X: Z sends one NM message: … not written` | Bus X ghép từ nhiều bus cũ, mỗi bus có NM riêng của gateway cũ. Chỉ giữ một NM (mục 4). |
 | `… a routing table row cannot have one network as source and destination` | Gateway cũ ghép message từ signal của message khác, giờ cả hai ở cùng bus: cấu hình signal gateway tay trong DaVinci. |
-| `M goes to another zonal ECU (routing table) and to Z (merged node): add Z by hand …` | Cửa sổ CAN Gateway lấy đích Ethernet của M từ routing table: trong đó thêm Z vào đích của M (CAN → ETH). |
 | `IPv4 address / port not known yet for …` | Nhập trong cửa sổ CAN Gateway (*1 Network*) hoặc bảng Ethernet node. |

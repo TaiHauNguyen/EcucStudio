@@ -833,7 +833,8 @@ python -m ecucstudio gateway generate gateway.json
 - `header.extended_flag`: đặt bit 31 cho CAN ID extended; `header.flag_shift`: chỉ dùng để nhận ra header ID có cờ
   chống trùng của phiên bản cũ (được đổi lại thành CAN ID).
 - `messages`: chỉnh từng message theo tên trong DBC. `enabled` tắt/bật route, `header_id` đặt header ID tay,
-  `eth_pdu` đổi tên PDU Ethernet, `eth_peers` (CAN->ETH, danh sách) / `eth_peer` (ETH->CAN) chọn node Ethernet,
+  `eth_pdu` đổi tên PDU Ethernet, `eth_peers` (CAN->ETH, danh sách; có dòng routing table sang ECU khác thì
+  ECU đó + các node trong `eth_peers`) / `eth_peer` (ETH->CAN) chọn node Ethernet,
   `app` (danh sách node) = phần mềm (Com) của ECU gửi / nhận message (cột *Handled by*: `App` / `Gateway + App`),
   `channel_id` của bus (1..255) = channel id cho header ID `<channel id><CAN ID>` của mọi PDU CAN của bus đó trên
   Ethernet (dòng *header ID* của bảng *Bắt đầu nhanh*),

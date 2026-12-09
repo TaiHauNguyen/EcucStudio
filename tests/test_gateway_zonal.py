@@ -165,6 +165,15 @@ class ZonalTest(unittest.TestCase):
         self.assertTrue(any("does not send: ZoneB Com Ghost 0x000007F0 from ZoneA" in w for w in tplan.warnings),
                         tplan.warnings)
 
+    def test_table_route_keeps_the_ethernet_nodes_of_the_message(self):
+        """A routing table row pairs the ECUs: the Ethernet nodes the network file names for the message (zonal
+        migration: a node merged into another zonal ECU receives it) stay among the peers."""
+        self.cfg.peers.append(PeerNode(name="Other", ip="10.0.9.4", tx_port=41400))
+        self.cfg.ecus[0].gateway.buses[0].messages = {"Wheel": {"eth_peers": ["Other", "Central"]}}
+        tplan = make_topology_plan(self.cfg)
+        self.assertEqual(tplan.errors, [])
+        self.assertEqual(self.routes(tplan, "ZoneA")["BusA/Wheel", "CAN->ETH"].peers, ["ZoneB", "Other", "Central"])
+
     def test_generate_target_and_report(self):
         from ecucstudio.gateway import paths
         for e in self.cfg.ecus:

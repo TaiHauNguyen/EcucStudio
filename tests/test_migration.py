@@ -1071,8 +1071,23 @@ class GenerateTest(unittest.TestCase):
         cfg.add_eth("ZoneC")
         g = self.gen.build(cfg, rep, tobe.plan(cfg, rep))
         self.assertEqual(g.frames["Chassis_CAN"]["SteerAngle"].eth_to, ["ZoneC"])
-        self.assertIn("CAN bus Chassis_CAN: SteerAngle goes to another zonal ECU (routing table) and to ZoneC (merged "
-                      "node): add ZoneC by hand in the CAN Gateway window", g.warnings)
+        self.assertFalse(any("by hand" in w for w in g.warnings), g.warnings)      # the CAN Gateway keeps ZoneC
+
+    def test_nm_message_does_not_go_on_ethernet(self):
+        """A node merged into another zonal ECU received an NM message on its old bus: no Com RX on Ethernet (NM is
+        not routed), unlike an application message."""
+        a = _dbc(os.path.join(self.tmp, "ea.dbc"), "BusA", ["Ecu1", "Ecu2", "GW_A"], [
+            (0x100, "Ecu1Status", "Ecu1", "Ecu2"), (0x500, "NM_Ecu1", "Ecu1", "Ecu2")])
+        cfg = MigrationConfig(dbcs=[a], gateways=["GW_A"], ethernet=[EthNode("Hpc", "hpc"), EthNode("Zone1"),
+                                                                      EthNode("Zone2")])
+        rep = cfg.analyze()
+        olds = tobe.old_bus_names(rep)
+        cfg.materialize(olds)
+        cfg.bus("BusA", olds).ecu = "Zone1"
+        cfg.set_place(["Ecu2"], "merge:Zone2")
+        g = self.gen.build(cfg, rep, tobe.plan(cfg, rep))
+        self.assertEqual((g.frames["BusA"]["Ecu1Status"].eth_to, g.frames["BusA"]["NM_Ecu1"].eth_to), (["Zone2"], []))
+        self.assertEqual([(e.ecu, e.direction, e.message) for e in g.eth_com], [("Zone2", "RX", "Ecu1Status")])
 
     def db_of(self, g, bus):
         from ecucstudio.gateway import dbcread

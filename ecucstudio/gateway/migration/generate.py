@@ -282,7 +282,8 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
                 continue
             receive(fr, z, f.origin_bus)
             _destination(fr, x)
-            if x.dst.kind == tobe.MERGED and x.dst.ecu != z and roles.get(x.dst.ecu) == ZONAL:
+            if x.dst.kind == tobe.MERGED and x.dst.ecu != z and roles.get(x.dst.ecu) == ZONAL and \
+                    x.case != tobe.NOT_CONVERTED:         # NM / Diag / XCP do not go on Ethernet
                 if x.dst.ecu not in fr.eth_to:
                     fr.eth_to.append(x.dst.ecu)
                 got = fr.eth_to_nodes.setdefault(x.dst.ecu, [])
@@ -345,13 +346,6 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
                 fr.notes.append("also sent by the software of a merged node: routed, not Com")
                 fr.com = []
     _table_rows(g, rep, plan, zb)
-    for r in g.rows:        # the CAN Gateway window then sets the Ethernet destinations from the table rows alone
-        fr = g.frames[r.src_bus].get(r.src_msg)
-        far = [e for e in (fr.eth_to if fr else []) if e not in {zb[d].ecu for d in r.dests}]
-        w = (f"CAN bus {r.src_bus}: {r.src_msg} goes to another zonal ECU (routing table) and to {', '.join(far)} "
-             f"(merged node): add {', '.join(far)} by hand in the CAN Gateway window")
-        if far and any(zb[d].ecu != zb[r.src_bus].ecu for d in r.dests) and w not in g.warnings:
-            g.warnings.append(w)
     _eth_com(g, plan, roles, zb, msg)
     g.old_buses = olds
     checks = {c.bus.name: c for c in plan.buses}
