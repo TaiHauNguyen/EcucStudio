@@ -164,6 +164,22 @@ def new_document(path: str, ecu: str, schema: str = DEFAULT_SCHEMA, system: str 
     return Base(xml=arxml.XmlFile(path, text.encode("utf-8")))
 
 
+CONVERTER_SYSTEM = "/VehicleProject/System"
+
+
+def use_converter_system(base: "Base") -> str:
+    """Move the SYSTEM of a :func:`new_document` to where the Vector DBC converter puts it (/VehicleProject/System,
+    no CATEGORY): DaVinci merges it with the system of the project's other input files ("Duplicate shortname
+    'System'" with another path). Returns its path."""
+    sys_el = base.el("/System/System")
+    sys_el.getparent().getparent().find(q("SHORT-NAME")).text = CONVERTER_SYSTEM.split("/")[1]
+    cat = sys_el.find(q("CATEGORY"))
+    if cat is not None:
+        arxml.remove_child(cat)
+    base.reindex()
+    return CONVERTER_SYSTEM
+
+
 class Base:
     """Read-only view of a system description file (plus helpers to keep the index current)."""
 

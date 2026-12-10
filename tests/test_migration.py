@@ -1412,6 +1412,15 @@ class EthComTest(unittest.TestCase):
         self.assertIn("SP_BattSoc_oBattState_Rx", ports)
         groups = [p.rsplit("/", 1)[-1] for p in b.of_type("I-SIGNAL-I-PDU-GROUP")]
         self.assertTrue(groups and all("_Eth_" in g or "_oPowerCAN_" in g for g in groups), groups)
+        # the DBC converter's SYSTEM as a skeleton lists the file's elements, also the Com PDUs and their signals:
+        # DaVinci Developer's data mapping lists only signals of the system (Create Port(s) From Signal(s))
+        self.assertEqual(b.of_type("SYSTEM"), ["/VehicleProject/System"])
+        fibex = set(b.refs(b.el("/VehicleProject/System"), "FIBEX-ELEMENT-REF"))
+        self.assertIn(next(p for p in b.of_type("I-SIGNAL-I-PDU") if p.endswith("/BattState_oPowerCAN")), fibex)
+        self.assertIn(eth_pdu, fibex)
+        self.assertTrue({"/ISignal/DoorLocked_oDoorState_oBodyCAN", "/ISignal/DoorOpen_oDoorState_oBodyCAN"} <= fibex,
+                        fibex)
+        self.assertTrue(all(p in b.by_path for p in fibex), fibex)
         # the generation can be repeated (regeneration keeps the names)
         res2 = generate_topology(tp, ["ZoneB"], {"ZoneB": ethcom.gateway_writer(self.com_plan("ZoneB"))})[0][1]
         with open(res.output, "rb") as a, open(res2.output, "rb") as c:

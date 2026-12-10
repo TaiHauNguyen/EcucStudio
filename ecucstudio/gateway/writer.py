@@ -578,15 +578,23 @@ class Writer:
     # ------------------------------------------------------------------ system
     def fibex_refs(self):
         p = self.p
-        # an additional input file of a DaVinci project must not contain a SYSTEM: DaVinci builds the
-        # system of the project from all input files ("Duplicate shortname 'System'" otherwise)
-        if p.delta or not self.cfg.options.add_fibex or not p.system or not self.fibex:
+        if not self.cfg.options.add_fibex or not p.system or not self.fibex or self.b.el(p.system) is None:
             return
         sys_el = self.b.el(p.system)
         allowed = FIBEX_TYPES | self.b.fibex_types(p.system)
+        mine = None
+        if p.delta:
+            # an additional input file of a DaVinci project: the delta file gets a skeleton of the project's SYSTEM
+            # (same path, SHORT-NAME only) listing only the elements this file defines; DaVinci merges it into the
+            # project system. Without it the Ethernet cluster, PDUs and signals are not in the system's
+            # FIBEX-ELEMENTS and DaVinci Developer's Data Mapping does not list their signals.
+            allowed = allowed | {"I-SIGNAL-I-PDU-GROUP"}
+            mine = {id(e) for e in self.added}
         have = set(self.b.refs(sys_el, "FIBEX-ELEMENT-REF"))
         lst = xmlorder.ensure(sys_el, "FIBEX-ELEMENTS")
         for dest, path in self.fibex:
+            if mine is not None and id(self.b.el(path)) not in mine:
+                continue                    # defined by another input file (DBC import), listed by its system
             if dest in allowed and path not in have:
                 self.attach_ref(lst, E("FIBEX-ELEMENT-REF-CONDITIONAL", R("FIBEX-ELEMENT-REF", dest, path)))
                 have.add(path)

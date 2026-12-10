@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import unittest
 
+from ecucstudio.arxml import q
 from ecucstudio.gateway import imported
 from ecucstudio.gateway.base import Base
 from ecucstudio.gateway.config import BusInput, GatewayConfig, SocketSide
@@ -60,11 +61,21 @@ class ImportedTest(unittest.TestCase):
         res = generate(plan)
         with open(res.output, encoding="utf-8") as fh:
             text = fh.read()
-        for tag in ("<CAN-CLUSTER", "<CAN-FRAME>", "<CAN-FRAME-TRIGGERING", "<SYSTEM>", "<FRAME-PORT>"):
+        for tag in ("<CAN-CLUSTER", "<CAN-FRAME>", "<CAN-FRAME-TRIGGERING", "<FRAME-PORT>"):
             self.assertNotIn(tag, text)
-        # every reference outside the file points to an element the DBC import creates
         out = Base(res.output)
+        # the DBC converter's SYSTEM as a skeleton listing only the file's own elements (Ethernet cluster, PDUs ...):
+        # DaVinci merges it into the project system, DaVinci Developer's data mapping then lists their signals
+        self.assertEqual(out.of_type("SYSTEM"), ["/VehicleProject/System"])
+        system = out.el("/VehicleProject/System")
+        self.assertIsNone(system.get("UUID"))
+        self.assertIsNone(system.find(q("CATEGORY")))
+        self.assertIn("ETHERNET-CLUSTER", {r.get("DEST") for r in system.iter(q("FIBEX-ELEMENT-REF"))})
         view = imported.imported_view([(DBC, "GwEcu"), (CHASSIS, "GwEcu")], "GwInst")
+        fibex = out.refs(system, "FIBEX-ELEMENT-REF")
+        self.assertIn("/PDU/EngineData_oBody_Eth", fibex)
+        self.assertTrue(all(p in out.by_path and p not in view.by_path for p in fibex), fibex)   # defined here
+        # every reference outside the file points to an element the DBC import creates
         refs = set(re.findall(r'DEST="[^"]+">([^<]+)<', text))
         outside = {r for r in refs if r not in out.by_path}
         self.assertTrue(outside)

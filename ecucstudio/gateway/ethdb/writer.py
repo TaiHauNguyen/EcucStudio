@@ -25,8 +25,8 @@ import csv
 import os
 from dataclasses import dataclass, field
 
-from ...arxml import local, q, remove_child
-from ..base import Base, new_document
+from ...arxml import local, q
+from ..base import Base, new_document, use_converter_system
 from ..config import GatewayConfig
 from ..planner import Plan, SidePlan, sanitize
 from ..planner import _seconds
@@ -298,14 +298,7 @@ class EthDbWriter(ComMixin, Writer):
         ecu = sanitize(me.ecu_instance if me else plan.target)       # ECU-INSTANCE: as in the DaVinci project
         net = sanitize(plan.target)                                     # network name: endpoint, socket
         base = new_document(out, ecu, cfg.schema)
-        # SYSTEM where the Vector converter puts it (/VehicleProject/System, no category): DaVinci merges it with the
-        # system of the project's other input files ("Duplicate shortname 'System'" with another path)
-        sys_el = base.el("/System/System")
-        sys_el.getparent().getparent().find(q("SHORT-NAME")).text = "VehicleProject"
-        cat = sys_el.find(q("CATEGORY"))
-        if cat is not None:
-            remove_child(cat)
-        base.reindex()
+        use_converter_system(base)
         gcfg = GatewayConfig()
         gcfg.ethernet.mac = me.mac if me else ""
         gcfg.ethernet.protocol = "UDP"

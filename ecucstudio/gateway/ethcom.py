@@ -506,6 +506,8 @@ class GatewayComWriter(ComMixin, Writer):
                 ref = m.find(q(tag))
                 if ref is not None and ref.text and b.el(ref.text.strip()) is None:
                     self.copy_element(ref.text.strip())
+                if tag == "I-SIGNAL-REF" and ref is not None and ref.text:
+                    self.add_fibex("I-SIGNAL", ref.text.strip())
             dup = copy.deepcopy(m)
             _strip_ws(dup)
             for e in dup.iter():

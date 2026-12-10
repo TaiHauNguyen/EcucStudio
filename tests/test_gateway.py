@@ -531,7 +531,15 @@ class GatewayTest(unittest.TestCase):
                          ["/Topology/Clusters/VLAN10_Ids/DoorStatus_oBody_Cluster_Eth_ID"])
         for p in ("/Topology/Clusters/EthCluster", "/Topology/Ecus/GwEcu"):
             self.assertIsNone(idx[p].get("UUID"), p)
-        self.assertNotIn("SYSTEM", {local(e) for e in idx.values()})     # DaVinci builds the project SYSTEM
+        # the project's SYSTEM as a skeleton (no UUID) listing only what this file defines: DaVinci merges it into the
+        # project system (DaVinci Developer's data mapping lists only the signals of the system's FIBEX-ELEMENTS)
+        self.assertEqual([p for p, e in idx.items() if local(e) == "SYSTEM"], ["/System/GwSystem"])
+        system = idx["/System/GwSystem"]
+        self.assertIsNone(system.get("UUID"))
+        self.assertEqual([local(c) for c in system if isinstance(c.tag, str)], ["SHORT-NAME", "FIBEX-ELEMENTS"])
+        fibex = {x.text for x in system.iter(q("FIBEX-ELEMENT-REF"))}
+        self.assertIn("/Communication/PDUs/DoorStatus_oBody_Cluster_Eth", fibex)
+        self.assertTrue(all(p in idx and idx[p].get("UUID") for p in fibex), fibex)     # defined here
         base_uuids = {e.get("UUID") for e in base_root.iter() if isinstance(e.tag, str) and e.get("UUID")}
         self.assertFalse(base_uuids & {e.get("UUID") for e in root.iter() if isinstance(e.tag, str) and e.get("UUID")})
         # every reference resolves in project + new file

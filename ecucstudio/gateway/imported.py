@@ -19,7 +19,7 @@ import os
 
 from ..arxml import q
 from . import dbcread, xmlorder
-from .base import DEFAULT_SCHEMA, Base, new_document
+from .base import DEFAULT_SCHEMA, Base, new_document, use_converter_system
 from .xmlorder import E, R, T
 
 HW = "/Topology/HardwareComponents"
@@ -63,6 +63,7 @@ def imported_view(buses: list[tuple[str, str]], ecu: str, schema: str = DEFAULT_
     """[(DBC file, node of the ECU in it)] -> the CAN part DaVinci creates for ECU instance *ecu*."""
     cache = dbc_cache if dbc_cache is not None else {}
     base = new_document(path, ecu, schema)
+    use_converter_system(base)                  # the converter's SYSTEM: the gateway file lists its elements there
     ecu_path = f"{HW}/{ecu}"
     for dbc, node in buses:
         key = os.path.abspath(dbc)

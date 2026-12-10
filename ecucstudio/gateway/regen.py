@@ -84,8 +84,13 @@ def read_meta(root) -> dict | None:
 
 
 def is_delta(base: Base) -> bool:
-    """An additional input file of a DaVinci project: no SYSTEM, existing elements written as skeletons."""
-    if base.of_type("SYSTEM"):
+    """An additional input file of a DaVinci project: existing elements written as skeletons (no UUID), also the
+    project's SYSTEM when the file lists its new elements there; a SYSTEM of its own (with a UUID) or a file without
+    any UUID (an ETH database file) is not one."""
+    systems = base.of_type("SYSTEM")
+    if any(base.by_path[s].get("UUID") for s in systems):
+        return False
+    if systems and not any(e.get("UUID") for e in base.by_path.values()):
         return False
     return any(base.by_path[p].get("UUID") is None for p in base.by_path)
 
