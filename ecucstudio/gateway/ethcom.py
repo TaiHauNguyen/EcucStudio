@@ -112,6 +112,7 @@ class ComPlan:
     lin_bus: dict = field(default_factory=dict)      # (direction, message) -> LIN bus (frames of a LIN bus)
     external: set = field(default_factory=set)       # paths of the ECU's DBC import (referenced, not copied)
     system_signals: dict = field(default_factory=dict)  # I-SIGNAL short name -> SYSTEM-SIGNAL of a LIN ARXML file
+    system: str = ""                                  # SYSTEM of the ECU's DaVinci project (empty = auto)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     infos: list[str] = field(default_factory=list)
@@ -203,6 +204,8 @@ def make_com_plan(t, tp, target: str, cache: dict | None = None, log=None, conve
     converter output of its DBC files)."""
     cache = cache if cache is not None else {}
     cp = ComPlan(target)
+    me = t.ecu(target)
+    cp.system = me.gateway.system.strip() if me is not None and (me.gateway.system or "").startswith("/") else ""
     every = rows_of(t, target)
     if every and not t.com_dbcs:
         cp.errors.append(f"{target}: the network file lists Com PDUs on Ethernet but not the DBC files that define "
@@ -529,7 +532,7 @@ class EthComWriter(EthDbWriter):
 
     def __init__(self, cp: ComPlan, out: str):
         self.cp = cp
-        super().__init__(cp.ep, cp.src, out)
+        super().__init__(cp.ep, cp.src, out, cp.system)
         self.external = set(cp.external)        # the ECU's LDF / ARXML import
         self.system_signals = dict(cp.system_signals)
 

@@ -590,7 +590,7 @@ class TopologyWindow:
         f.columnconfigure(1, weight=1)
         v = {k: tk.StringVar(value=x) for k, x in (("name", e.name), ("ip", e.ip), ("base", g.base),
                                                    ("out", g.output), ("schema", g.schema or DEFAULT_SCHEMA),
-                                                   ("ecu", g.ecu), ("prev", g.previous))}
+                                                   ("ecu", g.ecu), ("prev", g.previous), ("system", g.system))}
         v_only = tk.BooleanVar(value=g.options.dbc_imported)
         v_gen = tk.BooleanVar(value=e.generate)
         pf, v_tx, v_rx = self._ports_row(f, e)
@@ -607,8 +607,13 @@ class TopologyWindow:
         ttk.Combobox(sf, textvariable=v["schema"], values=SCHEMAS, width=16, state="readonly").pack(side="left")
         ttk.Label(sf, text="  ECU instance:").pack(side="left")
         ttk.Entry(sf, textvariable=v["ecu"], width=24).pack(side="left")
-        ttk.Label(sf, text="  (new file: empty = ECU name; network file: empty = auto)",
-                  foreground="#666666").pack(side="left")
+        ttk.Label(sf, text="  SYSTEM:").pack(side="left")
+        es = ttk.Entry(sf, textvariable=v["system"], width=20)
+        es.pack(side="left")
+        Tooltip(es, "SYSTEM of the ECU's DaVinci project: <Path Id=\"SYSTEM\" ARPath=...> of its .dpa (the gateway "
+                    "file lists its signals there, for the data mapping of DaVinci Developer). Empty = from the .dpa "
+                    "that lists the gateway file, else /VehicleProject/System (a project of DBC files only).")
+        ttk.Label(sf, text="  (empty = auto)", foreground="#666666").pack(side="left")
         self._grid(f, [("Name:", ttk.Entry(f, textvariable=v["name"], width=30)),
                        ("IP address:", ttk.Entry(f, textvariable=v["ip"], width=16)),
                        ("Ports (sends / receives):", pf),
@@ -670,6 +675,7 @@ class TopologyWindow:
             g.base, g.output = v["base"].get().strip(), v["out"].get().strip()
             g.schema, g.ecu = v["schema"].get() or DEFAULT_SCHEMA, v["ecu"].get().strip()
             g.previous, g.options.dbc_imported = v["prev"].get().strip(), v_only.get()
+            g.system = v["system"].get().strip()
             self._rename(old, e.name)
             self._refresh_row()
         self._store = store

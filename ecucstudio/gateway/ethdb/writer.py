@@ -26,7 +26,8 @@ import os
 from dataclasses import dataclass, field
 
 from ...arxml import local, q
-from ..base import Base, new_document, use_converter_system
+from .. import dvproject
+from ..base import Base, new_document, use_project_system
 from ..config import GatewayConfig
 from ..planner import Plan, SidePlan, sanitize
 from ..planner import _seconds
@@ -292,13 +293,14 @@ class ComMixin:
 
 
 class EthDbWriter(ComMixin, Writer):
-    def __init__(self, plan: EthDbPlan, src: Source, out: str):
+    def __init__(self, plan: EthDbPlan, src: Source, out: str, system: str = ""):
         cfg = plan.cfg
         me = cfg.node(plan.target)
         ecu = sanitize(me.ecu_instance if me else plan.target)       # ECU-INSTANCE: as in the DaVinci project
         net = sanitize(plan.target)                                     # network name: endpoint, socket
         base = new_document(out, ecu, cfg.schema)
-        use_converter_system(base)
+        # SYSTEM of the ECU's DaVinci project (given, else of the .dpa that lists the file, else the converter's)
+        use_project_system(base, system or dvproject.system_path_for(out))
         gcfg = GatewayConfig()
         gcfg.ethernet.mac = me.mac if me else ""
         gcfg.ethernet.protocol = "UDP"

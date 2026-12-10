@@ -358,11 +358,20 @@ def load_base(cfg: GatewayConfig) -> Base:
     elif cfg.options.dbc_imported:
         from .imported import imported_view
         return imported_view([(b.dbc, b.node) for b in cfg.buses if b.dbc], new_ecu_name(cfg),
-                             cfg.schema or "AUTOSAR_00052", cfg.output or "network_gateway.arxml")
+                             cfg.schema or "AUTOSAR_00052", cfg.output or "network_gateway.arxml",
+                             system=project_system(cfg))
     else:
         return new_document(cfg.output or "network_gateway.arxml", new_ecu_name(cfg), cfg.schema or "AUTOSAR_00052")
     base, base.prev_removed, base.prev_problem = base_without_previous(cfg, base)
     return base
+
+
+def project_system(cfg: GatewayConfig) -> str:
+    """SYSTEM path of the DaVinci project the gateway file goes into: cfg.system when it is a path, else the one of
+    the .dpa that lists the file (to write or made before), else '' (the DBC converter's)."""
+    if (cfg.system or "").startswith("/"):
+        return cfg.system.strip()
+    return dvproject.system_path_for(cfg.output, cfg.previous)
 
 
 _GW_PREFIXES = ("XGW_", "GW_", "GTW_", "GWY_")

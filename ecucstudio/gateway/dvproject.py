@@ -7,6 +7,7 @@ only) that references the CAN elements by the paths DaVinci uses, so the DBC fil
 """
 from __future__ import annotations
 
+import glob
 import os
 import re
 from dataclasses import dataclass, field
@@ -72,6 +73,46 @@ def read(path: str) -> DvProject:
         if len(ecus) == 1:
             p.ecu_path = next(iter(ecus))       # a name only; matched by short name later
     return p
+
+
+def find_project(path: str) -> str:
+    """A DaVinci project (.dpa) near *path* (its folder and up to 3 parents, with their sub folders) that lists it as
+    an input file ('' when none)."""
+    path = os.path.abspath(path)
+    d = os.path.dirname(path)
+    path = os.path.normcase(path)
+    seen = set()
+    for _ in range(4):
+        for dpa in glob.glob(os.path.join(d, "*.dpa")) + glob.glob(os.path.join(d, "*", "*.dpa")):
+            if dpa in seen:
+                continue
+            seen.add(dpa)
+            try:
+                proj = read(dpa)
+            except (OSError, etree.XMLSyntaxError):
+                continue
+            if any(os.path.normcase(i.path) == path for i in proj.inputs):
+                return dpa
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return ""
+
+
+def system_path_for(*files: str) -> str:
+    """SYSTEM of the DaVinci project that lists one of *files* (the file to write, the one made before) as an input
+    file: where the file's SYSTEM must be for DaVinci to merge it ('' when no such project)."""
+    for f in files:
+        dpa = find_project(f) if f else ""
+        if dpa:
+            try:
+                sp = read(dpa).system_path
+            except (OSError, etree.XMLSyntaxError):
+                continue
+            if sp:
+                return sp
+    return ""
 
 
 def load_communication(project: DvProject) -> Base:

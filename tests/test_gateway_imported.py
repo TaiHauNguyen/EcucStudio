@@ -86,6 +86,34 @@ class ImportedTest(unittest.TestCase):
         self.assertIsNotNone(ecu)
         self.assertIsNone(ecu.get("UUID"))
 
+    def test_project_system(self):
+        # a project whose SYSTEM comes from an ECU extract (/System/System): the gateway file must list its elements
+        # there; another path stops the DaVinci update ("Duplicate shortname 'System'")
+        def systems(cfg):
+            out = Base(generate(make_plan(cfg)).output)
+            for s in out.of_type("SYSTEM"):
+                self.assertIsNone(out.el(s).get("UUID"))
+                self.assertIn("/PDU/EngineData_oBody_Eth", out.refs(out.el(s), "FIBEX-ELEMENT-REF"))
+            return out.of_type("SYSTEM")
+        cfg = self.config()
+        cfg.system = "/System/System"                   # given in the ECU panel
+        self.assertEqual(systems(cfg), ["/System/System"])
+        cfg.system = "/Ext/Sys/EcuExtract"              # nested packages
+        self.assertEqual(systems(cfg), ["/Ext/Sys/EcuExtract"])
+        # read from the .dpa that lists the gateway file
+        cfg = self.config()
+        prj = os.path.join(self.tmp, "Prj")
+        os.makedirs(os.path.join(prj, "Config", "Database"))
+        cfg.output = os.path.join(prj, "Config", "Database", "Gw_Gateway.arxml")
+        with open(os.path.join(prj, "Prj.dpa"), "w", encoding="utf-8") as fh:
+            fh.write('<ProjectAssistant><Display><FileSet>'
+                     '<File Order="0" EcuInstance="GwInst" FileCategory="communication_system_extract">'
+                     '$(DpaProjectFolder)\\Config\\Database\\Gw_Gateway.arxml</File></FileSet><Merge>'
+                     '<Path Id="SYSTEM" ARPath="/System/System"/></Merge></Display></ProjectAssistant>')
+        self.assertEqual(systems(cfg), ["/System/System"])
+        os.remove(os.path.join(prj, "Prj.dpa"))         # no project: the DBC converter's SYSTEM
+        self.assertEqual(systems(cfg), ["/VehicleProject/System"])
+
     def test_regeneration_unchanged(self):
         from ecucstudio.gateway.regen import config_from_file
         cfg = self.config()

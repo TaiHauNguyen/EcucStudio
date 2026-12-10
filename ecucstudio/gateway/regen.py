@@ -222,28 +222,7 @@ def base_without_previous(cfg: GatewayConfig, base: Base) -> tuple[Base, collect
 
 
 # ---------------------------------------------------------------------------- open a generated file
-def find_project(path: str) -> str:
-    """A DaVinci project (.dpa) near *path* that lists it as an input file ('' when none)."""
-    path = os.path.abspath(path)
-    d = os.path.dirname(path)
-    path = os.path.normcase(path)
-    seen = set()
-    for _ in range(4):
-        for dpa in glob.glob(os.path.join(d, "*.dpa")) + glob.glob(os.path.join(d, "*", "*.dpa")):
-            if dpa in seen:
-                continue
-            seen.add(dpa)
-            try:
-                proj = dvproject.read(dpa)
-            except (OSError, etree.XMLSyntaxError):
-                continue
-            if any(os.path.normcase(i.path) == path for i in proj.inputs):
-                return dpa
-        parent = os.path.dirname(d)
-        if parent == d:
-            break
-        d = parent
-    return ""
+find_project = dvproject.find_project          # kept for callers of regen.find_project
 
 
 def config_from_file(path: str) -> tuple[GatewayConfig, list[str]]:

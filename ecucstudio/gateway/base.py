@@ -167,17 +167,32 @@ def new_document(path: str, ecu: str, schema: str = DEFAULT_SCHEMA, system: str 
 CONVERTER_SYSTEM = "/VehicleProject/System"
 
 
-def use_converter_system(base: "Base") -> str:
-    """Move the SYSTEM of a :func:`new_document` to where the Vector DBC converter puts it (/VehicleProject/System,
-    no CATEGORY): DaVinci merges it with the system of the project's other input files ("Duplicate shortname
-    'System'" with another path). Returns its path."""
+def use_project_system(base: "Base", path: str = "") -> str:
+    """Move the SYSTEM of a :func:`new_document` to *path* (no CATEGORY): the SYSTEM of the DaVinci project the file is
+    imported in (.dpa: <Path Id="SYSTEM">; the DBC converter writes into it too). DaVinci merges it with the system of
+    the other input files; with another path the update stops ("Duplicate shortname 'System'"). Default: where the
+    converter puts it in a project of DBC files only (/VehicleProject/System). Returns the path."""
+    parts = [x for x in (path or CONVERTER_SYSTEM).strip().split("/") if x]
+    if len(parts) < 2:
+        raise ValueError(f"SYSTEM '{path}': give the path of the DaVinci project's SYSTEM, e.g. {CONVERTER_SYSTEM}")
+    from .xmlorder import E, T, ensure
     sys_el = base.el("/System/System")
-    sys_el.getparent().getparent().find(q("SHORT-NAME")).text = CONVERTER_SYSTEM.split("/")[1]
     cat = sys_el.find(q("CATEGORY"))
     if cat is not None:
         arxml.remove_child(cat)
+    sys_el.find(q("SHORT-NAME")).text = parts[-1]
+    elements = sys_el.getparent()
+    pkg = elements.getparent()
+    pkg.find(q("SHORT-NAME")).text = parts[0]
+    if len(parts) > 2:                          # nested packages: the SYSTEM goes into the innermost one
+        pkg.remove(elements)
+        for name in parts[1:-1]:
+            sub = E("AR-PACKAGE", T("SHORT-NAME", name))
+            ensure(pkg, "AR-PACKAGES").append(sub)
+            pkg = sub
+        pkg.append(elements)
     base.reindex()
-    return CONVERTER_SYSTEM
+    return "/" + "/".join(parts)
 
 
 class Base:
