@@ -1096,7 +1096,8 @@ class Planner:
 
     def _plan_vsde(self):
         """CAN -> CAN routes between buses of DBC files imported in DaVinci go into the extension file (.vsde) of
-        the DBC converter: DaVinci routes them in PduR only, Com neither receives nor sends them."""
+        the DBC converter: DaVinci routes them in PduR only, Com neither receives nor sends them (except the source
+        signals it keeps: signal-routed ones and the ones the ECU's software reads)."""
         from . import vsde
         plan = self.plan
         if not plan.delta:
@@ -1110,14 +1111,19 @@ class Planner:
             else:
                 cr.vsde = True
                 cr.notes.append(f"PduR only, no Com ({name})")
-        # a PDU routed as a whole whose signals are also signal-routed: Com keeps those signals (SOURCE-SIGNALS)
+        # a PDU routed as a whole whose signals are also signal-routed or read by the ECU's software (app: Com RX):
+        # Com keeps those signals (SOURCE-SIGNALS), else the DBC converter drops the ECU's signals of the PDU
         keep = collections.defaultdict(set)
         for sr in plan.enabled_signal_routes:
             keep[id(sr.src)].add(sr.src_signal.name)
         for cr in plan.enabled_can_routes:
-            cr.keep_signals = sorted(keep.get(id(cr.src), ())) if cr.vsde else []
-            if cr.keep_signals:
-                cr.notes.append(f"Com still receives {', '.join(cr.keep_signals)} (signal routing)")
+            routed = set(keep.get(id(cr.src), ())) if cr.vsde else set()
+            app = set(_app_signals(cr.src)) - routed if cr.vsde and cr.src.app else set()
+            cr.keep_signals = sorted(routed | app)
+            if routed:
+                cr.notes.append(f"Com still receives {', '.join(sorted(routed))} (signal routing)")
+            if app:
+                cr.notes.append(f"Com still receives {', '.join(sorted(app))} (software of {', '.join(cr.src.app)})")
         n = sum(1 for cr in plan.enabled_can_routes if cr.vsde)
         if n:
             self.info(f"CAN -> CAN: {n} route(s) are written to {name}: add it to the input files of the DaVinci "
@@ -2368,6 +2374,15 @@ MAX_UDP_PAYLOAD = 1472              # 1500 byte MTU - IPv4 - UDP
 ETH_OVERHEAD = 14 + 20 + 8 + 4      # Ethernet header, IPv4, UDP, FCS (+ 4 with a VLAN tag)
 ETH_WIRE_EXTRA = 8 + 12             # preamble + inter frame gap
 BURST_WARN = 0.5                    # share of the collection window a CAN burst may take
+
+
+def _app_signals(r: "Route") -> list[str]:
+    """Signals of the message of *r* the ECU's node of that bus receives in the DBC (all of them when the DBC names no
+    receiver for it): the ones Com reads for the ECU's software."""
+    node = r.bus.cfg.node
+    sigs = r.message.signals or []
+    mine = [s.name for s in sigs if node and node in (s.receivers or [])]
+    return mine or [s.name for s in sigs]
 
 
 def _seconds(ms: float) -> str:

@@ -206,6 +206,21 @@ class RoutingTableTest(unittest.TestCase):
         with open(res.extension, "rb") as fh:
             self.assertEqual(fh.read(), x1)
 
+    def test_app_keeps_signals(self):
+        # the ECU's software also reads a message it routes CAN -> CAN (.vsde): Com keeps the signals its node receives
+        # (SOURCE-SIGNALS of every routing of the PDU), else the DBC converter drops them and Com receives nothing
+        cfg = self.config(self.table(ROWS[:1] + ROWS[3:5]))           # message row only, no signal routing
+        plan = make_plan(cfg)
+        self.assertEqual([cr.keep_signals for cr in plan.can_routes], [[], []])
+        cfg.buses[0].messages = {"EngineData": {"app": ["GwEcu"]}}
+        plan = make_plan(cfg)
+        self.assertEqual([cr.keep_signals for cr in plan.can_routes], [["EngMode", "EngSpeed", "EngTemp"]] * 2)
+        self.assertTrue(any("software of GwEcu" in n for n in plan.can_routes[0].notes))
+        with open(generate(plan).extension, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertEqual(text.count("<SOURCE-SIGNALS>"), 2)
+        self.assertEqual(text.count("<SYSTEM-SIGNAL-REF>EngMode</SYSTEM-SIGNAL-REF>"), 2)
+
     def test_hw_rows_and_overrides(self):
         # a row of the accelerator is not checked against the DBC files (the ECU need not receive it there)
         hw = ["8", "", "Only", "CAN_FD", "0x102", "", "", "0", "1", "", "S", "D", "", "", "", "DashInfo", "CAN_FD",

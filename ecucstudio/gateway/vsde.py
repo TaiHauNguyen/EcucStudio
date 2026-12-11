@@ -45,7 +45,9 @@ Checked with DaVinci 5.24: the converter writes an I-SIGNAL-MAPPING (ST_SigA_oMs
 of the ECU (ECU-INSTANCE-REF = the ECU, also when its nodes are named per bus), the I-SIGNAL-PORTs stay, DaVinci makes
 a ComGwMapping. The ECU must receive the source signal and send the target signal in the DBC files, else the converter
 logs "ECU X does not receive source signal ..." and skips the mapping. A PDU routed as a whole (PDUR-MESSAGE-ROUTING)
-whose signals are also signal-routed lists them in SOURCE-SIGNALS of every routing of it, so they stay in Com.
+whose signals are also signal-routed lists them in SOURCE-SIGNALS of every routing of it, so they stay in Com; so
+does one the ECU's software also reads (app: the signals its node receives). Checked with DaVinci 5.24: PduR routes
+CanIf -> CanIf (each target bus), SoAd and Com; without SOURCE-SIGNALS there is no Com RX I-PDU.
 """
 from __future__ import annotations
 
