@@ -40,8 +40,10 @@ class EcuNode:
     sockets: dict = field(default_factory=dict)
     # Com PDUs on Ethernet of DBC nodes merged into the ECU (zonal migration, gateway/ethcom.py): one dict per
     # message {"message", "direction": "TX" | "RX", "bus" (old bus whose DBC file defines it), "peers", "nodes",
-    # "note", "enabled", "channel", "peer_channels" (TX: {peer: channel id} of a peer with another channel: the HPC
-    # gets the one of the bus of the message in the old network)}; their DBC files are TopologyConfig.com_dbcs
+    # "note", "enabled", "channel" (TX: channel id of the old bus the message was sent on in the old network, one
+    # header id for every receiver; header_id.com_tx_channel)}; "peer_channels" ({peer: channel id}) is only read
+    # from network files of rule v2 (one channel is taken, with a warning); their DBC files are
+    # TopologyConfig.com_dbcs
     com: list = field(default_factory=list)
     # LIN buses of the ECU (it is their master): their frames go to / come from the HPC as Com PDUs on Ethernet
     # (gateway/lineth.py): one dict per LDF file / LIN cluster of an ARXML file {"ldf", "cluster", "name", "channel",

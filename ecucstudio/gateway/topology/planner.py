@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 
 from ..base import ANY, link_key, link_owners
 from ..config import EthPeer, GatewayConfig, HeaderSettings, SocketSide
+from ..header_id import com_tx_channel, id_problems, pick
 from ..planner import (CAN_TO_ETH, CLASH_HELP, ETH_TO_CAN, IdUser, Planner, Route, _norm_gateway_name, _valid_ip,
                        breaks_channel_rule, bus_channel, channel_choice, channel_form, channel_gaps, flag_warning,
                        flagged_ids, fmt,
@@ -116,6 +117,7 @@ class TopologyPlanner:
         self.dp = None                                      # default peer node
         self._marks = []            # routing table rows between ECUs: (ecu, row, network, status, text, route)
         self._signal_sends = []     # (ecu, CAN -> ETH route, other ECU): signal row between ECUs, message only
+        self._ambiguous = []        # receivers that could take several PDUs of the sender (pick): texts
 
     def err(self, msg):
         self.plan.errors.append(msg)
@@ -161,6 +163,7 @@ class TopologyPlanner:
                 pl.assign_header_ids()
                 pl.finish()
             self._verify_zones(second)
+            self._check_ids(second)
             self._build_links(second)
         for name, pl in second.items():
             for kind, items in (("err", pl.plan.errors), ("warn", pl.plan.warnings), ("info", pl.plan.infos)):
@@ -732,7 +735,8 @@ class TopologyPlanner:
         feed = {id(cr.dst): cr.src for cr in plan.enabled_cross}     # ETH -> CAN fed by another ECU: its route
         fed = set(feed)
         shares = self._com_shares(second)
-        users, late, fed_by = [], [], []
+        users, late, fed_by, v2 = [], [], [], []
+        external = {p.name for p in cfg.peers}
         self._follow = []                   # (Com key or route, the sender's CAN -> ETH route, sender)
         for ecu, pl in second.items():
             hcfg = pl.cfg.header
@@ -766,10 +770,10 @@ class TopologyPlanner:
                     continue
                 length, ch = parse_int(row.get("length")) or 0, bus_channel(row.get("channel"))
                 where = f"{name} Com ({row.get('bus', '')})"
-                if row.get("direction") == "TX":       # peer_channels: the channel to that peer (the HPC: the bus
-                    pch = row.get("peer_channels") or {}   # of the message in the old network)
-                    users += [IdUser((name, p), cid, msg, length, bus_channel(pch[p]) if p in pch else ch, (name, p, msg),
-                                     where) for p in peers]
+                if row.get("direction") == "TX":       # one PDU, one header id for every receiver (rule v3)
+                    tch, old = com_tx_channel(row, external)
+                    users += [IdUser((name, p), cid, msg, length, tch, (name, p, msg), where) for p in peers]
+                    v2 += [f"{name} -> {p} {msg} (channel {old[p]} -> {tch})" for p in peers if p in old]
                 elif (name, msg) in shares:         # on the gateway's Ethernet PDU: a use of that PDU
                     g = shares[(name, msg)]
                     fch, pdu = self._feeder(second, g, name, feed)   # another ECU feeds it: the PDU it sends
@@ -778,7 +782,8 @@ class TopologyPlanner:
                                         (peers[0], name, msg), where, "",
                                         f"{name}/{g.bus.name}" if g.fanout_conflict else ""))
                 else:                               # from another ECU: the PDU it sends (its route or its Com TX)
-                    pdu = self._pick(self._sent(second, peers[0], name, cid), ch, msg)[1]
+                    pdu = self._pick(self._sent(second, peers[0], name, cid), ch, msg,
+                                     f"{name} Com {msg} from {peers[0]}")[1]
                     if pdu is None:                 # from a node outside the network file (the HPC): its old bus
                         users.append(IdUser((peers[0], name), cid, msg, length, ch, (peers[0], name, msg), where))
                     else:                           # one PDU: the id of the sender's (no use of its own)
@@ -786,6 +791,17 @@ class TopologyPlanner:
                         if not isinstance(pdu, tuple):
                             self._follow.append(((peers[0], name, msg), pdu, peers[0]))
         chosen, missing = channel_choice(users)
+        if v2:
+            self.warn(f"{len(v2)} Com TX PDU(s) of the network file had another channel for some receivers "
+                      f"(\"peer_channels\", rule v2): one PDU has one header id for every receiver now, the channel "
+                      f"of the old bus the message was sent on in the old network: {', '.join(v2[:6])}"
+                      f"{' ...' if len(v2) > 6 else ''}. Generate the files of the sender and of these receivers "
+                      f"again.")
+        if self._ambiguous:
+            amb = list(dict.fromkeys(self._ambiguous))
+            self.warn(f"{len(amb)} receiver(s) could take several PDUs the sending ECU sends with that CAN id; the "
+                      f"first one is taken: {', '.join(amb[:6])}{' ...' if len(amb) > 6 else ''}. Name the source "
+                      f"of the message in the network file (eth_peer) or switch the other PDU off.")
         for r, pdu in fed_by:                # fed by another ECU's PDU: the id that ECU sends
             if ref_key(pdu) in chosen:
                 chosen[ref_key(r)] = chosen[ref_key(pdu)]
@@ -831,16 +847,21 @@ class TopologyPlanner:
             for row in rows:
                 if (row.get("direction") == "TX" and row.get("enabled") is not False and row.get("message")
                         and parse_int(row.get("can_id")) == cid and receiver in (row.get("peers") or [])):
-                    out.append((bus_channel(row.get("channel")), (sender, receiver, row["message"])))
+                    out.append((com_tx_channel(row, {p.name for p in self.cfg.peers})[0],
+                                (sender, receiver, row["message"])))
         return out
 
-    @staticmethod
-    def _pick(sent: list, channel, name: str = "") -> tuple:
-        """The PDU of *sent* with channel id *channel*, else the one of message *name*, else the first (the sender
-        sends no other); (None, None)."""
-        named = lambda x: (x[1][2] if isinstance(x[1], tuple) else x[1].message.name) == name
-        return next((x for x in sent if channel is not None and x[0] == channel),
-                    next((x for x in sent if name and named(x)), sent[0] if sent else (None, None)))
+    def _pick(self, sent: list, channel, name: str = "", who: str = "") -> tuple:
+        """The PDU of *sent* [(channel id, PDU)] a receiver takes (header_id.pick): the one of message *name*, then
+        the one with channel id *channel*, then the only one; several left: the first (warning, *who* tells the
+        receiver). (None, None) when the sender sends none."""
+        name_of = lambda pdu: pdu[2] if isinstance(pdu, tuple) else pdu.message.name
+        i, ambiguous = pick([(c, name_of(pdu)) for c, pdu in sent], channel, name)
+        if i is None:
+            return None, None
+        if ambiguous and who:
+            self._ambiguous.append(f"{who} ({', '.join(_pdu_text(pdu) for _c, pdu in sent)})")
+        return sent[i]
 
     def _feeder(self, second: dict, r: Route, ecu: str, feed: dict) -> tuple:
         """(channel id, PDU) that ETH -> CAN route *r* of *ecu* receives when an ECU of the network file sends it: the
@@ -850,7 +871,7 @@ class TopologyPlanner:
             src = feed[id(r)]
             return bus_channel(src.bus.cfg.channel_id), src
         return self._pick(self._sent(second, r.peers[0], ecu, r.message.can_id), bus_channel(r.bus.cfg.channel_id),
-                          r.message.name)
+                          r.message.name, f"{ecu}/{r.key} from {r.peers[0]}")
 
     def _com_message(self, bus: str, name: str):
         """The message *name* of the old DBC file of bus *bus* (TopologyConfig.com_dbcs), or None."""
@@ -908,7 +929,7 @@ class TopologyPlanner:
                 row_ch = bus_channel(row.get("channel"))
                 sent = self._sent(second, peers[0], node.name, cid)
                 if sent:                    # an ECU of the network sends it: one PDU per PDU it sends
-                    pdu = self._pick(sent, row_ch, msg)[1]
+                    pdu = self._pick(sent, row_ch, msg, f"{node.name} Com {msg} from {peers[0]}")[1]
                     g = next((r for r in cands if _same(self._feeder(second, r, node.name, feed)[1], pdu)), None)
                     why = f"{peers[0]} sends it on another Ethernet PDU ({_pdu_text(pdu)})"
                 chan = lambda ch: ch if ch is not None and cid <= 0xFFFF else None     # the channel of the id
@@ -1114,6 +1135,40 @@ class TopologyPlanner:
         if n and not (fixed or dup or unsent or untaken):
             self.info(f"Zone -> zone check: {n} PDU(s) between the ECUs of the network file: header ids match, no id "
                       f"twice in one direction, every PDU sent is taken.")
+
+    def _check_ids(self, second: dict):
+        """Invariant R-HID-10 (header_id.id_problems) on the ids the rule gives: what an ECU sends (CAN -> ETH, Com
+        TX) and what a node outside the network file (the HPC) sends it (ETH -> CAN, Com RX) carries the CAN id of
+        its message in the 2 low bytes. A receiver of another ECU takes the sender's id (zone -> zone check). Ids set
+        by the user or kept from the lock / previous file are not checked."""
+        cfg, entries = self.cfg, []
+        pinned = ("set by user", "kept (lock file)", "kept from the previous file")
+        for ecu, pl in second.items():
+            for r in pl.plan.enabled_routes:
+                if r.header_id < 0 or r.header_clash or r.fanout_of is not None:
+                    continue
+                if r.direction == ETH_TO_CAN and (not r.peers or cfg.ecu(r.peers[0]) is not None):
+                    continue                        # from another ECU of the network file: the sender's id
+                entries.append((f"{ecu}/{r.key}", r.header_id, r.message.can_id, r.header_note in pinned))
+        for name, rows in self._all_com():
+            for row in rows:
+                cid, msg = parse_int(row.get("can_id")), row.get("message", "")
+                peers = [p for p in row.get("peers") or [] if p and p != name]
+                if row.get("enabled") is False or cid is None or not msg or not peers:
+                    continue
+                if row.get("direction") == "TX":
+                    keys = [(name, p, msg) for p in peers]
+                elif cfg.ecu(peers[0]) is None:
+                    keys = [(peers[0], name, msg)]
+                else:
+                    continue
+                for k in keys:
+                    if k in self.plan.com_ids:
+                        entries.append((f"{k[0]} -> {k[1]} Com {msg}", self.plan.com_ids[k][0], cid, False))
+        bad = id_problems(entries)
+        if bad:
+            self.err(f"Header id check (R-HID-10): {len(bad)} header id(s) do not carry the CAN id of their message "
+                     f"in the 2 low bytes: {', '.join(bad[:6])}{' ...' if len(bad) > 6 else ''}.")
 
     # ------------------------------------------------------------------ contract
     def _build_links(self, second: dict):

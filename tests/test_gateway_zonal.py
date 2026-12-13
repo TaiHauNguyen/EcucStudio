@@ -197,6 +197,29 @@ class ZonalTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "network_message_paths.html")))
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "network.lock.json")))
 
+    def test_two_com_tx_with_one_can_id_from_two_old_buses(self):
+        """Header id rule v3: ZoneB's merged software sends two messages with one CAN id to ZoneA, its own message
+        (sent on old bus channel 1) and one the old gateway built from its signals (sent on old bus channel 4): two
+        header ids, each receiver takes the PDU of its message. With one channel for both (the old bus of the sending
+        node for both): one header id twice on the link, an error."""
+        self.cfg.ecus[0].gateway.buses[0].channel_id = 1
+        self.cfg.ecus[0].gateway.buses[1].channel_id = 2
+        self.cfg.ecus[1].gateway.buses[0].channel_id = 3
+        tx = lambda m, ch, n: {"message": m, "direction": "TX", "bus": "OldX", "can_id": "0x340", "length": n,
+                               "channel": ch, "peers": ["ZoneA"]}
+        rx = lambda m, ch, n: {"message": m, "direction": "RX", "bus": "OldX", "can_id": "0x340", "length": n,
+                               "channel": ch, "peers": ["ZoneB"]}
+        self.cfg.ecus[1].com = [tx("LampSts", 1, 16), tx("LampAux", 4, 8)]
+        self.cfg.ecus[0].com = [rx("LampAux", 4, 8), rx("LampSts", 1, 16)]
+        tplan = make_topology_plan(self.cfg)
+        self.assertEqual(tplan.errors, [])
+        self.assertEqual(tplan.com_ids[("ZoneB", "ZoneA", "LampSts")][0], 0x00010340)
+        self.assertEqual(tplan.com_ids[("ZoneB", "ZoneA", "LampAux")][0], 0x00040340)
+        self.assertFalse(any("could take several PDUs" in w for w in tplan.warnings), tplan.warnings)
+        self.cfg.ecus[1].com[1]["channel"] = 1
+        tplan = make_topology_plan(self.cfg)
+        self.assertTrue(any("0x00010340" in e and "two PDUs" in e for e in tplan.errors), tplan.errors)
+
     def test_same_can_id_on_one_link_gets_the_channel_id(self):
         """The user's rule: every CAN PDU on Ethernet whose CAN bus has a channel id gets header id <channel id (1 byte)>
         <CAN id (2 bytes)>, also a CAN id that is once in the network and a message row of the routing table (ECU ->
@@ -243,14 +266,14 @@ class ZonalTest(unittest.TestCase):
         self.assertEqual(tplan.com_ids[("ZoneB", "ZoneA", "Door2")][0], 0x00090200)   # the Com PDU
         self.assertIs(tplan.com_shared[("ZoneA", "Door")], a["BusA/Door", "ETH->CAN"])
         self.assertEqual(tplan.com_ids[("ZoneB", "ZoneA", "Door")][0], 0x00030200)    # on that PDU: its id
-        # the copy of channel 9: the other PDU ZoneB sends with 0x200 (its Com Door2), not the gateway's
+        # rule v3: the receiver takes the PDU of its message (Door), whatever the channel of its copy: not the other
+        # PDU ZoneB sends with 0x200 and the channel 9 of the copy (its Com Door2, another message)
         zone_a.com[0]["channel"] = 9
         tp1 = make_topology_plan(self.cfg)
-        self.assertNotIn(("ZoneA", "Door"), tp1.com_shared)
-        self.assertEqual(tp1.com_notes[("ZoneA", "Door")], "a PDU of its own, not the one of BusA/Door: ZoneB sends "
-                                                           "it on another Ethernet PDU (Com TX Door2)")
-        self.assertEqual(tp1.com_ids[("ZoneB", "ZoneA", "Door")][0], 0x00090200)
-        zone_a.com[0]["channel"] = 1        # ZoneB sends no copy of channel 1: the first PDU it sends (BusC/Door)
+        self.assertIs(tp1.com_shared[("ZoneA", "Door")], self.routes(tp1, "ZoneA")["BusA/Door", "ETH->CAN"])
+        self.assertEqual(tp1.com_ids[("ZoneB", "ZoneA", "Door")][0], 0x00030200)
+        self.assertFalse(any("could take several PDUs" in w for w in tp1.warnings), tp1.warnings)
+        zone_a.com[0]["channel"] = 1        # ZoneB sends no copy of channel 1: the PDU of Door (BusC/Door)
         self.assertEqual(make_topology_plan(self.cfg).com_shared[("ZoneA", "Door")].key, "BusA/Door")
         zone_a.com[0]["channel"] = 3
         self.assertEqual(a["BusA/Wheel", "CAN->ETH"].header_id, 0x00010101)           # message row: the source bus

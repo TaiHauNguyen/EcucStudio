@@ -81,6 +81,8 @@ class Frame:
     notes: list[str] = field(default_factory=list)
     eth_from_nodes: list[str] = field(default_factory=list)   # merged nodes of eth_from that send it
     eth_from_notes: list[str] = field(default_factory=list)   # about the Com TX at eth_from (built message ...)
+    eth_from_origin: str = ""       # old bus the message itself was sent on in the old network (header id of the Com
+                                    # TX at eth_from): the bus of the original for a copy, its own for a built message
     eth_to_nodes: dict = field(default_factory=dict)           # zonal ECU of eth_to -> its merged receivers
     # where a message the zonal ECU receives goes (from the new paths): it is sent on Ethernet only when an Ethernet
     # node needs it; what only the ECU's own software or its other CAN buses use stays in the ECU
@@ -135,7 +137,8 @@ class EthCom:
     peers: list[str] = field(default_factory=list)       # TX: receiving Ethernet nodes; RX: the sending one
     nodes: list[str] = field(default_factory=list)       # merged nodes that send / receive it
     notes: list[str] = field(default_factory=list)
-    peer_bus: dict = field(default_factory=dict)         # peer -> old bus of the message on the way to it
+    origin_bus: str = ""            # TX: old bus the message itself was sent on in the old network (the channel of
+                                    # the header id, one for every receiver)
 
     @property
     def direction(self) -> str:
@@ -327,6 +330,9 @@ def build(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe) -> Genera
                     for n in f.origin_nodes:
                         if n not in fr.eth_from_nodes:
                             fr.eth_from_nodes.append(n)
+                    # a copy: the bus the merged node sent the original on; built by the old gateway: its own bus
+                    fr.eth_from_origin = fr.eth_from_origin or (f.origin_bus if fr.name == f.message else
+                                                                fr.source_bus)
                     if fr.name != f.message:
                         t = (f"built by the old gateway from signals of {f.message}: the software of "
                              f"{who} has to write its signals")
@@ -489,7 +495,7 @@ def _eth_com(g: Generation, plan, roles, zb, msg):
     paths, defined by the frame of the bus the message starts on."""
     found: dict[tuple, EthCom] = {}
 
-    def add(ecu, action, name, id_text, old_bus, peer, nodes=(), notes=()):
+    def add(ecu, action, name, id_text, old_bus, peer, nodes=(), notes=(), origin=""):
         if roles.get(ecu) != ZONAL or not peer or peer == ecu:
             return
         k = (ecu, action, name)
@@ -497,6 +503,13 @@ def _eth_com(g: Generation, plan, roles, zb, msg):
         if e is None:
             m = msg(old_bus, name)
             e = found[k] = EthCom(ecu, action, name, id_text, old_bus, m.length if m is not None else 0)
+        if action == tobe.A_TX_ETH and origin:
+            if e.origin_bus and e.origin_bus != origin:
+                w = (f"{ecu}: the software sends {name} as the message of {e.origin_bus} and of {origin} in the old "
+                     f"network: the header id has the channel of {e.origin_bus}")
+                if w not in g.warnings:
+                    g.warnings.append(w)
+            e.origin_bus = e.origin_bus or origin
         elif e.can_id != id_text:
             w = (f"{ecu}: {name} is {e.can_id} on {e.old_bus} and {id_text} on {old_bus}: the Com PDU on Ethernet is "
                  f"the one of {e.old_bus}")
@@ -509,7 +522,6 @@ def _eth_com(g: Generation, plan, roles, zb, msg):
             return
         if peer not in e.peers:
             e.peers.append(peer)
-        e.peer_bus.setdefault(peer, old_bus)
         for n in nodes:
             if n and n not in e.nodes:
                 e.nodes.append(n)
@@ -523,7 +535,7 @@ def _eth_com(g: Generation, plan, roles, zb, msg):
             if z in fr.senders:
                 if fr.eth_from and not fr.com and not fr.later:
                     add(fr.eth_from, tobe.A_TX_ETH, fr.name, fr.id_text, fr.source_bus, z, fr.eth_from_nodes,
-                        fr.eth_from_notes)
+                        fr.eth_from_notes, fr.eth_from_origin or fr.source_bus)
             else:
                 for y in fr.eth_to:
                     add(y, tobe.A_RX_ETH, fr.name, fr.id_text, fr.source_bus, z, fr.eth_to_nodes.get(y, ()))
@@ -532,7 +544,8 @@ def _eth_com(g: Generation, plan, roles, zb, msg):
             continue
         f, src, dst = x.flow, x.src, x.dst
         if src.kind == tobe.MERGED and (dst.kind == tobe.MERGED or dst.bus not in zb):
-            add(src.ecu, tobe.A_TX_ETH, f.message, f.id_text, f.origin_bus, dst.ecu, f.origin_nodes)
+            add(src.ecu, tobe.A_TX_ETH, f.message, f.id_text, f.origin_bus, dst.ecu, f.origin_nodes,
+                origin=f.origin_bus)
         if dst.kind == tobe.MERGED and (src.kind == tobe.MERGED or src.bus not in zb):
             add(dst.ecu, tobe.A_RX_ETH, f.message, f.id_text, f.origin_bus, src.ecu, [x.leg.node])
     g.eth_com = sorted(found.values(), key=lambda e: (e.ecu, e.action, e.message))
@@ -856,17 +869,13 @@ def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None, 
         node = t.ecu(e.ecu)
         if node is not None:
             row = e.row()
-            ch = cfg.old_channel(e.old_bus, g.old_buses, channels)
+            # header id rule v3 (gateway/header_id.py): Com RX the channel of its old bus; Com TX one PDU, one header
+            # id for every receiver (the HPC and other zonal ECUs): the channel of the old bus the message itself was
+            # sent on in the old network - the Com PDU may be the copy of another bus, which another zonal ECU needs
+            old = (e.origin_bus or e.old_bus) if e.direction == "TX" else e.old_bus
+            ch = cfg.old_channel(old, g.old_buses, channels)
             if ch is not None:
                 row["channel"] = ch
-            # the user's rule: what a zonal ECU's software sends the HPC has the channel of the bus the message was on
-            # in the old network (the Com PDU may be the copy of another bus, which another zonal ECU needs)
-            hpc = cfg.hpc()
-            old = e.peer_bus.get(hpc, e.old_bus) if e.direction == "TX" and hpc in e.peers else e.old_bus
-            if old != e.old_bus:
-                hch = cfg.old_channel(old, g.old_buses, channels)
-                if hch is not None and hch != ch:
-                    row["peer_channels"] = {hpc: hch}
             node.com.append(row)
     if g.eth_com:
         t.com_dbcs = list(cfg.dbc_paths())

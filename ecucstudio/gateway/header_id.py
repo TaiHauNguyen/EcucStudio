@@ -1,4 +1,4 @@
-"""SoAd header ids of the PDUs on Ethernet: one place for the rule (R-HID).
+"""SoAd header ids of the PDUs on Ethernet: one place for the rule (R-HID, network migration rules v3).
 
 Format (R-HID-01): 32 bit ``TT CC IIII`` = ``(type << 24) | (channel << 16) | id``: type 0x00 CAN, 0x01 LIN; channel the
 CAN channel id of the bus B (1..255) or the LIN channel of the ECU; id the CAN id (11 bit, or a 29-bit id up to
@@ -8,13 +8,15 @@ CAN id (zero padded to 32 bit).
 Bus B (R-HID-02) is always on the side of the zonal ECU:
 
 * CAN -> ETH of an ECU: the CAN bus the frame comes from;
-* Com TX of the software of a merged node (gateway/ethcom.py): the "channel" of the Com row of the network file;
-  "peer_channels" gives a receiver another one (the HPC: the bus of the message in the old network);
-* ETH -> CAN / Com RX from a node outside the network file (the HPC): the bus it goes to / the old bus of the Com row;
-* what another ECU of the network file sends: the receiver takes the sender's PDU and its header id (R-HID-05).
+* Com TX of the software of a merged node (gateway/ethcom.py): the old bus the message itself was sent on in the old
+  network, for every receiver (a copy of the node's own message: the bus the node sent the original on; a message the
+  old gateway built from signals: the bus the gateway sent it on) - one PDU, one header id (com_tx_channel);
+* ETH -> CAN / Com RX from a node outside the network file (the HPC): the bus it goes to / the old bus of the Com row
+  (rule v2 until the ETH RX groups of the migration rules, R-ERX, are made);
+* what another ECU of the network file sends: the receiver takes the sender's PDU and its header id (R-HID-05, pick).
 
-The planners give every PDU its bus B; this module turns it into the header id and tells how ids kept from the lock /
-previous file change. Only header ids set by the user are kept as they are.
+The planners give every PDU its bus B; this module turns it into the header id, tells how ids kept from the lock /
+previous file change, and checks the result (R-HID-10). Only header ids set by the user are kept as they are.
 """
 from __future__ import annotations
 
@@ -203,3 +205,53 @@ def old_flag(hid: int, base_id: int, hcfg) -> bool:
     low = (1 << hcfg.flag_shift) - 1
     return hid != base_id and (hid & low) == (base_id & low)
 
+
+# ---------------------------------------------------------------------------- rule v3
+def com_tx_channel(row: dict, external=()) -> tuple[int | None, dict]:
+    """Channel of the header id of a Com TX row of the network file (EcuNode.com) and the channels a file of rule v2
+    gave some receivers instead: (channel, {receiver: channel of rule v2}).
+
+    Rule v3 (R-HID-02): one PDU, one header id for every receiver, with the channel of the old
+    bus the message itself was sent on in the old network ("channel" of the row). A file of rule v2 has
+    "peer_channels" ({receiver: channel}): the HPC got that channel, the other receivers the one of the copy they need
+    ("channel"); the HPC's value is the one of rule v3. Several different values (edited by hand): the one of a
+    receiver in *external* (the nodes outside the network file), else of the first receiver by name."""
+    ch = bus_channel(row.get("channel"))
+    pch = {p: bus_channel(v) for p, v in (row.get("peer_channels") or {}).items() if bus_channel(v) is not None}
+    if not pch:
+        return ch, {}
+    first = sorted(pch, key=lambda p: (p not in external, p))[0]
+    new = pch[first]
+    old = {p: pch.get(p, ch) for p in row.get("peers") or [] if p}
+    return new, {p: c for p, c in old.items() if c != new}
+
+
+def pick(cands: list, channel, name: str = "") -> tuple[int | None, bool]:
+    """Which of the PDUs another ECU sends a receiver takes (R-HID-05): *cands* [(channel id or None, message name)]
+    of the sender's PDUs with the receiver's CAN id. The one of the receiver's message *name* first, then among those
+    (or all, when no PDU has that name) the one with the receiver's *channel*, then the only one. Returns (index or
+    None, ambiguous): ambiguous = several PDUs left, the first of them is taken (the caller warns)."""
+    if not cands:
+        return None, False
+    named = [i for i, c in enumerate(cands) if name and c[1] == name]
+    pool = named or list(range(len(cands)))
+    if len(pool) == 1:
+        return pool[0], False
+    same = [i for i in pool if channel is not None and cands[i][0] == channel]
+    if len(same) == 1:
+        return same[0], False
+    return (same or pool)[0], True
+
+
+def id_problems(entries) -> list[str]:
+    """Invariant R-HID-10 (the part that holds for every header id the rule gives): the 2 low bytes are the CAN id of
+    the message (channel form, plain CAN id, collision flag and bit 31 keep them). *entries* (text, header id, CAN id,
+    set by the user); a header id the user set is not checked. Returns the texts of the ids that break it (an error:
+    a receiver took the PDU of another message)."""
+    out = []
+    for what, hid, can_id, user in entries:
+        if user or hid is None or hid < 0 or can_id is None:
+            continue
+        if (hid & 0xFFFF) != (can_id & 0xFFFF):
+            out.append(f"{what} 0x{hid:08X} (CAN id 0x{can_id:X})")
+    return out
