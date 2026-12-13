@@ -31,15 +31,14 @@ import re
 from dataclasses import dataclass, field
 
 from . import ldfread, linarxml
-
-TYPE_LIN = 0x01
+from .header_id import TYPE_LIN, lin_header_id  # noqa: F401 (TYPE_LIN: lineth.TYPE_LIN)
 TX, RX = "TX", "RX"
 SUFFIX = "_Eth"
 
 
 def header_id(channel: int | None, frame_id: int) -> int:
-    """<type LIN> <channel id> <frame id (2 bytes)>."""
-    return (TYPE_LIN << 24) | ((int(channel or 0) & 0xFF) << 16) | (int(frame_id) & 0xFFFF)
+    """<type LIN> <channel id> <frame id (2 bytes)> (header_id.lin_header_id)."""
+    return lin_header_id(channel, frame_id)
 
 
 @dataclass
