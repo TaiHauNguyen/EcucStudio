@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 
 from ..base import ANY, link_key, link_owners
 from ..config import EthPeer, GatewayConfig, HeaderSettings, SocketSide
-from ..header_id import com_tx_channel, id_problems, pick
+from ..header_id import com_tx_channel, id_problems, pick, route_channel
 from ..planner import (CAN_TO_ETH, CLASH_HELP, ETH_TO_CAN, IdUser, Planner, Route, _norm_gateway_name, _valid_ip,
                        breaks_channel_rule, bus_channel, channel_choice, channel_form, channel_gaps, flag_warning,
                        flagged_ids, fmt,
@@ -743,7 +743,7 @@ class TopologyPlanner:
             for r in pl.plan.enabled_routes:
                 if r.fanout_of is not None or not any((r.direction, p) in pl.plan.sides for p in r.peers):
                     continue
-                u = lambda link, ch=r.bus.cfg.channel_id: IdUser(
+                u = lambda link, ch=route_channel(r): IdUser(
                                         link, header_base_id(r.message, hcfg), r.message.name, r.length,
                                         ch, r, f"{ecu}/{r.bus.name}",
                                         f"{ecu}/{r.bus.name}" if r.direction == CAN_TO_ETH else "",
@@ -839,7 +839,7 @@ class TopologyPlanner:
         out = []
         pl = second.get(sender)
         if pl is not None:
-            out += [(bus_channel(x.bus.cfg.channel_id), x) for x in pl.plan.enabled_routes
+            out += [(route_channel(x), x) for x in pl.plan.enabled_routes
                     if x.direction == CAN_TO_ETH and receiver in x.peers and x.message.can_id == cid]
         for name, rows in self._all_com():
             if name != sender:
@@ -869,7 +869,7 @@ class TopologyPlanner:
         (None, None) for another node."""
         if id(r) in feed:
             src = feed[id(r)]
-            return bus_channel(src.bus.cfg.channel_id), src
+            return route_channel(src), src
         return self._pick(self._sent(second, r.peers[0], ecu, r.message.can_id), bus_channel(r.bus.cfg.channel_id),
                           r.message.name, f"{ecu}/{r.key} from {r.peers[0]}")
 

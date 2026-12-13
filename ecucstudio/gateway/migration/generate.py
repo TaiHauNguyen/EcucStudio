@@ -821,13 +821,74 @@ def write_table(g: Generation, path: str) -> str:
 
 
 # ---------------------------------------------------------------------------- network file of the main window
+def _com_old_bus(e: EthCom) -> str:
+    """The old bus whose channel id a Com PDU on Ethernet has (header id rule v3, gateway/header_id.py): Com RX its
+    old bus; Com TX one PDU, one header id for every receiver (the HPC and other zonal ECUs): the old bus the message
+    itself was sent on in the old network - the Com PDU may be the copy of another bus, which another zonal ECU
+    needs."""
+    return (e.origin_bus or e.old_bus) if e.direction == "TX" else e.old_bus
+
+
+def source_channels(cfg: MigrationConfig, g: Generation, channels: dict | None = None) -> tuple[dict, dict]:
+    """Header ids of what a zonal ECU sends on Ethernet from a CAN bus not made from an old bus (a bus of the zonal
+    network only): the channel id of the old bus the message was sent on in the old network (rule v3), not the one
+    of the new bus. Returns ({(bus, message): channel id}, {old bus without channel id: [what needs it]})."""
+    out, missing = {}, collections.defaultdict(list)
+    for b in g.buses:
+        if b.old in g.old_buses:
+            continue
+        for fr in g.frames.get(b.name, {}).values():
+            if b.ecu in fr.senders or not (fr.eth_to or fr.eth_need):
+                continue
+            ch = cfg.old_channel(fr.source_bus, g.old_buses, channels)
+            if ch is None:
+                missing[fr.source_bus].append(f"{fr.name} from {b.name}")
+            else:
+                out[(b.name, fr.name)] = ch
+    return out, missing
+
+
+def channel_problems(cfg: MigrationConfig, g: Generation, channels: dict | None = None) -> list[str]:
+    """The channel ids the header ids need (rule R-HID-07, REQ-MIG-ZN-11 / ZN-12), from the migration file: every CAN
+    bus of a zonal ECU and every old bus a header id has the channel of have one, one per bus of the network."""
+    out = []
+    no_ch = [b.name for b in g.buses if cfg.channel_of(b, channels) is None]
+    if no_ch:
+        out.append(f"CAN bus(es) of the zonal ECUs without channel id: {', '.join(no_ch)}: every CAN PDU on Ethernet "
+                   f"has the header id <channel id><CAN id>; set it in 2 Zonal network (column Channel id, or Ctrl+V "
+                   f"a table 'CAN bus <tab> id')")
+    _ch, need = source_channels(cfg, g, channels)
+    for e in g.eth_com:
+        old = _com_old_bus(e)
+        if old and cfg.old_channel(old, g.old_buses, channels) is None:
+            need[old].append(f"Com {e.direction} {e.message} at {e.ecu}")
+    for old in list(need):                      # the bus made from it is in the text above
+        if getattr(cfg.made_from(old, g.old_buses), "name", None) in no_ch:
+            del need[old]
+    if need:
+        texts = [f"{o} ({', '.join(ws[:3])}{' ...' if len(ws) > 3 else ''})" for o, ws in sorted(need.items())]
+        out.append(f"Old CAN bus(es) without channel id: {'; '.join(texts)}: these header ids have the channel id of "
+                   f"the old bus the message was sent on in the old network; set it in 2 Zonal network (the bus made "
+                   f"from the old bus, or the gray row of an old bus without new bus)")
+    by_ch = collections.defaultdict(list)
+    for name, ch in cfg.channel_table(g.old_buses, channels).items():
+        if ch is not None:
+            by_ch[ch].append(name)
+    for ch, names in sorted(by_ch.items()):
+        if len(names) > 1:
+            out.append(f"CAN channel id 0x{ch:02X} is used by {', '.join(names)}: one channel id per bus of the "
+                       f"network (else header ids <channel id><CAN id> can clash); change one in 2 Zonal network")
+    return out
+
+
 def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None, channels: dict | None = None):
-    """TopologyConfig of the CAN Gateway main window for the new network (not saved). *channels*: the channel ids the
-    user gave bus names before (default: user settings)."""
+    """TopologyConfig of the CAN Gateway main window for the new network (not saved). The channel ids come from the
+    migration file; *channels* (bus name -> id) gives the buses without one (default: none, REQ-MIG-ZN-12)."""
     from .. import nodes as node_table
     from .. import zonal as zmodel
     table = list(eth_nodes) if eth_nodes is not None else node_table.load()
-    channels = channels if channels is not None else node_table.load_channels()
+    channels = channels or {}
+    src_ch, _missing = source_channels(cfg, g, channels)
     rows = []
     for e in cfg.ethernet:
         known = node_table.find(table, e.name)
@@ -845,6 +906,9 @@ def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None, 
         for fr in g.frames[b.name].values():
             if b.ecu not in fr.senders:
                 o = {"app": list(fr.app_rx)} if fr.app_rx else {}
+                ch = src_ch.get((b.name, fr.name))  # a bus not made from an old bus: the channel of the old bus
+                if ch is not None and ch != bi.channel_id:
+                    o["channel"] = ch
                 # the HPC also gets what goes to another zonal ECU, unless the BSW IO list of its software leaves it
                 to_hpc = bool(cfg.hpc()) and (not g.hpc_used_only or cfg.hpc() in fr.eth_need)
                 if fr.eth_to:
@@ -869,11 +933,7 @@ def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None, 
         node = t.ecu(e.ecu)
         if node is not None:
             row = e.row()
-            # header id rule v3 (gateway/header_id.py): Com RX the channel of its old bus; Com TX one PDU, one header
-            # id for every receiver (the HPC and other zonal ECUs): the channel of the old bus the message itself was
-            # sent on in the old network - the Com PDU may be the copy of another bus, which another zonal ECU needs
-            old = (e.origin_bus or e.old_bus) if e.direction == "TX" else e.old_bus
-            ch = cfg.old_channel(old, g.old_buses, channels)
+            ch = cfg.old_channel(_com_old_bus(e), g.old_buses, channels)
             if ch is not None:
                 row["channel"] = ch
             node.com.append(row)
@@ -888,9 +948,13 @@ def network(cfg: MigrationConfig, g: Generation, eth_nodes: list | None = None, 
 def generate(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, folder: str = "",
              eth_nodes: list | None = None, force: bool = False, channels: dict | None = None) -> Generation:
     """Build the new network and write its files into *folder* (default: <migration file>_zonal). With problems in
-    the new paths nothing is written unless *force*."""
+    the new paths or a channel id missing / twice nothing is written unless *force*. The channel ids are the ones of
+    the migration file; *channels* (bus name -> id) gives the buses without one (default: none, REQ-MIG-ZN-12)."""
     g = build(cfg, rep, plan)
     g.folder = os.path.abspath(folder or default_folder(cfg))
+    channels = channels or {}
+    if g.buses:
+        g.problems += channel_problems(cfg, g, channels)
     if g.problems and not force:
         return g
     inputs = {os.path.normcase(os.path.abspath(p)) for p in cfg.dbc_paths() + [cfg.table_path()] if p}
@@ -919,19 +983,6 @@ def generate(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, folder
         return g
     write_table(g, g.table_path)
     t = network(cfg, g, eth_nodes, channels)
-    by_ch = collections.defaultdict(list)
-    for e in t.ecus:
-        for b in e.gateway.buses:
-            if b.channel_id is not None:
-                by_ch[b.channel_id].append(b.table_network or os.path.basename(b.dbc))
-    for ch, names in sorted(by_ch.items()):
-        if len(names) > 1:
-            g.warnings.append(f"CAN channel id {ch} is used by {', '.join(names)}: header ids <channel id><CAN id> "
-                              f"can clash; give each bus its own channel id (2 Zonal network)")
-    no_ch = [b.table_network or os.path.basename(b.dbc) for e in t.ecus for b in e.gateway.buses if b.channel_id is None]
-    if no_ch:
-        g.warnings.append(f"CAN bus(es) without channel id: {', '.join(no_ch)}: their PDUs on Ethernet keep the CAN id as "
-                          f"header id (the others: <channel id><CAN id>); set the channel id in 2 Zonal network")
     g.network_path = os.path.join(g.folder, NETWORK_NAME)
     if keep_user_settings(t, g.network_path):
         g.infos.append(f"{NETWORK_NAME} existed: the settings made in the CAN Gateway window are kept")
@@ -960,9 +1011,8 @@ def generate(cfg: MigrationConfig, rep: asis.FlowReport, plan: tobe.ToBe, folder
     from .report import write_generation
     g.report_path = write_generation(g, os.path.join(g.folder, REPORT_NAME))
     from . import diagram
-    from .. import nodes as node_table
     try:                                        # a picture of the new network (tab 4 of the window)
-        pic = diagram.picture(cfg, rep, plan, t, channels if channels is not None else node_table.load_channels())
+        pic = diagram.picture(cfg, rep, plan, t, channels)
         g.diagram_path = diagram.write_svg(pic, os.path.join(g.folder, DIAGRAM_NAME))
     except Exception as exc:                    # noqa: BLE001 - the other files are written
         g.warnings.append(f"{DIAGRAM_NAME} not written: {exc}")

@@ -38,6 +38,7 @@ from .config import BUS, HPC, IGNORE, MERGE, SPEEDS, ZONAL, MigrationConfig, spe
 TITLE = "Zonal Migration"
 SETTINGS_KEY = "migration_file"
 GRAY, RED, BLUE, ORANGE = "#888888", "#c62828", "#1f5fa8", "#a15c00"
+OLD_ONLY = "oldbus"                 # tag of a row of the CAN buses: an old bus without new bus (only its channel id)
 _HINT_BG = "#e8f0fb"
 SHOW = ("All messages", "Routed by the gateway", "Only on their bus", "From the gateway itself",
         "From LIN / Ethernet (no DBC)", "With a problem")
@@ -67,6 +68,13 @@ def _sash_when_shown(pw, frac: float, least: int = 0):
             done.append(1)
             pw.after_idle(place)
     pw.bind("<Configure>", configured, add="+")
+
+
+def _channel_text(in_file, shown) -> str:
+    """Cell of the column Channel id: the migration file's id, else the one the user settings suggest."""
+    if shown is None:
+        return "-"
+    return f"0x{shown:02X}" if in_file is not None else f"0x{shown:02X} (suggested)"
 
 
 def _autofit(tv, cap: int = 900):
@@ -362,8 +370,11 @@ class MigrationWindow:
                            "each bus its zonal ECU (or the HPC). Add… a bus that does not exist yet (an old bus "
                            "split in two). Double-click the other columns: rename, old bus, CAN FD, channel id "
                            "(0x01..0xFF: header id 0x00 <channel id> <CAN id> of every CAN PDU of the bus on "
-                           "Ethernet). Ctrl+V: paste a table 'CAN bus <tab> id' (Excel); "
-                           "the channel ids are remembered per bus name for the next files.",
+                           "Ethernet; one per bus, kept in the migration file). Gray rows: old buses without a new "
+                           "bus - only their channel id (header ids of what was sent on them in the old network). "
+                           "Ctrl+V: paste a table 'CAN bus <tab> id' (Excel); the channel ids are remembered per bus "
+                           "name and suggested for the next files ('suggested': not in the file yet, written into it "
+                           "by Generate files…).",
                   foreground=GRAY, wraplength=500).pack(fill="x", pady=(4, 2))
         f, self.can_tv = _table(cf, (("bus", "CAN bus", 120, False), ("ecu", "Ethernet node", 100, False),
                                     ("old", "Made from old bus", 115, False), ("fd", "CAN FD", 75, False),
@@ -373,6 +384,7 @@ class MigrationWindow:
         self.can_tv.bind("<Control-v>", self._paste_channels)
         self.can_tv.bind("<Control-V>", self._paste_channels)
         self.can_tv.tag_configure("bad", foreground=RED)
+        self.can_tv.tag_configure(OLD_ONLY, foreground=GRAY)
 
         right = ttk.Frame(pw)
         pw.add(right, weight=3)
@@ -891,7 +903,8 @@ class MigrationWindow:
     def remove_bus(self):
         olds = self._olds()
         for i in self.can_tv.selection():
-            self.cfg.remove_bus(self.can_tv.set(i, "bus"), olds)
+            if OLD_ONLY not in self.can_tv.item(i, "tags"):
+                self.cfg.remove_bus(self.can_tv.set(i, "bus"), olds)
         self.zonal_changed()
 
     def _can_double(self, event):
@@ -901,6 +914,9 @@ class MigrationWindow:
         olds = self._olds()
         name = self.can_tv.set(item, "bus")
         col = self.can_tv.identify_column(event.x)
+        if OLD_ONLY in self.can_tv.item(item, "tags"):
+            self._old_double(item, name, col, olds)
+            return
 
         def setter(fn):
             def done(v):
@@ -946,6 +962,27 @@ class MigrationWindow:
                     self.zonal_changed()
             _edit_cell(self.can_tv, item, "#1", name, renamed)
 
+    def _old_double(self, item, name: str, col: str, olds):
+        """A gray row (an old bus without new bus): only its channel id can be set."""
+        if col != "#5":
+            self.log(f"{name} is an old bus without a new bus: only its channel id is used (header ids of what was "
+                     f"sent on it in the old network). Add… a bus made from it to have it again.", "info")
+            return
+
+        def channel(text):
+            v = eth_nodes.parse_channel(text)
+            if text.strip() and v is None:
+                self.log(f"Channel id of {name}: 0x01..0xFF (or 1..255; empty = none)", "warning")
+                return
+            self.cfg.set_old_channel(name, v)
+            try:
+                eth_nodes.remember_channel(name, v, _settings())
+            except Exception:       # no settings: kept in the migration file only
+                pass
+            self.zonal_changed()
+        cur = self.cfg.old_channel(name, olds, self._channels())
+        _edit_cell(self.can_tv, item, "#5", "" if cur is None else f"0x{cur:02X}", channel)
+
     def _paste_channels(self, _event=None):
         """Ctrl+V on the CAN buses: a table 'CAN bus <tab> id' gives the buses of that name their channel id and is
         remembered (user settings) for the next files."""
@@ -968,6 +1005,10 @@ class MigrationWindow:
         for b in self.cfg.can_buses:
             if eth_nodes.bus_key(b.name) in keys:
                 b.channel_id = keys[eth_nodes.bus_key(b.name)]
+        for o in self.cfg.old_only(olds):       # the gray rows: old buses without new bus
+            if eth_nodes.bus_key(o) in keys:
+                self.cfg.set_old_channel(o, keys[eth_nodes.bus_key(o)])
+                hits.append(o)
         self.log(f"Channel ids: {len(table)} remembered, {len(hits)} bus(es) of this network set"
                  + (f" ({', '.join(hits)})" if hits else ""), "info")
         self.zonal_changed()
@@ -1255,11 +1296,15 @@ class MigrationWindow:
             fd = "CAN FD" if b.fd else "classic"
             if b.fd is None:        # like the old bus, else like the old buses of its nodes
                 fd = f"auto ({'CAN FD' if auto_fd[b.name] else 'classic'})" if b.name in auto_fd else "auto"
-            ch = self.cfg.channel_of(b, channels)
             tv.insert("", "end", values=(b.name, b.ecu or "? (choose)", b.old or "-", fd,
-                                         "-" if ch is None else f"0x{ch:02X}",
+                                         _channel_text(self.cfg.channel_of(b), self.cfg.channel_of(b, channels)),
                                          ", ".join(dict.fromkeys(on_bus.get(b.name, [])))),
                       tags=("bad",) if not b.ecu else ())
+        for o in self.cfg.old_only(olds):        # old buses without new bus: their channel id (header ids)
+            tv.insert("", "end", values=(o, "- (no new bus)", o, "-",
+                                         _channel_text(self.cfg.old_channel(o, olds),
+                                                       self.cfg.old_channel(o, olds, channels)),
+                                         "header ids of what was sent on it in the old network"), tags=(OLD_ONLY,))
         _autofit(self.eth_tv)
         _autofit(tv)
         self.show_nodes()
@@ -1381,6 +1426,11 @@ class MigrationWindow:
         if self._busy:
             self.log("Still reading the files, try again in a moment.", "warning")
             return
+        taken = self.cfg.take_channels(self._channels(), self._olds())     # suggestions -> the file (ZN-12)
+        if taken:
+            self.dirty = True
+            self.log(f"Channel ids from your settings written into the migration file: {', '.join(taken)}", "info")
+            self.show_zonal()
         if (self.dirty or not self.cfg.path) and not self.save():
             return
         folder = generate.default_folder(self.cfg)
@@ -1398,7 +1448,7 @@ class MigrationWindow:
         self.win.configure(cursor="watch")
         self.win.update_idletasks()
         try:
-            g = generate.generate(self.cfg, self.rep, self.plan, folder, table, force, self._channels())
+            g = generate.generate(self.cfg, self.rep, self.plan, folder, table, force)   # the file's ids
         except Exception as exc:        # shown in the log
             lines = _error_lines(exc)
             self.log("[ERROR] " + lines[0], "error")

@@ -11,6 +11,11 @@ place stays on the new bus made from its old bus; an old gateway node is merged 
 
 The Ethernet cables between the Ethernet nodes (physical links, one speed for all): by default a ring in the order of
 the Ethernet nodes; only the network picture (tab 4) uses them.
+
+The channel ids (header id <channel id><CAN id> of the CAN PDUs on Ethernet), one per bus of the whole network: one per
+CAN bus of the new network and one per old bus no new bus is made from (old_channels), because a header id can have
+the channel of the old bus its message was sent on in the old network (Com PDUs of merged nodes; CAN -> ETH from a bus
+not made from an old bus). They are kept in this file; the user settings only suggest them (take_channels).
 """
 from __future__ import annotations
 
@@ -68,6 +73,9 @@ class MigrationConfig:
     ethernet: list[EthNode] = field(default_factory=list)   # step 2: HPC + zonal ECUs
     can_buses: list[NewBus] = field(default_factory=list)   # step 2: CAN buses of the new network
     dropped: list[str] = field(default_factory=list)        # old buses that get no new bus of the same name
+    old_channels: dict = field(default_factory=dict)        # old bus no new bus is made from -> CAN channel id: the
+                                                            # header ids of what was sent on it in the old network
+                                                            # keep its channel (rule v3, network channel table)
     places: dict = field(default_factory=dict)              # old node -> "merge:ECU" | "bus:BUS" | "ignore"
     cables: list | None = None                              # Ethernet cables [[a, b], ...]; None = a ring in the
                                                             # order of the Ethernet nodes
@@ -119,17 +127,70 @@ class MigrationConfig:
         out += [NewBus(n, old=n) for n in old_buses if n not in used]
         return out
 
-    def channel_of(self, b: NewBus, table: dict) -> int | None:
-        """Channel id of new bus *b*: set in tab 2, else the one the user gave a bus of that name (or of its old bus)
-        before (*table*: gateway/nodes.load_channels)."""
+    def channel_of(self, b: NewBus, table: dict | None = None) -> int | None:
+        """Channel id of new bus *b*: set in tab 2 (the migration file), else the one kept for its old bus
+        (old_channels), else the one the user gave a bus of that name (or of its old bus) before (*table*:
+        gateway/nodes.load_channels - a suggestion only: generating uses the file, REQ-MIG-ZN-12)."""
         from .. import nodes
-        return b.channel_id if b.channel_id is not None else nodes.channel_for(table, b.name, b.old)
+        if b.channel_id is not None:
+            return b.channel_id
+        if b.old and self.old_channels.get(b.old) is not None:
+            return self.old_channels[b.old]
+        return nodes.channel_for(table or {}, b.name, b.old)
 
-    def old_channel(self, old: str, old_buses, table: dict) -> int | None:
-        """Channel id for a message defined by the DBC file of old bus *old*: the one of the new bus made from it."""
+    def made_from(self, old: str, old_buses) -> NewBus | None:
+        """The new bus made from old bus *old* (or named like it)."""
+        return next((x for x in self.effective_buses(old_buses) if x.old == old or x.name == old), None)
+
+    def old_only(self, old_buses) -> list[str]:
+        """The old buses no new bus is made from (removed in step 2): only their channel id is used (header ids)."""
+        return [o for o in old_buses if self.made_from(o, old_buses) is None]
+
+    def old_channel(self, old: str, old_buses, table: dict | None = None) -> int | None:
+        """Channel id of old bus *old* (header id of what was sent on it in the old network): the one of the new bus
+        made from it, else the one set for the old bus (old_channels), else a suggestion of *table*."""
         from .. import nodes
-        b = next((x for x in self.effective_buses(old_buses) if x.old == old or x.name == old), None)
-        return self.channel_of(b, table) if b is not None else nodes.channel_for(table, old)
+        b = self.made_from(old, old_buses)
+        if b is not None:
+            return self.channel_of(b, table)
+        if self.old_channels.get(old) is not None:
+            return self.old_channels[old]
+        return nodes.channel_for(table or {}, old)
+
+    def channel_table(self, old_buses, table: dict | None = None) -> dict:
+        """The channel ids of the network (bus -> id or None): every CAN bus of the new network and every old bus no
+        new bus is made from. One id per bus (REQ-MIG-ZN-11)."""
+        out = {b.name: self.channel_of(b, table) for b in self.effective_buses(old_buses)}
+        for o in self.old_only(old_buses):
+            out.setdefault(o, self.old_channel(o, old_buses, table))
+        return out
+
+    def set_old_channel(self, old: str, value: int | None):
+        if value is None:
+            self.old_channels.pop(old, None)
+        else:
+            self.old_channels[old] = value
+
+    def take_channels(self, table: dict, old_buses) -> list[str]:
+        """Write the channel ids that *table* (the user settings) suggests for the buses without one into this
+        configuration (saved with the migration file, REQ-MIG-ZN-12): the CAN buses of the new network and the old
+        buses no new bus is made from. Returns 'bus 0xNN' of every id taken."""
+        from .. import nodes
+        out = []
+        if any(self.channel_of(b) is None and nodes.channel_for(table, b.name, b.old) is not None
+               for b in self.effective_buses(old_buses)):
+            self.materialize(old_buses)
+            for b in self.can_buses:
+                ch = nodes.channel_for(table, b.name, b.old) if self.channel_of(b) is None else None
+                if ch is not None:
+                    b.channel_id = ch
+                    out.append(f"{b.name} 0x{ch:02X}")
+        for o in self.old_only(old_buses):
+            ch = nodes.channel_for(table, o) if self.old_channel(o, old_buses) is None else None
+            if ch is not None:
+                self.old_channels[o] = ch
+                out.append(f"{o} 0x{ch:02X}")
+        return out
 
     def effective_cables(self) -> list[tuple[str, str]]:
         """The Ethernet cables: the ones set (between existing nodes, each once), else a ring in the order of the
@@ -221,11 +282,20 @@ class MigrationConfig:
             for n in (b.old, b.name):
                 if n in old_buses and n not in self.dropped:
                     self.dropped.append(n)
+        for b in gone:          # its old bus keeps the channel id: header ids of what was sent on it
+            for n in dict.fromkeys((b.old, b.name)):
+                if b.channel_id is not None and n in old_buses and self.made_from(n, old_buses) is None:
+                    self.old_channels.setdefault(n, b.channel_id)
         self.places = {k: v for k, v in self.places.items() if v != BUS + name}
 
     def add_bus(self, name: str, ecu: str = "", old: str = "", old_buses=()):
         self.materialize(old_buses)
-        self.can_buses.append(NewBus(name, ecu, old))
+        b = NewBus(name, ecu, old)
+        for n in dict.fromkeys((old, name)):     # made from an old bus with a channel id: the bus takes it
+            if n and n in self.old_channels:
+                ch = self.old_channels.pop(n)
+                b.channel_id = b.channel_id if b.channel_id is not None else ch
+        self.can_buses.append(b)
         if old in self.dropped:
             self.dropped.remove(old)
 
@@ -238,6 +308,8 @@ class MigrationConfig:
              "gateways": list(self.gateways), "columns": dict(sorted(self.columns.items())),
              "ethernet": [asdict(e) for e in self.ethernet], "can_buses": [asdict(b) for b in self.can_buses],
              "dropped": list(self.dropped), "places": dict(sorted(self.places.items()))}
+        if self.old_channels:
+            d["old_channels"] = dict(sorted(self.old_channels.items()))
         if self.cables is not None:
             d["cables"] = [list(c) for c in self.cables]
         d["eth_speed"] = self.eth_speed
@@ -272,12 +344,14 @@ class MigrationConfig:
             v = str(v).strip()
             if str(k).strip() and (v == IGNORE or v.startswith((MERGE, BUS)) and len(v.split(":", 1)[1]) > 0):
                 places[str(k).strip()] = v
+        old_ch = {str(k).strip(): _channel(v) for k, v in (d.get("old_channels") or {}).items()}
         return cls(dbcs=[str(x) for x in d.get("dbcs") or []], table=str(d.get("table") or ""),
                    hpc_io=str(d.get("hpc_io") or ""),
                    gateways=[str(g).strip() for g in gws if str(g).strip()],
                    columns={str(k).strip(): str(v).strip() for k, v in (d.get("columns") or {}).items()
                             if str(k).strip() and str(v).strip()},
                    ethernet=eth, can_buses=buses, dropped=[str(x) for x in d.get("dropped") or []],
+                   old_channels={k: v for k, v in old_ch.items() if k and v is not None},
                    places=places, cables=cables, eth_speed=speed if speed > 0 else 1000, path=path)
 
     @classmethod

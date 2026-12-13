@@ -260,6 +260,36 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             MigrationConfig.load(p)
 
+    def test_removed_bus_keeps_its_channel_id(self):
+        """Network channel table: an old bus without new bus keeps the channel id (header ids of what was sent on it
+        in the old network), in the migration file; a bus made from it again takes it back."""
+        olds = ["BusA", "BusB"]
+        cfg = MigrationConfig()
+        cfg.materialize(olds)
+        cfg.bus("BusA", olds).channel_id = 4
+        cfg.remove_bus("BusA", olds)
+        self.assertEqual((cfg.old_only(olds), cfg.old_channels, cfg.old_channel("BusA", olds)), (["BusA"],
+                                                                                                {"BusA": 4}, 4))
+        self.assertEqual(cfg.channel_table(olds), {"BusB": None, "BusA": 4})
+        p = os.path.join(self.tmp, "mig.json")
+        cfg.save(p)
+        back = MigrationConfig.load(p)
+        self.assertEqual(back.old_channels, {"BusA": 4})
+        back.add_bus("NewA", "ZoneA", "BusA", olds)                 # made from BusA again: it has the channel id
+        self.assertEqual((back.bus("NewA", olds).channel_id, back.old_channels, back.old_only(olds)), (4, {}, []))
+
+    def test_user_settings_only_suggest_channel_ids(self):
+        """REQ-MIG-ZN-12: the ids of the user settings are suggestions; take_channels writes them into the file."""
+        olds = ["BusA", "BusB"]
+        cfg = MigrationConfig()
+        cfg.remove_bus("BusB", olds)
+        table = {"BUSA": 3, "BUSB": 8}
+        self.assertEqual((cfg.channel_of(cfg.bus("BusA", olds)), cfg.channel_of(cfg.bus("BusA", olds), table)),
+                         (None, 3))
+        self.assertEqual(cfg.take_channels(table, olds), ["BusA 0x03", "BusB 0x08"])
+        self.assertEqual((cfg.bus("BusA", olds).channel_id, cfg.old_channels), (3, {"BusB": 8}))
+        self.assertEqual(cfg.take_channels(table, olds), [])                  # already in the file
+
     @unittest.skipUnless(HAVE_OPENPYXL, "openpyxl is not installed")
     def test_excel_and_cli(self):
         from ecucstudio.gateway.cli import main
@@ -687,10 +717,17 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(g.folder, os.path.join(self.tmp, "Zonal_zonal"))
         self.assertEqual(sorted(os.path.basename(p) for p in g.dbc_files.values()),
                          ["BodyCAN.dbc", "Chassis_CAN.dbc", "PowerCAN.dbc", "ZoneB_Extra.dbc"])
-        self.assertEqual(g.problems, ["The new network has 1 problem(s) (3 New paths): solve them first"])
-        self.assertEqual(g.warnings, ["CAN bus(es) without channel id: PowerCAN, Chassis_CAN, ZoneB_Extra: their PDUs on "
-                                      "Ethernet keep the CAN id as header id (the others: <channel id><CAN id>); set "
-                                      "the channel id in 2 Zonal network"])
+        # a channel id missing is an error (rule R-HID-07): the zonal buses, and the old bus InfoCAN (no new bus) whose
+        # channel TeleStatus has from ZoneB_Extra (a bus not made from an old bus); PowerCAN only once
+        self.assertEqual(g.problems, [
+            "The new network has 1 problem(s) (3 New paths): solve them first",
+            "CAN bus(es) of the zonal ECUs without channel id: PowerCAN, Chassis_CAN, ZoneB_Extra: every CAN PDU on "
+            "Ethernet has the header id <channel id><CAN id>; set it in 2 Zonal network (column Channel id, or Ctrl+V "
+            "a table 'CAN bus <tab> id')",
+            "Old CAN bus(es) without channel id: InfoCAN (TeleStatus from ZoneB_Extra): these header ids have the "
+            "channel id of the old bus the message was sent on in the old network; set it in 2 Zonal network (the bus "
+            "made from the old bus, or the gray row of an old bus without new bus)"])
+        self.assertEqual(g.warnings, [])
         wb = openpyxl.load_workbook(g.report_path, read_only=True)
         self.assertEqual(wb.sheetnames, ["Summary", "New CAN messages", "Routing table", "Ethernet Com", "Problems"])
         wb.close()
@@ -1680,6 +1717,72 @@ class EthComTest(unittest.TestCase):
         lamp = next((r for r in cp.rows if r.name == "LampReq"), None)
         if lamp is not None and lamp.message.can_id == 0x300:      # pragma: no cover - fixture dependent
             self.assertTrue(any("twice on the link ZoneC -> ZoneB" in e for e in cp.errors))
+
+
+@unittest.skipUnless(HAVE_CANTOOLS and HAVE_OPENPYXL, "cantools / openpyxl is not installed")
+class ChannelIdTest(unittest.TestCase):
+    """The channel ids of the whole network (rule R-HID-07, REQ-MIG-ZN-11 / ZN-12) and the header id of what a bus
+    not made from an old bus sends (rule v3): ZoneB_Extra (a new bus) carries TeleStatus (0x110) of Telematics, which
+    was on InfoCAN (removed: an old bus without new bus)."""
+    ALL = {"POWERCAN": 5, "BODYCAN": 3, "CHASSISCAN": 2, "ZONEBEXTRA": 9}
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def config(self):
+        cfg, rep = zonal_config()
+        cfg.path = os.path.join(self.tmp, "Zonal.json")
+        return cfg, rep
+
+    def generate(self, cfg, rep, channels, force=True, folder=""):
+        from ecucstudio.gateway import nodes as node_table
+        from ecucstudio.gateway.migration import generate
+        table = [node_table.EthNode(n, "", f"10.0.0.{i + 1}", 50000, r) for i, (n, r) in enumerate(
+            [("Central", "hpc"), ("ZoneA", "zonal"), ("ZoneB", "zonal")])]
+        return generate.generate(cfg, rep, tobe.plan(cfg, rep), folder, table, force=force, channels=channels)
+
+    def test_bus_not_made_from_an_old_bus_sends_with_the_channel_of_the_old_bus(self):
+        from ecucstudio.gateway import zonal
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        from ecucstudio.gateway.topology.planner import make_topology_plan
+        cfg, rep = self.config()
+        cfg.set_old_channel("InfoCAN", 7)
+        g = self.generate(cfg, rep, self.ALL)
+        self.assertFalse([p for p in g.problems if "channel id" in p], g.problems)
+        t = TopologyConfig.load(g.network_path)
+        buses = {b.table_network: b for b in t.ecu("ZoneB").gateway.buses}
+        self.assertEqual((buses["ZoneB_Extra"].channel_id, buses["ZoneB_Extra"].messages["TeleStatus"]["channel"]),
+                         (9, 7))
+        self.assertFalse(any("channel" in v for v in buses["BodyCAN"].messages.values()))   # made from an old bus
+        t.target = "ZoneB"
+        tp = make_topology_plan(zonal.planning_config(t, {}), {}, {})
+        r = next(r for r in tp.plans["ZoneB"].routes if r.message.name == "TeleStatus" and r.direction == "CAN->ETH")
+        self.assertEqual((r.bus.name, r.peers, r.header_id, r.header_note),
+                         ("ZoneB_Extra", ["Central"], 0x00070110, "channel 7 + CAN id"))   # InfoCAN, not 9
+        self.assertEqual(tp.errors, [])
+
+    def test_channel_id_twice_is_an_error(self):
+        cfg, rep = self.config()
+        folder = os.path.join(self.tmp, "out")
+        g = self.generate(cfg, rep, dict(self.ALL, INFOCAN=3), force=False, folder=folder)
+        self.assertIn("CAN channel id 0x03 is used by BodyCAN, InfoCAN: one channel id per bus of the network (else "
+                      "header ids <channel id><CAN id> can clash); change one in 2 Zonal network", g.problems)
+        self.assertFalse(os.path.exists(folder))                            # nothing written
+
+    def test_generating_takes_the_channel_ids_of_the_migration_file_only(self):
+        """No channel ids given (the command line): the user settings of the PC are not used (REQ-MIG-ZN-12)."""
+        from ecucstudio.gateway import nodes as node_table
+        cfg, rep = self.config()
+        with mock.patch.object(node_table, "load_channels", return_value=dict(self.ALL, INFOCAN=7)):
+            g = self.generate(cfg, rep, None)
+        self.assertTrue(any(p.startswith("CAN bus(es) of the zonal ECUs without channel id: PowerCAN, Chassis_CAN, "
+                                         "BodyCAN, ZoneB_Extra:") for p in g.problems), g.problems)
+        cfg.take_channels(dict(self.ALL, INFOCAN=7), tobe.old_bus_names(rep))         # Generate files… of tab 3
+        g = self.generate(cfg, rep, None)
+        self.assertFalse([p for p in g.problems if "channel id" in p], g.problems)
 
 
 if __name__ == "__main__":

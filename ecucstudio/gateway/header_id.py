@@ -7,7 +7,9 @@ CAN id (zero padded to 32 bit).
 
 Bus B (R-HID-02) is always on the side of the zonal ECU:
 
-* CAN -> ETH of an ECU: the CAN bus the frame comes from;
+* CAN -> ETH of an ECU: the CAN bus the frame comes from; from a bus not made from an old bus (a bus of the zonal
+  network only): the old bus the message was sent on in the old network (the "channel" of the message's override on
+  the bus, route_channel);
 * Com TX of the software of a merged node (gateway/ethcom.py): the old bus the message itself was sent on in the old
   network, for every receiver (a copy of the node's own message: the bus the node sent the original on; a message the
   old gateway built from signals: the bus the gateway sent it on) - one PDU, one header id (com_tx_channel);
@@ -29,6 +31,7 @@ if TYPE_CHECKING:                   # pragma: no cover
 
 TYPE_CAN = 0x00
 TYPE_LIN = 0x01
+_CAN_TO_ETH = "CAN->ETH"            # planner.CAN_TO_ETH (planner imports this module)
 
 
 def encode(kind: int, channel: int, frame_id: int) -> int:
@@ -80,6 +83,18 @@ def channel_header_id(channel, base_id: int) -> int | None:
     if ch is None or can > 0xFFFF:
         return None
     return (ch << 16) | can
+
+
+def route_channel(r) -> int | None:
+    """Channel id of the header id of gateway route *r* (planner.Route): the one of its CAN bus; CAN -> ETH: the
+    "channel" of the message's override on the bus when set. Zonal Migration sets it on a bus not made from an old bus
+    (rule v3): the channel of the old bus the message was sent on in the old network."""
+    cfg = r.bus.cfg
+    if r.direction == _CAN_TO_ETH and isinstance(cfg.messages, dict):
+        ch = bus_channel((cfg.messages.get(r.message.name) or {}).get("channel"))
+        if ch is not None:
+            return ch
+    return bus_channel(cfg.channel_id)
 
 
 @dataclass

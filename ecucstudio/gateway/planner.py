@@ -35,7 +35,8 @@ from .base import Base, CanChannel, EthChannel, link_key, link_owners, new_docum
 from .config import BusInput, GatewayConfig, SocketSide
 from .header_id import (CLASH_HELP, COLLISION_FLAG_HELP, IdUser, breaks_channel_rule,  # noqa: F401 (re-exported)
                         bus_channel, channel_choice, channel_form, channel_gaps, channel_header_id, flag_warning,
-                        flagged_ids, header_base_id, old_flag, rechannel_warning, ref_key)
+                        flagged_ids, header_base_id, old_flag, rechannel_warning, ref_key,
+                        route_channel)
 
 CAN_TO_ETH = "CAN->ETH"
 ETH_TO_CAN = "ETH->CAN"
@@ -2116,7 +2117,7 @@ class Planner:
         # the CAN id twice on one link with another layout or from two CAN buses: <channel id><CAN id> (every id
         # but the ones the user set: a kept id follows the rule too)
         chosen, _missing = channel_choice([
-            IdUser(k, header_base_id(r.message, hcfg), r.message.name, r.length, r.bus.cfg.channel_id, r, r.bus.name,
+            IdUser(k, header_base_id(r.message, hcfg), r.message.name, r.length, route_channel(r), r, r.bus.name,
                    r.bus.name if r.direction == CAN_TO_ETH else "", r.bus.name if r.fanout_conflict else "")
             for r in routes if r.header_id < 0 or r.locked for k in links_of(r)])
         for r in routes:
