@@ -212,12 +212,42 @@ class ComMixin:
             if sref:
                 self.add_fibex("I-SIGNAL", sref)
 
+    def dbc_timeouts(self, r: MessagePlan, st: str) -> list[int] | None:
+        """None when no DBC node of the ECU sends (TX) / receives (RX, in any copy of the message) the signal of
+        converter triggering *st* (or a signal of its group); else the timeouts (ms) of the receiving nodes
+        (GenSigTimeoutTime of the node, 0 when not set; [] for TX)."""
+        if r.direction == TX:
+            return [] if r.members else None
+        names = set(self.conv.signal_names(st))
+        got = [x.timeouts.get(n, 0) for _db, m in self.src.messages.get(r.name, []) for x in m.signals or []
+               if x.name in names for n in r.members if n in (x.receivers or [])]
+        return got or None
+
+    def made_port(self, name: str, direction: str, timeouts: list[int]) -> str:
+        """I-SIGNAL-PORT on the ECU's Ethernet connector made as the converter makes it for a receiving node (TIMEOUT:
+        the smallest timeout > 0, else 0), or for the sender (no TIMEOUT)."""
+        connector = self.p.eth_connector
+        path = f"{connector}/{name}"
+        if self.b.el(path) is None:
+            pos = [t for t in timeouts if t > 0]
+            el = self.ident("I-SIGNAL-PORT", path, T("COMMUNICATION-DIRECTION", direction),
+                            T("TIMEOUT", _seconds(min(pos) if pos else 0)) if direction == "IN" else None)
+            self.attach(self.lst(connector, "ECU-COMM-PORT-INSTANCES"), el, connector)
+        return path
+
     def signal_triggerings(self, r: MessagePlan, direction: str, suffix: str) -> list[str]:
         """I-SIGNAL-TRIGGERINGs on the Ethernet channel for the signals of the origin copy of *r*, with the ports of
         the ECU's nodes (any copy, matched by name). A signal no node of the ECU receives keeps its triggering without
-        port: DaVinci makes no Com signal for it, as in the DBC import."""
+        port: DaVinci makes no Com signal for it, as in the DBC import.
+
+        A signal a node of the ECU receives in the DBC always gets a port, so that Com receives it and the software
+        gets it: when the converter gives the node's ECU no port for it, the port is made as the converter makes it
+        (name, TIMEOUT from the node's GenSigTimeoutTime). This happens when the node shares its DBC "ECU" attribute
+        with the sender (body controller front left / front right ... all ECU "Body"): the converter makes one ECU of
+        them, which sends the message ("ECU ... is both sending and receiving DBC message ...") and gets only the
+        sender's ports."""
         conv, ch = self.conv, self.p.eth_channel
-        st_paths = []
+        st_paths, made = [], []
         for st in conv.signal_triggerings(r.pt):
             st_el = conv.b.el(st)
             sname = conv.signal_name(st)
@@ -238,6 +268,14 @@ class ComMixin:
                 port_path = self.port_copy(port_el, pname, "I-SIGNAL-PORT", direction)
             elif r.whole:       # the ECU sends / receives every signal (chosen by hand), as the converter names it
                 port_path = self.port_copy(None, f"SP_{sname}_o{r.name}_{suffix}", "I-SIGNAL-PORT", direction)
+            elif (timeouts := self.dbc_timeouts(r, st)) is not None:
+                # a node of the ECU sends / receives it in the DBC, but the converter gave the node's ECU no port
+                port_path = self.made_port(f"SP_{sname}_o{r.name}_{suffix}", direction, timeouts)
+                made.append(sname)
+                if len({t for t in timeouts if t > 0}) > 1:
+                    self.warnings.append(f"{r.name}.{sname}: the ECU's nodes have different timeouts "
+                                         f"({', '.join(str(t) for t in sorted(set(timeouts)))} ms); "
+                                         f"the smallest is used.")
             name = self.com_name(ch, st.rsplit("/", 1)[-1])
             el = self.ident("I-SIGNAL-TRIGGERING", f"{ch}/{name}",
                             R("I-SIGNAL-GROUP-REF", "I-SIGNAL-GROUP", grp_ref.text.strip())
@@ -248,6 +286,14 @@ class ComMixin:
                             if sig_ref is not None and sig_ref.text else None)
             self.attach(self.lst(ch, "I-SIGNAL-TRIGGERINGS"), el, ch)
             st_paths.append(f"{ch}/{name}")
+        if made:
+            ecus = sorted({self.conv.node_ecu(n, self.src.dbs) for n in r.members})
+            self.warnings.append(
+                f"{r.name}: {', '.join(r.members)} {'sends' if r.direction == TX else 'receives'} "
+                f"{', '.join(made)} in the DBC, but the converter gives ECU {', '.join(ecus)} no "
+                f"{'TX' if r.direction == TX else 'RX'} port for them (DBC attribute \"ECU\" shared with the "
+                f"{'receivers' if r.direction == TX else 'sender'}?): the ports are made from the DBC "
+                f"(timeout: GenSigTimeoutTime of the node). Better: give the nodes their own \"ECU\" attribute.")
         return st_paths
 
     def identifiers(self, r: MessagePlan, pt_path: str, pt_name: str, suffix: str):

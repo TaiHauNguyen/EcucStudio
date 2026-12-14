@@ -126,6 +126,16 @@ class ConverterView:
             return m
         return target.rsplit("/", 1)[-1]
 
+    def signal_names(self, st: str) -> list[str]:
+        """DBC names of the signal of an I-SIGNAL-TRIGGERING, or of the group and its signals."""
+        el = self.b.el(st)
+        out = [self.signal_name(st)]
+        ref = el.find(q("I-SIGNAL-GROUP-REF")) if el is not None else None
+        grp = self.b.el(ref.text.strip()) if ref is not None and ref.text else None
+        for p in self.b.refs(grp, "I-SIGNAL-REF") if grp is not None else []:
+            out.append(next(self._mappings_to(p), p.rsplit("/", 1)[-1]))
+        return out
+
     def _mappings_to(self, signal_path: str):
         if not hasattr(self, "_map_names"):
             self._map_names = {}

@@ -1,0 +1,48 @@
+VERSION ""
+
+
+NS_ :
+	BA_DEF_
+	BA_
+	BA_DEF_DEF_
+	BA_DEF_REL_
+	BA_REL_
+	BA_DEF_DEF_REL_
+	BU_SG_REL_
+
+BS_:
+
+BU_: SeatA SeatB SeatC Hub
+
+BO_ 169 SeatA_Temp: 2 SeatA
+ SG_ TempA : 0|8@1+ (1,0) [0|255] "" SeatB,SeatC,Hub
+ SG_ TempB : 8|8@1+ (1,0) [0|255] "" SeatB
+
+BO_ 300 Hub_Info: 1 Hub
+ SG_ HubSig : 0|8@1+ (1,0) [0|255] "" SeatB
+
+BO_ 310 SeatB_Cmd: 1 SeatB
+ SG_ CmdB : 0|8@1+ (1,0) [0|255] "" SeatA,Hub
+
+
+BA_DEF_ BO_ "GenMsgCycleTime" INT 0 65535;
+BA_DEF_ "BusType" STRING ;
+BA_DEF_ "DBName" STRING ;
+BA_DEF_ BU_ "ECU" STRING ;
+BA_DEF_REL_ BU_SG_REL_  "GenSigTimeoutTime" INT 0 65535;
+BA_DEF_DEF_ "GenMsgCycleTime" 0;
+BA_DEF_DEF_ "BusType" "CAN";
+BA_DEF_DEF_ "DBName" "";
+BA_DEF_DEF_ "ECU" "";
+BA_DEF_DEF_REL_ "GenSigTimeoutTime" 0;
+BA_ "DBName" "SeatBus";
+BA_ "BusType" "CAN";
+BA_ "ECU" BU_ SeatA "Seat_Unit";
+BA_ "ECU" BU_ SeatB "Seat_Unit";
+BA_ "ECU" BU_ SeatC "Seat_Unit";
+BA_ "GenMsgCycleTime" BO_ 169 100;
+BA_ "GenMsgCycleTime" BO_ 300 100;
+BA_ "GenMsgCycleTime" BO_ 310 100;
+BA_REL_ "GenSigTimeoutTime" BU_SG_REL_ Hub SG_ 169 TempA 500;
+BA_REL_ "GenSigTimeoutTime" BU_SG_REL_ SeatB SG_ 169 TempA 300;
+BA_REL_ "GenSigTimeoutTime" BU_SG_REL_ SeatB SG_ 300 HubSig 700;

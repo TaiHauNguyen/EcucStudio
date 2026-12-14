@@ -24,6 +24,9 @@ class Signal:
     mux_ids: tuple = ()         # multiplexed signal: the multiplexer values it is sent with (() for the others)
     send_type: str | None = None
     comment: str | None = None
+    # receiving node -> GenSigTimeoutTime (ms) of the node (attribute of the node / signal relation, BA_REL_), as the
+    # Vector converter writes it in the node's signal port (TIMEOUT, in s)
+    timeouts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -235,8 +238,16 @@ def load(path: str) -> Database:
         ecu = str(_attr(n, defs, "ECU", "") or "").strip()
         if ecu and n.name not in DUMMY_NODES:
             out.node_ecus[n.name] = ecu
+    rel = getattr(db.dbc, "relation_attributes", None) if db.dbc else None
+    rel_signals = getattr(rel, "node_signal_relations", None) or {}
+    rel_defs = (getattr(db.dbc, "relation_attribute_definitions", None) or {}) if db.dbc else {}
+    tdef = rel_defs.get("GenSigTimeoutTime")
+    tdefault = _int(getattr(tdef, "default_value", None)) if tdef is not None else None
     for m in db.messages:
         sigs = []
+        # relation attributes are kept by the frame id of the DBC file (bit 31 set for an extended frame)
+        rel_msg = rel_signals.get(m.frame_id | (0x80000000 if m.is_extended_frame else 0)) or \
+            rel_signals.get(m.frame_id) or {}
         for s in m.signals:
             raw_init = getattr(s, "raw_initial", None)
             if raw_init is None:
@@ -248,7 +259,8 @@ def load(path: str) -> Database:
                 receivers=[r for r in (s.receivers or []) if r not in DUMMY_NODES],
                 multiplexed=bool(s.is_multiplexer or s.multiplexer_ids),
                 mux_ids=tuple(s.multiplexer_ids or ()),
-                send_type=_attr(s, defs, "GenSigSendType"), comment=_comment(s.comment)))
+                send_type=_attr(s, defs, "GenSigSendType"), comment=_comment(s.comment),
+                timeouts=_timeouts(rel_msg.get(s.name) or {}, s.receivers or [], tdefault)))
         receivers = sorted({r for s in sigs for r in s.receivers} |
                            {r for r in (m.receivers or []) if r not in DUMMY_NODES})
         cycle = m.cycle_time if m.cycle_time else _int(_attr(m, defs, "GenMsgCycleTime"))
@@ -262,6 +274,20 @@ def load(path: str) -> Database:
             comment=_comment(m.comment),
             il_support=str(_attr(m, defs, "GenMsgILSupport", "Yes")).strip().lower() not in ("no", "0", "false")))
     out.messages.sort(key=lambda x: (x.extended, x.can_id))
+    return out
+
+
+def _timeouts(by_node, receivers, default) -> dict[str, int]:
+    """Receiving node -> its GenSigTimeoutTime (ms): the value of the node / signal relation, else the default of the
+    relation attribute (when it is defined)."""
+    out = {}
+    for r in receivers:
+        if r in DUMMY_NODES:
+            continue
+        a = (by_node.get(r) or {}).get("GenSigTimeoutTime")
+        v = _int(getattr(a, "value", None)) if a is not None else default
+        if v is not None:
+            out[r] = v
     return out
 
 

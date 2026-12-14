@@ -572,6 +572,102 @@ class FromToTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+SHARED_DBC = os.path.join(FX, "ethdb_shared_ecu.dbc")
+SHARED_VLC = os.path.join(FX, "ethdb_shared_ecu_vlc.arxml")
+
+
+def _shared_cfg(dbc: str = SHARED_DBC) -> EthDbConfig:
+    """SeatA, SeatB, SeatC share the DBC "ECU" attribute (Seat_Unit) but go into three Ethernet ECUs."""
+    return EthDbConfig(dbcs=[dbc], members={"SeatA": "LeftCtrl", "SeatB": "RightCtrl", "SeatC": "RearCtrl",
+                                            "Hub": "HubCtrl"},
+                       nodes=[EthDbNode(n, f"192.168.10.{i + 11}", "", 50010 + 10 * i)
+                              for i, n in enumerate(("LeftCtrl", "RightCtrl", "RearCtrl", "HubCtrl"))])
+
+
+def _signal_ports(path: str) -> dict:
+    """Signal triggering -> (port, direction, timeout) of the generated file (None: no port)."""
+    b = Base(path)
+    out = {}
+    for st in b.of_type("I-SIGNAL-TRIGGERING"):
+        refs = b.refs(b.el(st), "I-SIGNAL-PORT-REF")
+        el = b.el(refs[0]) if refs else None
+        out[st.rsplit("/", 1)[1]] = None if el is None else (
+            refs[0].rsplit("/", 1)[1], el.findtext(f"{NS}COMMUNICATION-DIRECTION"), el.findtext(f"{NS}TIMEOUT"))
+    return out
+
+
+@unittest.skipUnless(HAVE_CANTOOLS, "cantools is not installed")
+class SharedEcuAttributeTest(unittest.TestCase):
+    """Nodes that share the DBC "ECU" attribute: the converter makes one ECU of them, which sends the message of one
+    of them and gets only the sender's ports, none for the nodes that receive it. A node merged into another
+    Ethernet ECU must still receive the signals it receives in the DBC (Com signal, port for the software)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.cfg = _shared_cfg()
+        cls.src = Source(cls.cfg, SHARED_VLC)
+        cls.res, cls.ports = {}, {}
+        for ecu in ("LeftCtrl", "RightCtrl", "RearCtrl", "HubCtrl"):
+            plan = make_plan(cls.cfg, cls.src, ecu)
+            assert plan.ok, plan.errors
+            cls.res[ecu] = generate(plan, cls.src, os.path.join(cls.tmp, ecu + ".arxml"))
+            cls.ports[ecu] = _signal_ports(cls.res[ecu].output)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_dbc_timeouts_of_the_nodes(self):
+        db = dbcread.load(SHARED_DBC)
+        sig = {s.name: s for m in db.messages for s in m.signals}
+        self.assertEqual(sig["TempA"].timeouts, {"SeatB": 300, "SeatC": 0, "Hub": 500})
+        self.assertEqual(sig["TempB"].timeouts, {"SeatB": 0})
+        self.assertEqual(sig["HubSig"].timeouts, {"SeatB": 700})
+
+    def test_the_converter_gives_the_receivers_no_port(self):
+        self.assertEqual(self.src.conv.ecu_names, ["Hub", "SeatUnit"])
+        ports = {p.rsplit("/", 1)[1] for p in self.src.conv.b.of_type("I-SIGNAL-PORT") if "/SeatUnit/" in p}
+        self.assertNotIn("SP_TempA_oSeatA_Temp_Rx", ports)
+        self.assertNotIn("SP_CmdB_oSeatB_Cmd_Rx", ports)
+
+    def test_receivers_get_ports_from_the_dbc(self):
+        self.assertEqual(self.ports["RightCtrl"]["ST_TempA_oSeatA_Temp"], ("SP_TempA_oSeatA_Temp_Rx", "IN", "0.3"))
+        self.assertEqual(self.ports["RightCtrl"]["ST_TempB_oSeatA_Temp"], ("SP_TempB_oSeatA_Temp_Rx", "IN", "0"))
+        self.assertEqual(self.ports["RightCtrl"]["ST_HubSig_oHub_Info"], ("SP_HubSig_oHub_Info_Rx", "IN", "0.7"))
+        self.assertEqual(self.ports["LeftCtrl"]["ST_CmdB_oSeatB_Cmd"], ("SP_CmdB_oSeatB_Cmd_Rx", "IN", "0"))
+        # SeatC receives TempA only: no port (no Com signal) for TempB, as in the DBC import
+        self.assertEqual(self.ports["RearCtrl"]["ST_TempA_oSeatA_Temp"], ("SP_TempA_oSeatA_Temp_Rx", "IN", "0"))
+        self.assertIsNone(self.ports["RearCtrl"]["ST_TempB_oSeatA_Temp"])
+        # the senders and the ECU of its own (converter ports) as before
+        self.assertEqual(self.ports["LeftCtrl"]["ST_TempA_oSeatA_Temp"], ("SP_TempA_oSeatA_Temp_Tx", "OUT", None))
+        self.assertEqual(self.ports["HubCtrl"]["ST_TempA_oSeatA_Temp"], ("SP_TempA_oSeatA_Temp_Rx", "IN", "0.5"))
+        self.assertIsNone(self.ports["HubCtrl"]["ST_TempB_oSeatA_Temp"])
+        self.assertFalse([w for w in self.res["HubCtrl"].warnings if "converter gives" in w])
+        warn = [w for w in self.res["RightCtrl"].warnings if "converter gives" in w]
+        self.assertEqual(len(warn), 1)
+        self.assertIn("SeatA_Temp: SeatB receives TempA, TempB", warn[0])
+        self.assertIn("ECU SeatUnit", warn[0])
+
+    @unittest.skipUnless(vlc.find(), "the Vector DBC converter is not installed")
+    def test_ports_are_the_converters_without_the_shared_attribute(self):
+        # each node its own ECU: the converter's ports of the node are the ones made from the DBC
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(vlc, "cache_dir", lambda: os.path.join(d, "c")):
+            with open(SHARED_DBC, encoding="utf-8") as fh:
+                text = "".join(x for x in fh if not x.startswith('BA_ "ECU" BU_'))
+            p = os.path.join(d, "noattr.dbc")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            cfg = _shared_cfg(p)
+            src = Source(cfg)
+            self.assertNotIn("SeatUnit", src.conv.ecu_names)
+            for ecu in ("LeftCtrl", "RightCtrl", "RearCtrl"):
+                plan = make_plan(cfg, src, ecu)
+                res = generate(plan, src, os.path.join(d, ecu + ".arxml"))
+                self.assertEqual(_signal_ports(res.output), self.ports[ecu], ecu)
+                self.assertFalse([w for w in res.warnings if "converter gives" in w])
+
+
 @unittest.skipUnless(HAVE_CANTOOLS and vlc.find(), "the Vector DBC converter is not installed")
 class ConverterTest(unittest.TestCase):
     def test_converter_output_matches_fixture(self):
