@@ -444,6 +444,8 @@ def row_values(cp: ComPlan) -> list[tuple]:
 class GatewayComWriter(ComMixin, Writer):
     """The gateway file of an ECU with its Com PDUs on Ethernet, on the gateway's sockets."""
 
+    rx_all_signals = True           # every signal of an RX PDU reaches Com (ports for the software)
+
     def __init__(self, plan, base, cp: ComPlan):
         Writer.__init__(self, plan, base)
         self._com_init(cp.ep, cp.src, cp.external)
@@ -529,6 +531,8 @@ class GatewayComWriter(ComMixin, Writer):
 
 class EthComWriter(EthDbWriter):
     """File of an ECU without CAN bus: only its Com PDUs on Ethernet (as the ETH Database writes it)."""
+
+    rx_all_signals = True           # every signal of an RX PDU reaches Com (ports for the software)
 
     def __init__(self, cp: ComPlan, out: str):
         self.cp = cp

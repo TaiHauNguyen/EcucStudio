@@ -649,6 +649,21 @@ class SharedEcuAttributeTest(unittest.TestCase):
         self.assertIn("SeatA_Temp: SeatB receives TempA, TempB", warn[0])
         self.assertIn("ECU SeatUnit", warn[0])
 
+    def test_rx_all_signals(self):
+        # Com of the zonal ECUs (ethcom writers): every signal of an RX PDU gets a port, also TempB that SeatC does
+        # not receive in the DBC; the ETH database (default) keeps the DBC receivers
+        from ecucstudio.gateway import ethcom
+        from ecucstudio.gateway.ethdb.writer import EthDbWriter
+        self.assertTrue(ethcom.GatewayComWriter.rx_all_signals and ethcom.EthComWriter.rx_all_signals)
+        self.assertFalse(EthDbWriter.rx_all_signals)
+        plan = make_plan(self.cfg, self.src, "RearCtrl")
+        with mock.patch.object(EthDbWriter, "rx_all_signals", True):
+            res = generate(plan, self.src, os.path.join(self.tmp, "RearAll.arxml"))
+        ports = _signal_ports(res.output)
+        self.assertEqual(ports["ST_TempA_oSeatA_Temp"], ("SP_TempA_oSeatA_Temp_Rx", "IN", "0"))
+        self.assertEqual(ports["ST_TempB_oSeatA_Temp"], ("SP_TempB_oSeatA_Temp_Rx", "IN", "0"))
+        self.assertEqual(res.created["Com RX signal no node of the ECU receives in the DBC"], 1)
+
     @unittest.skipUnless(vlc.find(), "the Vector DBC converter is not installed")
     def test_ports_are_the_converters_without_the_shared_attribute(self):
         # each node its own ECU: the converter's ports of the node are the ones made from the DBC

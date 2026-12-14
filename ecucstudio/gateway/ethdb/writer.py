@@ -64,6 +64,10 @@ class ComMixin:
     sockets of the gateway). The class it is mixed into is a :class:`~..writer.Writer` with a gateway Plan whose
     sides lead to the peers (side_of)."""
 
+    # RX: every signal of the PDU gets a port (Com signal, port for the software), also the ones no node of the ECU
+    # receives in the DBC; off: only the signals the ECU's nodes receive (as the DBC import does)
+    rx_all_signals = False
+
     def _com_init(self, plan: EthDbPlan, src: Source, external=()):
         self.ep, self.src, self.conv = plan, src, src.conv
         self.copied: dict[str, str] = {}        # converter path -> path in the output (same path)
@@ -245,9 +249,11 @@ class ComMixin:
         (name, TIMEOUT from the node's GenSigTimeoutTime). This happens when the node shares its DBC "ECU" attribute
         with the sender (body controller front left / front right ... all ECU "Body"): the converter makes one ECU of
         them, which sends the message ("ECU ... is both sending and receiving DBC message ...") and gets only the
-        sender's ports."""
+        sender's ports.
+
+        With rx_all_signals (Com of the zonal ECUs of the Zonal Migration), every signal of an RX PDU gets a port."""
         conv, ch = self.conv, self.p.eth_channel
-        st_paths, made = [], []
+        st_paths, made, extra = [], [], []
         for st in conv.signal_triggerings(r.pt):
             st_el = conv.b.el(st)
             sname = conv.signal_name(st)
@@ -276,6 +282,10 @@ class ComMixin:
                     self.warnings.append(f"{r.name}.{sname}: the ECU's nodes have different timeouts "
                                          f"({', '.join(str(t) for t in sorted(set(timeouts)))} ms); "
                                          f"the smallest is used.")
+            elif r.direction == RX and self.rx_all_signals:
+                # no node of the ECU receives it in the DBC: Com receives it all the same (software port)
+                port_path = self.made_port(f"SP_{sname}_o{r.name}_{suffix}", direction, [])
+                extra.append(sname)
             name = self.com_name(ch, st.rsplit("/", 1)[-1])
             el = self.ident("I-SIGNAL-TRIGGERING", f"{ch}/{name}",
                             R("I-SIGNAL-GROUP-REF", "I-SIGNAL-GROUP", grp_ref.text.strip())
@@ -294,6 +304,8 @@ class ComMixin:
                 f"{'TX' if r.direction == TX else 'RX'} port for them (DBC attribute \"ECU\" shared with the "
                 f"{'receivers' if r.direction == TX else 'sender'}?): the ports are made from the DBC "
                 f"(timeout: GenSigTimeoutTime of the node). Better: give the nodes their own \"ECU\" attribute.")
+        if extra:
+            self.created["Com RX signal no node of the ECU receives in the DBC"] += len(extra)
         return st_paths
 
     def identifiers(self, r: MessagePlan, pt_path: str, pt_name: str, suffix: str):
