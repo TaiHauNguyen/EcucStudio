@@ -17,6 +17,7 @@ from .. import arxml
 from ..arxml import local, q
 from . import xmlorder
 from .base import Base
+from .existing import remove_elements
 from .planner import CAN_TO_ETH, Plan, Route, SignalSpec, _seconds, choose_package, fmt, load_base
 from .regen import owned_items, write_meta
 from .xmlorder import E, R, T
@@ -676,6 +677,7 @@ def generate(plan: Plan, base: Base | None = None, output: str | None = None, ma
     if not out:
         raise ValueError("No output file given.")
     base = base or load_base(cfg)
+    notes = without_vsde_drops(plan, base)
     w = make_writer(plan, base) if make_writer is not None else Writer(plan, base)
     w.apply()
     # the file carries its configuration and the list of what this generation added (to regenerate it later)
@@ -694,8 +696,8 @@ def generate(plan: Plan, base: Base | None = None, output: str | None = None, ma
         base.xf.path = out
         base.xf.save(backup=os.path.exists(out))
     ext = write_extension(plan, out)
-    return Result(out, plan.enabled_routes, w.created, plan.warnings + w.warnings, plan.enabled_can_routes, ext,
-                  plan.enabled_signal_routes)
+    return Result(out, plan.enabled_routes, w.created, plan.warnings + notes + w.warnings, plan.enabled_can_routes,
+                  ext, plan.enabled_signal_routes)
 
 
 def extension_data(plan: Plan) -> bytes:
@@ -705,6 +707,43 @@ def extension_data(plan: Plan) -> bytes:
     tx = [r for r in plan.enabled_routes if r.no_com]
     signals = plan.enabled_signal_routes
     return vsde.build(routes, tx, signals) if routes or tx or signals else b""
+
+
+def without_vsde_drops(plan: Plan, base: Base, cache: dict | None = None, log=None) -> list[str]:
+    """A DaVinci project as base: take out of *base* what the ECU's DBC import no longer has once the project is
+    updated with the .vsde file of *plan* (the signals of a CAN PDU fed from Ethernet that Com no longer sends, of a
+    PDU routed CAN -> CAN). The project's communication is the one of its last update, maybe without that .vsde: the
+    file must not reference those I-SIGNALs / SYSTEM-SIGNALs, it writes what it needs itself (the ECU's software
+    receiving the gateway's Ethernet PDU: its I-SIGNALs, SYSTEM-SIGNALs and ports), as for DBC files without project.
+    The converter is run as DaVinci runs it, without and with the .vsde (ECU extract). Returns warnings."""
+    from . import dvproject, vsde
+    from .ethdb import vlc
+    if not plan.delta or not dvproject.is_project(plan.cfg.base):
+        return []
+    data = extension_data(plan)
+    if not data:
+        return []
+    dbcs = [bp.cfg.dbc for bp in plan.buses if bp.cfg.dbc]
+    ecu = next((n for n in (vsde.converter_ecu(bp) for bp in plan.buses) if n), "")
+    why = ("its CAN buses have no DBC file" if not dbcs else "no gateway node in the DBC files" if not ecu else
+           "the Vector DBC converter was not found (set DVCfgCmd.exe in the project settings)" if not vlc.find()
+           else "")
+    if not why:
+        from .ethcom import imported_paths
+        cache = cache if cache is not None else {}
+        try:
+            gone = imported_paths(dbcs, cache, log, ecu) - imported_paths(dbcs, cache, log, ecu, data)
+        except (OSError, RuntimeError, ValueError) as exc:
+            why = f"the DBC files cannot be converted: {exc}"
+    if why:
+        return [f"{plan.ecu_name}: the elements the .vsde file takes out of the DBC import of {ecu or plan.ecu_name} "
+                f"are not known ({why}); the file may reference I-SIGNALs / SYSTEM-SIGNALs DaVinci no longer has "
+                f"after the update: update the project with the .vsde file, then generate again."]
+    dead = [e for e in (base.el(p) for p in sorted(gone)) if e is not None]
+    if dead:
+        remove_elements(base, dead)
+        base.reindex()
+    return []
 
 
 def write_extension(plan: Plan, out: str) -> str:

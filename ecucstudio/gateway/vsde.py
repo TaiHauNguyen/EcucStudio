@@ -29,6 +29,10 @@ format; a routing from the PDU to itself (source = target cluster and PDU) with 
 drops the node's signals of the PDU, so Com does not send it, and creates no mapping. Checked with DaVinci 5.24: no Com
 Tx I-PDU, the Ethernet -> CanIf routing path stays, the N:1 errors are gone. The converter logs "ECU <node> does not
 receive source pdu <cluster>.<PDU>" (an error it ignores: the update finishes) when the node is named like the ECU.
+The ECU's software receiving such a message gets it from the gateway's Ethernet PDU (Com RX, gateway/ethcom.py): the
+I-SIGNALs / SYSTEM-SIGNALs the DBC import loses are written by the gateway file, also when a DaVinci project updated
+without this .vsde is the base (writer.without_vsde_drops; checked with DaVinci 5.24: before, "ISignal ... not found",
+no Com I-PDU; after, Com RX I-PDU with its signals).
 
 Signal routes of a routing table (Com signal gateway) are COM-SIGNAL-ROUTING elements:
 

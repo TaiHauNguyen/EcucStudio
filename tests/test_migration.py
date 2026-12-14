@@ -1243,6 +1243,7 @@ class HpcSoftwareTest(unittest.TestCase):
 
 VLC_OLD = os.path.join(FIX, "vlc_old.arxml")            # converter output of the four old DBC files
 ZONEB_IMPORT = os.path.join(FIX, "zoneb_import_paths.txt")   # converter paths of the new DBC files of ZoneB
+ZONEB_EXTRACT = os.path.join(FIX, "zoneb_extract.arxml")     # ... without the .vsde file (ECU extract of ZoneB)
 
 
 @unittest.skipUnless(HAVE_CANTOOLS and HAVE_OPENPYXL, "cantools / openpyxl is not installed")
@@ -1425,6 +1426,76 @@ class EthComTest(unittest.TestCase):
         res2 = generate_topology(tp, ["ZoneB"], {"ZoneB": ethcom.gateway_writer(self.com_plan("ZoneB"))})[0][1]
         with open(res.output, "rb") as a, open(res2.output, "rb") as c:
             self.assertEqual(a.read(), c.read())
+
+    def test_extract_fixture_is_the_ecu_extract(self):
+        """The fixture is what the converter gives for ZoneB without its .vsde (DaVinci before the first update with
+        it): ECU extract of ZoneB's DBC files."""
+        from ecucstudio.gateway import ethcom
+        from ecucstudio.gateway.base import Base
+        from ecucstudio.gateway.ethdb import vlc
+        if not vlc.find():
+            self.skipTest("the Vector DBC converter is not installed")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(vlc, "cache_dir", lambda: d):
+            paths = ethcom.imported_paths([b.dbc for b in self.t.ecu("ZoneB").gateway.buses], {}, None, "ZoneB")
+        self.assertEqual(paths, set(Base(ZONEB_EXTRACT).path_of.values()))
+
+    def test_project_base_without_the_vsde_yet(self):
+        """ZoneB's DaVinci project as base, updated with its DBC files only: Com sends DoorState there (its signals,
+        SYSTEM-SIGNALs, ports are in the project). The ETH -> CAN routes are switched on, the .vsde file stops Com
+        sending them, and after the update the DBC import no longer has their signals. Radio's software receives
+        DoorState on the gateway's Ethernet PDU: the file copies its I-SIGNALs / SYSTEM-SIGNALs (what the software's
+        ports are made from) and references nothing the DBC import loses."""
+        from ecucstudio.arxml import q
+        from ecucstudio.gateway import ethcom, zonal
+        from ecucstudio.gateway.base import Base
+        from ecucstudio.gateway.ethdb import vlc
+        from ecucstudio.gateway.topology.config import TopologyConfig
+        from ecucstudio.gateway.topology.planner import make_topology_plan
+        from ecucstudio.gateway.topology.writer import generate_topology
+        d = tempfile.mkdtemp(dir=self.tmp)
+        shutil.copy(ZONEB_EXTRACT, os.path.join(d, "Communication.arxml"))
+        dpa = os.path.join(d, "ZoneB.dpa")
+        with open(dpa, "w", encoding="utf-8") as fh:
+            fh.write('<Project><General><Name>ZoneB</Name></General><References><OEMCommunicationExtract>'
+                     'Communication.arxml</OEMCommunicationExtract></References><Paths><Path Id="ECU-INSTANCE" '
+                     'ARPath="/ECU/ZoneB"/></Paths></Project>')
+        t = TopologyConfig.load(self.g.network_path)
+        t.target = "ZoneB"
+        gw = t.ecu("ZoneB").gateway
+        gw.base, gw.options.dbc_imported, gw.output = dpa, False, os.path.join(d, "ZoneB_Gateway.arxml")
+        for b in gw.buses:                          # switched on by the user: Com sends them today
+            for m in ("SteerAngle", "DoorState", "DoorToLamp", "GwBodyInfo"):
+                b.messages.setdefault(m, {})["enabled"] = True
+        tp = make_topology_plan(zonal.planning_config(t, {}), {}, {})
+        own = tp.plans["ZoneB"]
+        self.assertEqual(sorted(r.key for r in own.enabled_routes if r.no_com),
+                         ["BodyCAN/DoorState", "BodyCAN/DoorToLamp", "BodyCAN/SteerAngle", "ZoneB_Extra/GwBodyInfo",
+                          "ZoneB_Extra/SteerAngle"])
+        cp = ethcom.make_com_plan(t, tp, "ZoneB", {}, converter_output=VLC_OLD, external=self.zoneb_import)
+        self.assertEqual(sorted(cp.shared), ["DoorState"])
+        before = set(Base(ZONEB_EXTRACT).path_of.values())
+
+        def converted(_dbcs, _cache, _log=None, ecu="", extension=b"", _more=()):   # the ECU extract, as DaVinci
+            self.assertEqual(ecu, "ZoneB")
+            return set(self.zoneb_import) if extension else set(before)
+
+        with mock.patch.object(ethcom, "imported_paths", converted), mock.patch.object(vlc, "find", lambda: "vlc"):
+            res = generate_topology(tp, ["ZoneB"], {"ZoneB": ethcom.gateway_writer(cp)})[0][1]
+        b = Base(res.output)
+        mine = set(b.path_of.values())
+        self.assertTrue({"/ISignal/DoorOpen_oDoorState_oBodyCAN", "/ISignal/DoorLocked_oDoorState_oBodyCAN",
+                         "/Signal/DoorOpen", "/Signal/DoorLocked"} <= mine)
+        sts =[e for e in b.root.iter(q("I-SIGNAL-TRIGGERING"))
+               if (e.findtext(q("I-SIGNAL-REF")) or "").strip() == "/ISignal/DoorOpen_oDoorState_oBodyCAN"]
+        self.assertEqual([r.text.rsplit("/", 1)[-1] for st in sts for r in st.iter(q("I-SIGNAL-PORT-REF"))],
+                         ["SP_DoorOpen_oDoorState_Rx"])         # the port the software's data mapping uses
+        eth_pdu = next(p for p in b.of_type("I-SIGNAL-I-PDU") if p.endswith("/DoorState_oBodyCAN_Eth"))
+        self.assertEqual(sorted(r.text for r in b.el(eth_pdu).iter(q("I-SIGNAL-REF"))),
+                         ["/ISignal/DoorLocked_oDoorState_oBodyCAN", "/ISignal/DoorOpen_oDoorState_oBodyCAN"])
+        # nothing the DBC import loses with the .vsde file is referenced without being in the file
+        lost = before - self.zoneb_import
+        refs = {r.text.strip() for r in b.root.iter() if isinstance(r.tag, str) and r.get("DEST") and r.text}
+        self.assertEqual(sorted((refs & lost) - mine), [])
 
     def test_com_tx_pdu_collection(self):
         """PDU collection (SoAd nPdu) of the ECU also for the Com TX PDUs of its merged nodes, as for its gateway's CAN
