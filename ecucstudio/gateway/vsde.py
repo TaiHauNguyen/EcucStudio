@@ -29,6 +29,8 @@ format; a routing from the PDU to itself (source = target cluster and PDU) with 
 drops the node's signals of the PDU, so Com does not send it, and creates no mapping. Checked with DaVinci 5.24: no Com
 Tx I-PDU, the Ethernet -> CanIf routing path stays, the N:1 errors are gone. The converter logs "ECU <node> does not
 receive source pdu <cluster>.<PDU>" (an error it ignores: the update finishes) when the node is named like the ECU.
+The node sends the PDU in the DBC (that is why it is ETH -> CAN), so the converter gives it no RX port of the PDU, also
+when the DBC names the node as a receiver too: nothing to keep on CAN.
 The ECU's software receiving such a message gets it from the gateway's Ethernet PDU (Com RX, gateway/ethcom.py): the
 I-SIGNALs / SYSTEM-SIGNALs the DBC import loses are written by the gateway file, also when a DaVinci project updated
 without this .vsde is the base (writer.without_vsde_drops; checked with DaVinci 5.24: before, "ISignal ... not found",
@@ -48,10 +50,15 @@ Signal routes of a routing table (Com signal gateway) are COM-SIGNAL-ROUTING ele
 Checked with DaVinci 5.24: the converter writes an I-SIGNAL-MAPPING (ST_SigA_oMsgA -> ST_SigB_oMsgB) into the GATEWAY
 of the ECU (ECU-INSTANCE-REF = the ECU, also when its nodes are named per bus), the I-SIGNAL-PORTs stay, DaVinci makes
 a ComGwMapping. The ECU must receive the source signal and send the target signal in the DBC files, else the converter
-logs "ECU X does not receive source signal ..." and skips the mapping. A PDU routed as a whole (PDUR-MESSAGE-ROUTING)
-whose signals are also signal-routed lists them in SOURCE-SIGNALS of every routing of it, so they stay in Com; so
-does one the ECU's software also reads (app: the signals its node receives). Checked with DaVinci 5.24: PduR routes
-CanIf -> CanIf (each target bus), SoAd and Com; without SOURCE-SIGNALS there is no Com RX I-PDU.
+logs "ECU X does not receive source signal ..." and skips the mapping.
+
+Every message the ECU receives stays in Com, so its software can get ports for the signals: a PDU routed CAN -> CAN as
+a whole (PDUR-MESSAGE-ROUTING) lists in SOURCE-SIGNALS of every routing of it the signals the ECU's node receives in
+the DBC (signal-routed ones included). Only those: a signal the node does not receive makes the converter skip the
+whole routing ("ECU X does not receive source signal ... Cannot configure PDUR message routing"). Messages that are
+not routed or only signal-routed keep their signals anyway. Checked with the converter of DaVinci 5.24 (ECU extract
+without / with the file: no IN I-SIGNAL-PORT lost) and DaVinci 5.24: PduR routes CanIf -> CanIf (each target bus),
+SoAd and Com; without SOURCE-SIGNALS there is no Com RX I-PDU.
 """
 from __future__ import annotations
 
@@ -155,7 +162,7 @@ def build(routes: list, tx: list = (), signals: list = ()) -> bytes:
                 for cr in crs:
                     m = sub(maps, "I-PDU-MAPPING")
                     sub(m, "SOURCE-I-PDU-REF", cr.src.message.name)
-                    if getattr(cr, "keep_signals", None):     # Com keeps them: they are signal-routed
+                    if getattr(cr, "keep_signals", None):     # the signals the node receives stay in Com
                         keep = sub(m, "SOURCE-SIGNALS")
                         for s in cr.keep_signals:
                             sub(keep, "SYSTEM-SIGNAL-REF", s)

@@ -1813,7 +1813,7 @@ class GatewayWindow:
                     ncan = sum(1 for c in res.can_routes if c.vsde)
                     ntx = sum(1 for r in res.routes if r.no_com)
                     nsig = len(res.signal_routes)
-                    ext = (f"{os.path.basename(res.extension)}: CAN -> CAN {ncan} route(s) in PduR only, ETH -> CAN "
+                    ext = (f"{os.path.basename(res.extension)}: CAN -> CAN {ncan} route(s) by PduR, ETH -> CAN "
                            f"{ntx} CAN PDU(s) not sent by Com" + (f", {nsig} signal route(s) by Com (signal gateway: "
                                                                    f"set Com/ComGeneral/ComSignalGateway once)"
                                                                    if nsig else "") +

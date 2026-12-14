@@ -130,7 +130,8 @@ class ImportedTest(unittest.TestCase):
             self.assertEqual(fh.read(), v1)
 
     def test_can_to_can_in_extension_file(self):
-        """CAN -> CAN routes go into the .vsde file of the DBC converter (PduR only, no Com), not the gateway file."""
+        """CAN -> CAN routes go into the .vsde file of the DBC converter (PduR, Com does not send them), not the gateway
+        file."""
         from ecucstudio.gateway import vsde
         from ecucstudio.gateway.regen import config_from_file
         cfg = self.config()

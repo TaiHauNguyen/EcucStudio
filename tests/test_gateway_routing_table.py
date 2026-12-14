@@ -150,11 +150,13 @@ class RoutingTableTest(unittest.TestCase):
         cfg = self.config()
         plan = make_plan(cfg)
         self.assertEqual(plan.errors, [])
-        # message row 0: BusA -> BusB and BusC through PduR (.vsde); Com keeps the signal-routed source signals
+        # message row 0: BusA -> BusB and BusC through PduR (.vsde); Com keeps the source signals GwEcu receives
+        # (the signal-routed ones among them)
         self.assertEqual([(cr.key, cr.enabled, cr.vsde, cr.row) for cr in plan.can_routes],
                          [("BusA/EngineData->BusB/EngineData", True, True, "row 2 #0"),
                           ("BusA/EngineData->BusC/EngineData", True, True, "row 2 #0")])
-        self.assertEqual(plan.can_routes[0].keep_signals, ["EngSpeed", "EngTemp"])
+        self.assertEqual(plan.can_routes[0].keep_signals, ["EngMode", "EngSpeed", "EngTemp"])
+        self.assertIn("Com still receives EngSpeed, EngTemp (signal routing)", plan.can_routes[0].notes)
         # signal rows 1 and 2: Com signal gateway EngineData -> DashInfo
         self.assertEqual([(sr.key, sr.enabled) for sr in plan.signal_routes],
                          [("BusA/EngineData.EngSpeed->BusB/DashInfo.Speed", True),
@@ -206,20 +208,54 @@ class RoutingTableTest(unittest.TestCase):
         with open(res.extension, "rb") as fh:
             self.assertEqual(fh.read(), x1)
 
-    def test_app_keeps_signals(self):
-        # the ECU's software also reads a message it routes CAN -> CAN (.vsde): Com keeps the signals its node receives
-        # (SOURCE-SIGNALS of every routing of the PDU), else the DBC converter drops them and Com receives nothing
+    def test_received_signals_stay_in_com(self):
+        # a message the ECU routes CAN -> CAN (.vsde): Com keeps every signal its node receives in the DBC
+        # (SOURCE-SIGNALS of every routing of the PDU), so the software can get ports for them, whether or not the
+        # network file says the software reads it; else the DBC converter drops them and Com receives nothing
         cfg = self.config(self.table(ROWS[:1] + ROWS[3:5]))           # message row only, no signal routing
         plan = make_plan(cfg)
-        self.assertEqual([cr.keep_signals for cr in plan.can_routes], [[], []])
-        cfg.buses[0].messages = {"EngineData": {"app": ["GwEcu"]}}
-        plan = make_plan(cfg)
         self.assertEqual([cr.keep_signals for cr in plan.can_routes], [["EngMode", "EngSpeed", "EngTemp"]] * 2)
-        self.assertTrue(any("software of GwEcu" in n for n in plan.can_routes[0].notes))
+        self.assertIn("Com still receives EngMode, EngSpeed, EngTemp (GwEcu receives them in the DBC)",
+                      plan.can_routes[0].notes)
         with open(generate(plan).extension, encoding="utf-8") as fh:
             text = fh.read()
         self.assertEqual(text.count("<SOURCE-SIGNALS>"), 2)
         self.assertEqual(text.count("<SYSTEM-SIGNAL-REF>EngMode</SYSTEM-SIGNAL-REF>"), 2)
+        # only the signals the node receives: one it does not receive makes the converter skip the whole routing
+        self.a = _dbc(self.tmp, "BusA", ["GwEcu", "Engine", "Other"], [
+            (256, "EngineData", 8, "Engine", [("EngSpeed", 0, 16, "GwEcu"), ("EngTemp", 16, 8, "Other"),
+                                              ("EngMode", 24, 4, "Other")]),
+            (257, "EngineStatus", 8, "Engine", [("StatusA", 0, 8, "GwEcu"), ("StatusB", 8, 8, "GwEcu")])])
+        cfg = self.config(self.table(ROWS[:1] + ROWS[3:5]))
+        cfg.buses[0].messages = {"EngineData": {"app": ["GwEcu"]}}
+        plan = make_plan(cfg)
+        self.assertEqual([cr.keep_signals for cr in plan.can_routes], [["EngSpeed"]] * 2)
+        with open(generate(plan).extension, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertEqual(re.findall(r"<SYSTEM-SIGNAL-REF>(\w+)<", text), ["EngSpeed"] * 2)
+        self.assertFalse([w for w in plan.warnings if "receives none of its signals" in w], plan.warnings)
+
+    def test_converter_keeps_every_rx_port(self):
+        """What DaVinci imports for the ECU (the converter's ECU extract) without and with the .vsde file: the file
+        takes away no I-SIGNAL-PORT of a signal the ECU receives (message, signal routing, not routed), only the
+        sending side of the routed PDUs."""
+        from unittest import mock
+        from ecucstudio.gateway import ethcom
+        from ecucstudio.gateway.ethdb import vlc
+        if not vlc.find():
+            self.skipTest("the Vector DBC converter is not installed")
+        plan = make_plan(self.config())
+        with open(generate(plan).extension, "rb") as fh:
+            ext = fh.read()
+        dbcs = [self.a, self.b, self.c]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(vlc, "cache_dir", lambda: d):
+            before = ethcom.imported_paths(dbcs, {}, None, "GwEcu")
+            after = ethcom.imported_paths(dbcs, {}, None, "GwEcu", ext)
+        ports = lambda paths, d: sorted(p.rsplit("/", 1)[-1] for p in paths if re.search(rf"/SP_\w+_{d}$", p))
+        self.assertEqual(ports(before - after, "Rx"), [])
+        self.assertEqual(ports(after, "Rx"), ports(before, "Rx"))
+        self.assertIn("SP_EngMode_oEngineData_Rx", ports(after, "Rx"))   # routed as a whole, not signal-routed
+        self.assertIn("SP_EngMode_oEngineData_Tx", ports(before - after, "Tx"))   # Com does not send it
 
     def test_hw_rows_and_overrides(self):
         # a row of the accelerator is not checked against the DBC files (the ECU need not receive it there)
@@ -243,7 +279,7 @@ class RoutingTableTest(unittest.TestCase):
         self.assertEqual(plan.table_rows[1].status, "off")
         dash = next(r for r in plan.routes if r.key == "BusB/DashInfo" and r.direction == "ETH->CAN")
         self.assertTrue(dash.enabled)
-        self.assertEqual(plan.can_routes[0].keep_signals, [])
+        self.assertEqual(plan.can_routes[0].keep_signals, ["EngMode", "EngSpeed", "EngTemp"])
 
     def test_conflicts(self):
         rows = [

@@ -152,7 +152,7 @@ class CanRoute:
     direction: str = "CAN->CAN"
     vsde: bool = False          # routed by DaVinci from the extension file (.vsde) of the DBC files: no Com
     row: str = ""               # routing table row it comes from ("row 12 (#10)")
-    keep_signals: list[str] = field(default_factory=list)  # (.vsde) source signals Com keeps: signal routes use them
+    keep_signals: list[str] = field(default_factory=list)  # (.vsde) source signals the node receives, Com keeps
 
 
 @dataclass
@@ -1096,8 +1096,8 @@ class Planner:
 
     def _plan_vsde(self):
         """CAN -> CAN routes between buses of DBC files imported in DaVinci go into the extension file (.vsde) of
-        the DBC converter: DaVinci routes them in PduR only, Com neither receives nor sends them (except the source
-        signals it keeps: signal-routed ones and the ones the ECU's software reads)."""
+        the DBC converter: DaVinci routes them in PduR, Com does not send them and receives only the source signals
+        the ECU's node receives in the DBC (SOURCE-SIGNALS: the software keeps its ports)."""
         from . import vsde
         plan = self.plan
         if not plan.delta:
@@ -1110,25 +1110,33 @@ class Planner:
                 left.append(f"{cr.key} ({why})")
             else:
                 cr.vsde = True
-                cr.notes.append(f"PduR only, no Com ({name})")
-        # a PDU routed as a whole whose signals are also signal-routed or read by the ECU's software (app: Com RX):
-        # Com keeps those signals (SOURCE-SIGNALS), else the DBC converter drops the ECU's signals of the PDU
+                cr.notes.append(f"PduR, Com does not send it ({name})")
+        # a PDU routed as a whole: Com keeps every signal the ECU's node receives in the DBC (SOURCE-SIGNALS), so the
+        # software can still read them (ports, data mapping) and signal routes still have their source; else the DBC
+        # converter drops the ECU's signals of the PDU. Only received ones: one it does not receive makes the
+        # converter skip the whole routing ("does not receive source signal").
         keep = collections.defaultdict(set)
         for sr in plan.enabled_signal_routes:
             keep[id(sr.src)].add(sr.src_signal.name)
         for cr in plan.enabled_can_routes:
-            routed = set(keep.get(id(cr.src), ())) if cr.vsde else set()
-            app = set(_app_signals(cr.src)) - routed if cr.vsde and cr.src.app else set()
-            cr.keep_signals = sorted(routed | app)
+            rx = set(_rx_signals(cr.src)) if cr.vsde else set()
+            routed = set(keep.get(id(cr.src), ())) & rx
+            cr.keep_signals = sorted(rx)
             if routed:
                 cr.notes.append(f"Com still receives {', '.join(sorted(routed))} (signal routing)")
-            if app:
-                cr.notes.append(f"Com still receives {', '.join(sorted(app))} (software of {', '.join(cr.src.app)})")
+            if rx - routed:
+                cr.notes.append(f"Com still receives {', '.join(sorted(rx - routed))} ({cr.src.bus.cfg.node} "
+                                f"receives them in the DBC)")
+            if cr.vsde and cr.src.app and not rx:
+                self.warn(f"{cr.key}: the software of {', '.join(cr.src.app)} reads it, but node "
+                          f"{cr.src.bus.cfg.node} receives none of its signals in the DBC file of {cr.src.bus.name}: "
+                          f"Com does not receive it (name the node as receiver of the signals in the DBC file).")
         n = sum(1 for cr in plan.enabled_can_routes if cr.vsde)
         if n:
             self.info(f"CAN -> CAN: {n} route(s) are written to {name}: add it to the input files of the DaVinci "
-                      f"project next to the DBC files. DaVinci then routes them in PduR only and removes them from "
-                      f"Com (no CanIf -> Com, no Com -> CanIf).")
+                      f"project next to the DBC files. DaVinci then routes them in PduR, Com does not send them (no "
+                      f"Com -> CanIf) and receives only the signals the ECU's node receives in the DBC files (CanIf "
+                      f"-> Com: its software keeps the ports).")
         sig = plan.enabled_signal_routes
         if sig:
             self.info(f"Signal routing: {len(sig)} signal(s) are written to {name} (COM-SIGNAL-ROUTING); DaVinci "
@@ -2376,13 +2384,11 @@ ETH_WIRE_EXTRA = 8 + 12             # preamble + inter frame gap
 BURST_WARN = 0.5                    # share of the collection window a CAN burst may take
 
 
-def _app_signals(r: "Route") -> list[str]:
-    """Signals of the message of *r* the ECU's node of that bus receives in the DBC (all of them when the DBC names no
-    receiver for it): the ones Com reads for the ECU's software."""
+def _rx_signals(r: "Route") -> list[str]:
+    """Signals of the message of *r* the ECU's node of that bus receives in the DBC: the DBC import gives Com an RX
+    I-PDU with them (ports for the software), which a .vsde routing of the PDU must keep (SOURCE-SIGNALS)."""
     node = r.bus.cfg.node
-    sigs = r.message.signals or []
-    mine = [s.name for s in sigs if node and node in (s.receivers or [])]
-    return mine or [s.name for s in sigs]
+    return [s.name for s in r.message.signals or [] if node and node in (s.receivers or [])]
 
 
 def _seconds(ms: float) -> str:
